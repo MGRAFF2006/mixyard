@@ -1001,7 +1001,7 @@ fn shared_store_directory_fails_at_startup_with_chmod_hint() {
         "{stderr}"
     );
     assert!(
-        stderr.contains(&format!("chmod 700 {}", store.display())),
+        stderr.contains(&format!("chmod 700 '{}'", store.display())),
         "{stderr}"
     );
 
