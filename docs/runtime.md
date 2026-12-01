@@ -198,8 +198,11 @@ IPC starts no audio: the first `audio-apply` starts the worker.
   ready within 5 s) or reports `apply-timeout` is killed and restarted at
   once with the accepted config, outside the crash budget (deadline kills
   have their own: 3 within 60 s, then `failed`). A rejected apply keeps
-  `appliedRevision`, marks endpoints `error` with the reason and is not
-  retried. After either, grants, arms and `audio-set` return
+  `appliedRevision`, marks endpoints `error` with the worker's code as
+  reason (`plan-invalid`, `host-rejected`, `apply-failed`,
+  `control-invalid`, `control-policy`, `engine-inactive`, `not-applied`,
+  `busy`) and is not retried. A worker answering `malformed-request` or
+  `unknown-op` is treated as a crash (a bug on one side). After either, grants, arms and `audio-set` return
   `apply-pending` until an apply succeeds. `audio-stop`
   and `shutdown` send `stop` and kill the worker if it has not confirmed
   within 3 s; it is not restarted.

@@ -1352,8 +1352,21 @@ impl Session {
                 self.apply_failed = Some(code);
                 self.down(now, "the worker reported apply-timeout", Down::Deliberate);
             }
+            (_, Reply::Failed { code, message })
+                if code == "malformed-request" || code == "unknown-op" =>
+            {
+                // We sent something the worker does not understand: a bug on one side.
+                self.down(
+                    now,
+                    &format!("the worker refused our op: {code}: {message}"),
+                    Down::Crash,
+                );
+            }
             (OpKind::Apply | OpKind::Control, Reply::Failed { code, message }) => {
-                // A rejection: appliedRevision stays; endpoints show `error`; no retry.
+                // A rejection (plan-invalid, host-rejected, apply-failed, control-invalid,
+                // control-policy, engine-inactive, not-applied, busy): the worker keeps
+                // running what it ran, appliedRevision stays, endpoints show `error` with
+                // the code, and grants, arms and faders wait for a successful apply.
                 eprintln!(
                     "mixyard-runtime: the worker did not apply {:?} (seq {}): {code}: {message}",
                     op.kind, op.seq
