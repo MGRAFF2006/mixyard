@@ -502,7 +502,9 @@ Worker → runtime:
   frames, at most 8 per cycle: each block advances `sequence` and
   `first_frame`, its `captured_ns` is the cycle start plus the block offset,
   its deadline the end of the cycle, and its output lands at that offset in
-  the port buffers. Longer cycles are written as silence.
+  the port buffers. Longer cycles are written as silence. Capture times
+  given to the engine never go backwards: when the graph clock does, the
+  worker holds the last one.
 - Non-finite samples from an app are replaced by 0 before the engine sees
   them (the engine would revoke the host on them).
 - The worker owns the engine stamps: one generation per host, one fixed

@@ -80,7 +80,11 @@ The worker owns every `mx_stamp` field:
 | `captured_ns`, and `now_ns` for `mx_host_process` | `spa_io_position.clock.nsec`: the graph clock time at which this cycle started. |
 | `deadline_ns` | `clock.nsec + clock.duration * 1e9 / clock.rate.denom`, the cycle start plus one cycle. |
 
-All sources of a cycle share one stamp. A cycle whose duration exceeds
+Capture times never go backwards: when the graph clock does (seen on 1.0.5
+with 16384-frame cycles, where the next cycle started before the previous
+second block's capture time), the capture time is held at the last one given
+to the engine, and the deadline is never before it. All sources of a cycle
+share one stamp. A cycle whose duration exceeds
 `PLAN.host.maxFrames`, or whose rate is 0, is written as silence and never
 reaches the engine.
 

@@ -423,7 +423,12 @@ size_t mxw_blocks(uint32_t frames, uint32_t max_frames, struct mxw_block *out, s
 }
 
 void mxw_block_times(uint64_t cycle_ns, uint32_t cycle_frames, uint32_t rate, uint32_t offset,
-                     uint64_t *captured_ns, uint64_t *deadline_ns) {
-    *captured_ns = cycle_ns + (uint64_t)offset * 1000000000ull / rate;
-    *deadline_ns = cycle_ns + (uint64_t)cycle_frames * 1000000000ull / rate;
+                     uint64_t *last_ns, uint64_t *captured_ns, uint64_t *deadline_ns) {
+    uint64_t captured = cycle_ns + (uint64_t)offset * 1000000000ull / rate;
+    uint64_t deadline = cycle_ns + (uint64_t)cycle_frames * 1000000000ull / rate;
+    if (captured < *last_ns) captured = *last_ns;
+    if (deadline < captured) deadline = captured;
+    *last_ns = captured;
+    *captured_ns = captured;
+    *deadline_ns = deadline;
 }

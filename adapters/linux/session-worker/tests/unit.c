@@ -289,11 +289,15 @@ static void test_blocks(void) {
     CHECK(covered == 20000);
     CHECK(mxw_blocks(0, 8192, b, 8) == 0);
     CHECK(mxw_blocks(65536, 1024, b, 8) == 0); /* would need 64 blocks */
-    uint64_t cap0, dl0, cap1, dl1;
-    mxw_block_times(1000000000ull, 16384, 48000, 0, &cap0, &dl0);
-    mxw_block_times(1000000000ull, 16384, 48000, 8192, &cap1, &dl1);
+    uint64_t last = 0, cap0, dl0, cap1, dl1, cap2, dl2;
+    mxw_block_times(1000000000ull, 16384, 48000, 0, &last, &cap0, &dl0);
+    mxw_block_times(1000000000ull, 16384, 48000, 8192, &last, &cap1, &dl1);
     CHECK(cap0 == 1000000000ull && cap1 == 1000000000ull + 170666666ull);
     CHECK(dl0 == dl1 && dl0 == 1000000000ull + 341333333ull);
+    /* seen on PipeWire 1.0.5: the next cycle starts before the previous
+     * second block's capture time; the engine would call that stale */
+    mxw_block_times(1000000000ull + 100000000ull, 16384, 48000, 0, &last, &cap2, &dl2);
+    CHECK(cap2 == cap1 && dl2 >= cap2 && last == cap1);
 }
 
 int main(void) {

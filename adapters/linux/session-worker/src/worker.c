@@ -65,6 +65,7 @@ struct graph {
     mx_input inputs[MXW_MAX_PORT_SPECS];
     /* data-thread state */
     uint64_t seq, frame;
+    uint64_t last_ns; /* last capture time given to the engine */
     float peak[MXW_MAX_PORT_SPECS];
     double sumsq[MXW_MAX_PORT_SPECS];
     uint64_t level_frames;
@@ -571,7 +572,7 @@ static bool run_blocks(struct efilter *f, struct graph *g, struct spa_io_positio
     for (size_t k = 0; k < n; k++) {
         uint32_t off = blocks[k].offset, m = blocks[k].frames;
         uint64_t captured, deadline;
-        mxw_block_times(position->clock.nsec, frames, rate, off, &captured, &deadline);
+        mxw_block_times(position->clock.nsec, frames, rate, off, &g->last_ns, &captured, &deadline);
         mx_stamp st = { .generation = g->generation, .revision = g->revision, .clock_id = g->clock_id,
                         .sequence = g->seq, .first_frame = g->frame, .captured_ns = captured,
                         .deadline_ns = deadline };

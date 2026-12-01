@@ -127,9 +127,12 @@ size_t mxw_blocks(uint32_t frames, uint32_t max_frames, struct mxw_block *out, s
 
 /* Stamp times of a block at `offset` inside a cycle that started at cycle_ns
  * and lasts cycle_frames at `rate` Hz: captured = cycle start + offset, the
- * deadline is the end of the whole cycle (contract, "Real-time rules"). */
+ * deadline is the end of the whole cycle (contract, "Real-time rules").
+ * The engine needs capture times that never go backwards, but the graph
+ * clock can (a driver change, catch-up cycles shorter than a block offset),
+ * so captured is raised to *last_ns when needed and *last_ns advanced. */
 void mxw_block_times(uint64_t cycle_ns, uint32_t cycle_frames, uint32_t rate, uint32_t offset,
-                     uint64_t *captured_ns, uint64_t *deadline_ns);
+                     uint64_t *last_ns, uint64_t *captured_ns, uint64_t *deadline_ns);
 
 /* Version "a.b.c" comparison helper for the startup probe; unparsable → -1. */
 int mxw_parse_version(const char *s, uint32_t out[3]);
