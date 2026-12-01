@@ -205,9 +205,13 @@ worker restart and a runtime restart.
 | `backendReason` | When not available: `idle`, `starting`, `stopped`, `restarting`, `failed`, `buggy-libpipewire`, `unsupported-rate`, `no-session`, `not-available-in-preview`. |
 | `desiredRevision` | Config revision the runtime **accepted** for apply. |
 | `appliedRevision` | Config revision the worker acknowledged as processed by the audio thread; null when not running. |
-| `audioApplied` | Running and `appliedRevision == desiredRevision`. Endpoints that are intentionally silent (`needs-consent`, `disarmed`) or `missing` do not make it false; they are listed per endpoint. |
+| `audioApplied` | Running, `appliedRevision == desiredRevision`, and no endpoint is `binding-mismatch`, `ambiguous`, `unsupported-layout` or `error`. Endpoints that are intentionally silent (`needs-consent`, `disarmed`) or `missing` do not make it false; they are listed per endpoint. |
 | `endpointCounts` | Counts per endpoint state (fits the 8 KiB frame). |
 | `micCaptureActive` | A capture link from a real mic exists. |
+| `foreignLinkRemovals` | Number of foreign links the worker destroyed (see link policing); a rising count means another tool keeps re-linking Mixyard. |
+| `capabilities` | What the build supports, not whether it runs now: `apply` = `audio-apply` supported, `mute` = `audio-set` (live gain/mute) supported, `nativeActionDispatch` always false. |
+| `audioRevision` | Deprecated: always equal to `appliedRevision`. |
+| `nativeAudioProof` | Deprecated: always `"unverified"`. |
 
 `audio-status` returns the full per-endpoint list (`ready`, `missing`,
 `needs-consent`, `disarmed`, `binding-mismatch`, `ambiguous`,
@@ -215,10 +219,12 @@ worker restart and a runtime restart.
 frame of at most 1 MiB like inventory. The typed clients
 (`src/runtime/client.rs`, `apps/web`, `apps/desktop`) accept these fields and
 still reject contradictions such as `audioApplied: true` with a null
-`appliedRevision`. The pre-existing `audioRevision`, `nativeAudioProof` and
-`capabilities {apply, mute, nativeActionDispatch}` fields and the legacy
-`apply`/`mute` commands are redefined or retired by W3 in the same PR as the
-typed client, which also updates this table.
+`appliedRevision`. The legacy `apply`/`mute` IPC commands are retired
+(`unsupported-command`). Until the W3 core PR, every build still reports
+`backend: "unavailable"` with reason `not-available-in-preview`, because the
+desktop client and its native harness accept only that value. The core PR
+switches Linux to `pipewire-session`, removes `audioRevision` and
+`nativeAudioProof`, and lands with the desktop/web client update.
 
 ## Process model
 
