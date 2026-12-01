@@ -181,9 +181,12 @@ Identity rules:
   Unrepresentable or unknown format remains null, so the existing planner keeps
   that path unresolved. Schema2 does not expose PCM encoding or arbitrary
   layouts; their observed changes still invalidate the inventory revision.
-- Mixyard producer sources retain `mixyard-producer` origin; they cannot be
-  recaptured as external sources. An owned sink is unavailable because schema2
-  has no output-origin field. Virtual sources receive mic consent protections;
+- Mixyard-owned nodes (a `mixyard.` `node.name` or a `mixyard.owner`
+  property) are skipped, whatever their media class, including the Linux
+  preview worker's filter node, virtual sinks and virtual mics. They never
+  appear as inventory endpoints, so they cannot be recaptured or chosen as
+  output devices, and a running worker does not make discovery fail
+  ([linux-preview.md](linux-preview.md)). Virtual sources receive mic consent protections;
   enumeration never grants consent. Media sessions/actions and backend capacity
   remain unproved, represented by an empty session list and unknown limits.
 

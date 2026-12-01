@@ -15,8 +15,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_DUMP: usize = 4 * 1024 * 1024;
-const MAX_OBJECTS: usize = 8192;
+pub(super) const MAX_DUMP: usize = 4 * 1024 * 1024;
+pub(super) const MAX_OBJECTS: usize = 8192;
 const MAX_TEXT: usize = super::inventory::MAX_ID_BYTES;
 const CAPTURE_TIMEOUT: Duration = Duration::from_millis(700);
 pub(super) type Result<T> = std::result::Result<T, &'static str>;
@@ -84,8 +84,11 @@ impl Job {
         Ok(job)
     }
 }
-impl Capture for Job {
-    fn poll(&mut self) -> Result<Option<Inventory>> {
+impl Job {
+    /// The complete `pw-dump` output once the helper exited cleanly with no
+    /// stderr; `None` while it is still running. Shared by inventory and the
+    /// Linux preview binding resolver so both read the session the same way.
+    pub(super) fn poll_dump(&mut self) -> Result<Option<&[u8]>> {
         if self.started.elapsed() >= CAPTURE_TIMEOUT {
             return Err("discovery-timeout-700ms");
         }
@@ -133,25 +136,32 @@ impl Capture for Job {
                 return Err("discovery-helper-failed-or-permission-denied");
             }
             if out_done && err_done {
-                let inventory = decode(
-                    &self.output,
-                    if self.simulated {
-                        Evidence::Simulated
-                    } else {
-                        Evidence::NativeDiscovery
-                    },
-                )?;
-                if self.started.elapsed() >= Duration::from_millis(1000) {
-                    return Err("discovery-validation-deadline");
-                }
-                return Ok(Some(inventory));
+                return Ok(Some(&self.output));
             }
         }
         Ok(None)
     }
 }
+impl Capture for Job {
+    fn poll(&mut self) -> Result<Option<Inventory>> {
+        let evidence = if self.simulated {
+            Evidence::Simulated
+        } else {
+            Evidence::NativeDiscovery
+        };
+        let started = self.started;
+        let Some(dump) = self.poll_dump()? else {
+            return Ok(None);
+        };
+        let inventory = decode(dump, evidence)?;
+        if started.elapsed() >= Duration::from_millis(1000) {
+            return Err("discovery-validation-deadline");
+        }
+        Ok(Some(inventory))
+    }
+}
 
-fn identity(v: &Value) -> Result<String> {
+pub(super) fn identity(v: &Value) -> Result<String> {
     let text = match v {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.as_i64().ok_or("discovery-lossy-identity")?.to_string(),
@@ -177,7 +187,31 @@ fn props(v: &Value) -> Result<&Map<String, Value>> {
         .and_then(Value::as_object)
         .ok_or("discovery-incomplete-info-props")
 }
-fn is(v: &Value, kind: &str) -> bool {
+/// Mixyard-owned node: a `mixyard.` name or a `mixyard.owner` property
+/// (docs/linux-preview.md, "Owned objects"). Inventory and binding skip them.
+pub(super) fn owned(p: &Map<String, Value>) -> bool {
+    p.get("node.name")
+        .and_then(Value::as_str)
+        .is_some_and(|name| name.starts_with("mixyard."))
+        || p.contains_key("mixyard.owner")
+}
+/// A playback stream whose `media.role` is ordinary media. Communication,
+/// unknown and absent roles need a trusted call-return group, so neither
+/// inventory nor stream moves treat them as plain `app` audio.
+pub(super) fn ordinary_media_role(p: &Map<String, Value>) -> bool {
+    p.get("media.role").is_some_and(|v| {
+        v == "Music"
+            || v == "Movie"
+            || v == "Game"
+            || v == "Notification"
+            || v == "Production"
+            || v == "Accessibility"
+            || v == "Animation"
+            || v == "Event"
+            || v == "Test"
+    })
+}
+pub(super) fn is(v: &Value, kind: &str) -> bool {
     v["type"]
         .as_str()
         .is_some_and(|s| s.strip_prefix("PipeWire:Interface:") == Some(kind))
@@ -312,6 +346,12 @@ fn decode(bytes: &[u8], evidence: Evidence) -> Result<Inventory> {
     };
     for obj in objects.iter().filter(|v| is(v, "Node")) {
         let p = props(obj)?;
+        // Mixyard's own nodes (virtual sinks and mics, the filter node, which
+        // has no media.class) are never inventory endpoints, so a running
+        // worker must not hide or break the user's devices.
+        if owned(p) {
+            continue;
+        }
         let class = match p.get("media.class") {
             Some(Value::String(class)) => class.as_str(),
             None if p
@@ -401,13 +441,8 @@ fn decode(bytes: &[u8], evidence: Evidence) -> Result<Inventory> {
         {
             return Err("discovery-semantic-id-exceeds-4096-bytes");
         }
-        let owned = name.starts_with("mixyard.") || p.contains_key("mixyard.owner");
         let format = format(obj)?;
         if class == "Audio/Sink" {
-            // Mixyard producers must never be admitted as physical output targets.
-            if owned {
-                return Err("discovery-owned-sink-not-representable");
-            }
             inventory.outputs.push(OutputObservation {
                 observed_id,
                 target: Target::Device { device_uid: uid },
@@ -417,17 +452,7 @@ fn decode(bytes: &[u8], evidence: Evidence) -> Result<Inventory> {
             let selector = if class == "Audio/Source" {
                 Selector::Mic { device_uid: uid }
             } else {
-                if !p.get("media.role").is_some_and(|v| {
-                    v == "Music"
-                        || v == "Movie"
-                        || v == "Game"
-                        || v == "Notification"
-                        || v == "Production"
-                        || v == "Accessibility"
-                        || v == "Animation"
-                        || v == "Event"
-                        || v == "Test"
-                }) {
+                if !ordinary_media_role(p) {
                     return Err("discovery-stream-role-needs-trusted-call-return-group");
                 }
                 Selector::App {
@@ -440,11 +465,7 @@ fn decode(bytes: &[u8], evidence: Evidence) -> Result<Inventory> {
             inventory.sources.push(Observation {
                 observed_id,
                 selector,
-                origin: if owned {
-                    Origin::MixyardProducer
-                } else {
-                    Origin::External
-                },
+                origin: Origin::External,
                 format,
             });
         }
@@ -505,13 +526,8 @@ mod tests {
         assert!(parse(&g).unwrap().sources[0].format.is_none());
     }
     #[test]
-    fn exact_application_identity_duplicates_and_producer_origin_remain_visible() {
+    fn exact_application_identity_and_duplicates_remain_visible() {
         let mut g = graph();
-        g[1]["info"]["props"]["node.name"] = json!("mixyard.owned");
-        assert_eq!(
-            parse(&g).unwrap().sources[0].origin,
-            Origin::MixyardProducer
-        );
         g[1]["info"]["props"]["media.class"] = json!("Stream/Output/Audio");
         assert!(parse(&g).is_err());
         g[1]["info"]["props"]["application.id"] = json!(9007199254740993i64);
@@ -536,6 +552,46 @@ mod tests {
             .remove("media.role");
         g[1]["info"]["props"]["application.id"] = json!(9007199254740993.0f64);
         assert!(parse(&g).is_err());
+    }
+    #[test]
+    fn owned_nodes_of_every_class_are_skipped_not_fatal() {
+        // A running worker publishes a filter node (no media.class), virtual
+        // sinks and virtual mics; inventory must still list the real devices.
+        let mut g = graph();
+        let owned = [
+            json!({"id":30,"type":"PipeWire:Interface:Node","info":{"props":{
+                "node.name":"mixyard.default.filter","mixyard.owner":"default","node.autoconnect":false}}}),
+            json!({"id":31,"type":"PipeWire:Interface:Node","info":{"props":{
+                "node.name":"mixyard.default.sink.music","mixyard.owner":"default","media.class":"Audio/Sink",
+                "node.description":"Mixyard: Music"}}}),
+            json!({"id":32,"type":"PipeWire:Interface:Node","info":{"props":{
+                "node.name":"mixyard.default.mic.call","mixyard.owner":"default","media.class":"Audio/Source/Virtual"}}}),
+            // Either marker alone is enough: property without the prefix, prefix without the property.
+            json!({"id":33,"type":"PipeWire:Interface:Node","info":{"props":{
+                "node.name":"renamed-mixyard-sink","mixyard.owner":"default","media.class":"Audio/Sink"}}}),
+            json!({"id":34,"type":"PipeWire:Interface:Node","info":{"props":{
+                "node.name":"mixyard.default.mic.legacy","media.class":"Audio/Source"}}}),
+            json!({"id":35,"type":"PipeWire:Interface:Node","info":{"props":{
+                "node.name":"mixyard.default.stream","mixyard.owner":"default","media.class":"Stream/Output/Audio"}}}),
+        ];
+        g.as_array_mut().unwrap().extend(owned);
+        let inventory = parse(&g).unwrap();
+        assert_eq!(inventory.outputs.len(), 0);
+        assert_eq!(inventory.sources.len(), 1);
+        assert_eq!(
+            inventory.sources[0].selector,
+            Selector::Mic {
+                device_uid: "pipewire:node.name:mic".into()
+            }
+        );
+        assert_eq!(inventory.sources[0].origin, Origin::External);
+        // A non-owned node without media.class still fails closed.
+        g[2]["info"]["props"]
+            .as_object_mut()
+            .unwrap()
+            .remove("mixyard.owner");
+        g[2]["info"]["props"]["node.name"] = json!("someone.filter");
+        assert_eq!(parse(&g).unwrap_err(), "discovery-incomplete-media-class");
     }
     #[test]
     fn malformed_and_partial_native_graphs_cannot_claim_complete_inventory() {
