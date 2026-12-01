@@ -48,6 +48,7 @@
     "src/automation/**",
     "src/bin/mixyard-automation.rs",
     "tests/automation*",
+    "tests/**",
     "examples/automation/**",
     "docs/automation*.md",
     ".github/workflows/automation.yml"
@@ -64,6 +65,7 @@
     "tests/automation*",
     "tests/profiles_cli.rs",
     "tests/context.rs",
+    "tests/**",
     "docs/automation-settings.md",
     ".github/workflows/automation-settings.yml"
   ],
@@ -76,6 +78,7 @@
     "src/automation/**",
     "observers/**",
     "tests/context.rs",
+    "tests/**",
     "adapters/linux/mixyard_linux.py",
     "docs/context.md",
     ".github/workflows/context.yml"
@@ -124,6 +127,7 @@
     "verification/desktop-profiles/**",
     "src/profiles.rs",
     "src/profiles/**",
+    "tests/profiles_cli.rs",
     ".github/workflows/desktop-profiles.yml"
   ],
   "device-control-integration-authenticated-control": [
@@ -192,6 +196,7 @@
     "tests/dsp*",
     "tests/latency.rs",
     "tests/runtime_worker.rs",
+    "tests/native_pipeline.rs",
     ".github/workflows/mobile-core.yml"
   ],
   "native-host-engine-abi": [
@@ -199,6 +204,12 @@
     "src/audio.rs",
     "src/dsp/live.rs",
     "tests/audio_host.rs",
+    "tests/audio_core.rs",
+    "tests/audio_precision.rs",
+    "tests/audio_allocations.rs",
+    "tests/audio/**",
+    "tests/dsp_live.rs",
+    "tests/dsp/**",
     ".github/workflows/native-host-engine.yml"
   ],
   "native-linux-evidence-fixture-safety": [
@@ -215,6 +226,7 @@
     "tests/runtime_worker.rs",
     "tests/native_pipeline.rs",
     "tests/native_linux_pcm.rs",
+    "tests/audio/**",
     ".github/workflows/native-worker.yml"
   ],
   "network-audio-secure-loopback": [
@@ -280,6 +292,7 @@
     "tests/runtime*.rs",
     "tests/recording.rs",
     "tests/runtime_support/**",
+    "tests/web_support/**",
     "scripts/install-inventory-runtime.*",
     "adapters/windows/inventory/**",
     "adapters/windows/CMakeLists.txt",
@@ -293,6 +306,14 @@
     "tests/web*",
     "tests/web_support/**",
     "tests/runtime_inventory.rs",
+    "tests/profiles_cli.rs",
+    "tests/diagnostics_cli.rs",
+    "tests/automation_core.rs",
+    "tests/automation_controller.rs",
+    "tests/automation_settings.rs",
+    "tests/context.rs",
+    "tests/runtime_readonly.rs",
+    "tests/**",
     "observers/**",
     "adapters/linux/**",
     ".github/workflows/web-service.yml"
