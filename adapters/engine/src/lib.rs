@@ -6,9 +6,11 @@ use mixyard::dsp::{self, live};
 use mixyard::runtime::worker;
 use mixyard::{AudioFormat, Config, Inventory, ResolutionStatus};
 use serde::{Deserialize, Serialize};
-use std::{ffi::c_char, ptr, slice};
+use std::{cell::UnsafeCell, ffi::c_char, ptr, slice};
 mod attestation;
+mod control;
 pub use attestation::MxOutputPacket;
+pub use control::{mx_host_control_applied_v1, mx_host_control_v1};
 
 pub const MX_OK: i32 = 0;
 pub const MX_INVALID: i32 = 1;
@@ -171,6 +173,16 @@ struct Limits {
     max_total_bytes: usize,
     max_dsp_work_units_per_block: usize,
 }
+/// What a selected source's missing input (NULL/0) means for one cycle.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum MissingInput {
+    /// ABI1 default: silence now, and the source is lost until a new host.
+    #[default]
+    Terminal,
+    /// Silence for this cycle only; the source stays admitted and resumes.
+    Silence,
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Request {
@@ -188,6 +200,8 @@ struct Request {
     mix_dsp: Vec<Option<dsp::ChainConfig>>,
     #[serde(default)]
     output_dsp: Vec<Option<dsp::ChainConfig>>,
+    #[serde(default)]
+    missing_input: MissingInput,
 }
 struct Effect {
     host: live::LiveChain,
@@ -217,6 +231,9 @@ struct Source {
     clock: clock::RateAdapter<f64>,
     effect: Option<Effect>,
     lost: bool,
+    /// Capture time of the last cycle pushed into `clock`; a silent cycle
+    /// reuses it so a lagging source's next real stamp is still accepted.
+    last_capture: u64,
 }
 struct Output {
     queue: worker::Queue<f64>,
@@ -236,8 +253,21 @@ impl Output {
         self.active = false;
     }
 }
-#[repr(C)]
+/// The opaque C handle. `graph` belongs to the one exclusive graph owner (the
+/// audio thread); `live` is shared with control threads. Keeping the graph in
+/// an `UnsafeCell` lets control threads hold `&MxHost` while the owner holds
+/// `&mut Graph`, without ever aliasing the graph itself.
 pub struct MxHost {
+    graph: UnsafeCell<Graph>,
+    live: control::Live,
+}
+impl MxHost {
+    /// Graph-owner state. Callers uphold the exclusive-owner contract.
+    unsafe fn graph<'a>(host: *const MxHost) -> Option<&'a Graph> {
+        Some(&*host.as_ref()?.graph.get())
+    }
+}
+struct Graph {
     processor: Processor64,
     bank: InputBank<f64>,
     mix_bank: InputBank<f64>,
@@ -255,6 +285,10 @@ pub struct MxHost {
     last_now: u64,
     last_capture: u64,
     active: bool,
+    missing_input: MissingInput,
+    ramp_frames: usize,
+    /// Triple-buffer slot of control targets the graph owner holds.
+    live_read: usize,
 }
 fn canonical(channels: u16) -> Vec<String> {
     if channels == 1 {
@@ -344,6 +378,17 @@ fn effect(
 }
 impl MxHost {
     fn new(request: Request, request_digest: String) -> Result<Self, String> {
+        let (config, inventory) = (request.config.clone(), request.inventory.clone());
+        let graph = Graph::new(request, request_digest)?;
+        let live = control::Live::new(config, inventory, &graph.processor)?;
+        Ok(Self {
+            graph: UnsafeCell::new(graph),
+            live,
+        })
+    }
+}
+impl Graph {
+    fn new(request: Request, request_digest: String) -> Result<Self, String> {
         let Request {
             config,
             inventory,
@@ -356,6 +401,7 @@ impl MxHost {
             source_dsp,
             mix_dsp,
             output_dsp,
+            missing_input,
         } = request;
         if generation == 0 || clock_id == 0 || config.revision == 0 || max_frames == 0 {
             return Err("host: positive generation/revision/clock/frame budget required".into());
@@ -529,6 +575,7 @@ impl MxHost {
                 clock,
                 effect,
                 lost: false,
+                last_capture: 0,
             }));
         }
         let mut mix_effects = Vec::new();
@@ -620,6 +667,9 @@ impl MxHost {
             last_now: 0,
             last_capture: 0,
             active: true,
+            missing_input,
+            ramp_frames: control::ramp_frames(rate),
+            live_read: control::Live::FIRST_READ,
         })
     }
     fn revoke(&mut self) {
@@ -660,6 +710,7 @@ impl MxHost {
     }
     unsafe fn process(
         &mut self,
+        live: &control::Live,
         now: u64,
         stamp: MxStamp,
         frames: usize,
@@ -686,6 +737,24 @@ impl MxHost {
             .checked_add(frames as u64)
             .ok_or(MX_STALE)?;
         self.output_stamp = None;
+        // Adopt the newest control snapshot for this whole block. Ramps start
+        // at its first frame; the sequence is reported only after success.
+        let adopted = match live.take(&mut self.live_read) {
+            Some(targets) => {
+                for (send, gain) in targets.sends.iter().enumerate() {
+                    self.processor
+                        .set_send_gain(send, *gain, self.ramp_frames)
+                        .map_err(|_| MX_PROCESS)?;
+                }
+                for (output, gain) in targets.outputs.iter().enumerate() {
+                    self.processor
+                        .set_output_gain(output, *gain, self.ramp_frames)
+                        .map_err(|_| MX_PROCESS)?;
+                }
+                Some(targets.sequence)
+            }
+            None => None,
+        };
         let mut source_lost = false;
         self.bank.clear();
         self.mix_bank.clear();
@@ -700,7 +769,8 @@ impl MxHost {
                 }
                 continue;
             };
-            if input.bytes.is_null() && input.byte_count == 0 {
+            let missing = input.bytes.is_null() && input.byte_count == 0;
+            if missing && self.missing_input == MissingInput::Terminal {
                 if !source.lost {
                     source.clock.revoke();
                     source.decoded.fill(0.0);
@@ -717,38 +787,54 @@ impl MxHost {
                 return Err(MX_STALE);
             }
             let spec = &source.spec;
-            if input.encoding != spec.encoding.code()
-                || input.sample_rate_hz != spec.sample_rate_hz
-                || input.channels as usize != spec.channels.len()
-            {
-                return Err(MX_FORMAT);
-            }
             let count = frames * spec.channels.len();
-            if input.bytes.is_null() || input.byte_count != count * spec.encoding.width() {
-                return Err(MX_SAMPLES);
-            }
-            let source_stamp = input.stamp;
-            if source_stamp.generation != stamp.generation
-                || source_stamp.revision != stamp.revision
-                || source_stamp.clock_id != stamp.clock_id
-                || source_stamp.sequence != stamp.sequence
-                || source_stamp.first_frame != stamp.first_frame
-            {
-                return Err(MX_STALE);
-            }
-            if source_stamp.captured_ns > stamp.captured_ns
-                || source_stamp.deadline_ns < stamp.deadline_ns
-            {
-                return Err(MX_EXPIRED);
-            }
-            spec.encoding.decode(
-                slice::from_raw_parts(input.bytes, input.byte_count),
-                &mut source.decoded[..count],
-            )?;
+            let source_stamp = if missing {
+                // MissingInput::Silence: this cycle is silence under the
+                // engine's sequence, frame and deadline, through the same
+                // clock/effect path, so the source continues next cycle
+                // without new admission. The capture time stays the source's
+                // last one: never later than now, and never ahead of a source
+                // whose stamps trail the engine's.
+                source.decoded[..count].fill(0.0);
+                MxStamp {
+                    captured_ns: source.last_capture,
+                    ..stamp
+                }
+            } else {
+                if input.encoding != spec.encoding.code()
+                    || input.sample_rate_hz != spec.sample_rate_hz
+                    || input.channels as usize != spec.channels.len()
+                {
+                    return Err(MX_FORMAT);
+                }
+                if input.bytes.is_null() || input.byte_count != count * spec.encoding.width() {
+                    return Err(MX_SAMPLES);
+                }
+                let source_stamp = input.stamp;
+                if source_stamp.generation != stamp.generation
+                    || source_stamp.revision != stamp.revision
+                    || source_stamp.clock_id != stamp.clock_id
+                    || source_stamp.sequence != stamp.sequence
+                    || source_stamp.first_frame != stamp.first_frame
+                {
+                    return Err(MX_STALE);
+                }
+                if source_stamp.captured_ns > stamp.captured_ns
+                    || source_stamp.deadline_ns < stamp.deadline_ns
+                {
+                    return Err(MX_EXPIRED);
+                }
+                spec.encoding.decode(
+                    slice::from_raw_parts(input.bytes, input.byte_count),
+                    &mut source.decoded[..count],
+                )?;
+                source_stamp
+            };
             source
                 .clock
                 .push(now, source_stamp.clock(), frames, &source.decoded[..count])
                 .map_err(|_| MX_STALE)?;
+            source.last_capture = source_stamp.captured_ns;
             source
                 .clock
                 .render(
@@ -829,6 +915,9 @@ impl MxHost {
             }
             output.count = frames * output.queue.format().channels.len();
         }
+        if let Some(sequence) = adopted {
+            live.publish_applied(sequence, stamp.first_frame);
+        }
         self.output_stamp = Some(stamp);
         self.next_sequence = next_sequence;
         self.next_frame = next_frame;
@@ -903,13 +992,13 @@ pub unsafe extern "C" fn mx_host_destroy(host: *mut MxHost) {
 /// Context is live and no concurrent writer exists.
 #[no_mangle]
 pub unsafe extern "C" fn mx_host_source_count(host: *const MxHost) -> usize {
-    host.as_ref().map_or(0, |h| h.sources.len())
+    MxHost::graph(host).map_or(0, |h| h.sources.len())
 }
 /// # Safety
 /// Context is live and no concurrent writer exists.
 #[no_mangle]
 pub unsafe extern "C" fn mx_host_output_count(host: *const MxHost) -> usize {
-    host.as_ref().map_or(0, |h| h.outputs.len())
+    MxHost::graph(host).map_or(0, |h| h.outputs.len())
 }
 unsafe fn info(
     entries: &[Vec<u8>],
@@ -942,7 +1031,7 @@ pub unsafe extern "C" fn mx_host_source_info(
     capacity: usize,
     needed: *mut usize,
 ) -> i32 {
-    let Some(host) = host.as_ref() else {
+    let Some(host) = MxHost::graph(host) else {
         if !needed.is_null() {
             *needed = 0;
         }
@@ -960,7 +1049,7 @@ pub unsafe extern "C" fn mx_host_output_info(
     capacity: usize,
     needed: *mut usize,
 ) -> i32 {
-    let Some(host) = host.as_ref() else {
+    let Some(host) = MxHost::graph(host) else {
         if !needed.is_null() {
             *needed = 0;
         }
@@ -980,15 +1069,17 @@ pub unsafe extern "C" fn mx_host_process(
     inputs: *const MxInput,
     count: usize,
 ) -> i32 {
-    let Some(host) = host.as_mut() else {
+    let Some(host) = host.cast_const().as_ref() else {
         return MX_INVALID;
     };
-    if count != host.sources.len()
+    let graph = &mut *host.graph.get();
+    if count != graph.sources.len()
         || (count != 0
             && (inputs.is_null()
                 || !(inputs as usize).is_multiple_of(std::mem::align_of::<MxInput>())))
     {
-        host.revoke();
+        graph.revoke();
+        host.live.deactivate();
         return MX_INVALID;
     }
     let inputs = if count == 0 {
@@ -996,10 +1087,11 @@ pub unsafe extern "C" fn mx_host_process(
     } else {
         slice::from_raw_parts(inputs, count)
     };
-    match host.process(now, stamp, frames, inputs) {
+    match graph.process(&host.live, now, stamp, frames, inputs) {
         Ok(()) => MX_OK,
         Err(error) => {
-            host.revoke();
+            graph.revoke();
+            host.live.deactivate();
             error
         }
     }
@@ -1018,7 +1110,7 @@ pub unsafe extern "C" fn mx_host_output(
     }
     *samples = ptr::null();
     *count = 0;
-    let Some(host) = host.as_ref() else {
+    let Some(host) = MxHost::graph(host) else {
         return MX_INVALID;
     };
     if !host.active {
@@ -1038,8 +1130,9 @@ pub unsafe extern "C" fn mx_host_output(
 /// Exclusive live graph owner; native users must quiesce separately before destroy.
 #[no_mangle]
 pub unsafe extern "C" fn mx_host_revoke(host: *mut MxHost) {
-    if let Some(host) = host.as_mut() {
-        host.revoke();
+    if let Some(host) = host.cast_const().as_ref() {
+        (*host.graph.get()).revoke();
+        host.live.deactivate();
     }
 }
 
