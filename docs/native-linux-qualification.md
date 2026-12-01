@@ -3,6 +3,11 @@
 Status: **partial discovery evidence; native application readiness blocked**.
 Owner: `mixyard-laptop-native-qualification`. Coordination: [issue #51](https://github.com/MGRAFF2006/mixyard/issues/51).
 
+Note (2026-12-01): Linux preview 0.1 routes live audio on the user's own
+PipeWire session instead of a private daemon; see [Linux preview](linux-preview.md)
+and [#132](https://github.com/MGRAFF2006/mixyard/issues/132). The private-daemon
+rules here describe the parked qualification path, not 0.1.
+
 ## Reproduce locally
 
 Run on the authorized laptop, from this checkout, with Python 3 standard library:
