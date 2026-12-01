@@ -24,7 +24,7 @@ issues.
 
 Prerequisites:
 
-- Rust stable (the CI toolchain is current stable) with `rustfmt` and `clippy`
+- Rust 1.99.0 or newer stable (CI pins 1.99.0) with `rustfmt` and `clippy`
 - Node.js 24 and pnpm 11 for the web console (`apps/web`) and desktop
   prototype (`apps/desktop`)
 - Python 3.10+ for the independent verification scripts
@@ -61,7 +61,8 @@ python3 -B verification/selfcheck.py
 pnpm --dir apps/web install --frozen-lockfile
 pnpm --dir apps/web check   # type check + unit tests
 pnpm --dir apps/web build   # production bundle in apps/web/dist
-./scripts/run-web.sh        # build and serve on http://127.0.0.1:8384
+./scripts/run-web.sh        # build and serve on loopback; prints the URL
+# Optional: --port PORT, --store DIRECTORY, --instance NAME select local state
 ```
 
 Browser flows use Playwright (`pnpm --dir apps/web test:e2e`); install its
@@ -80,6 +81,14 @@ pnpm build
 
 The native Tauri shell needs the platform prerequisites listed in
 [apps/desktop/README.md](apps/desktop/README.md).
+
+### Platform adapters and remote control
+
+Each platform adapter documents its own portable checks and prerequisites:
+[Linux](adapters/linux/README.md), [Windows](adapters/windows/README.md) and
+[macOS](adapters/macos/README.md). The remote control service is a separate
+workspace; see [control/README.md](control/README.md) for its build and
+security tests.
 
 ## Pull requests
 

@@ -50,7 +50,9 @@ branch provides today.
   mix reaches a real output device or application; runtime status reports
   `backendAvailable: false`. Gain, mute and DSP settings change saved intent and
   offline previews only.
-- No mobile app, paired remote-device management or remote authentication.
+- No mobile app or paired remote-device management interface. The experimental
+  `mixyard-control` service authenticates paired controllers for stored-intent
+  edits only and is not qualified for remote use.
 - The desktop app is a prototype and not packaged for end users.
 - Hosted CI covers builds, IPC and fixtures; physical-device audio quality,
   latency and endurance are not qualified.

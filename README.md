@@ -61,7 +61,7 @@ cargo run --locked --bin mixyard -- validate examples/config.json
 cargo run --locked --bin mixyard -- plan examples/config.json examples/inventory.json
 cargo run --locked --bin mixyard -- explain examples/config.json examples/inventory.json
 
-# Preview it as a stored profile in a local store
+# Compare it with the current draft in a local profile store (writes nothing)
 cargo run --locked --bin mixyard -- profiles --store ./build/demo-store preview examples/config.json examples/inventory.json
 ```
 
@@ -80,7 +80,7 @@ and [runtime](docs/runtime.md) for details.
 | [`apps/desktop/`](apps/desktop) | Tauri desktop prototype |
 | [`adapters/`](adapters) | Platform audio adapters: [Linux](adapters/linux/README.md) (PipeWire), [Windows](adapters/windows/README.md), [macOS](adapters/macos/README.md), and the shared native [engine](adapters/engine) |
 | [`network/`](network/README.md) | Authenticated QUIC audio transport and optional codecs |
-| [`control/`](control/README.md) | Opt-in authenticated remote management service |
+| [`control/`](control/README.md) | Experimental opt-in authenticated management service for stored intent (not yet qualified for remote use) |
 | [`observers/`](observers), [`interoperability/`](interoperability/README.md) | Platform observers for situations; optional adapters to other tools |
 | [`verification/`](verification/README.md) | Independent policy and PCM checks used in CI |
 
