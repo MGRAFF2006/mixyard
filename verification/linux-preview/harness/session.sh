@@ -86,6 +86,8 @@ session_start() {
     case $var in PIPEWIRE_* | PULSE_* | WIREPLUMBER_* | SPA_* | JACK_*) unset "$var" ;; esac
   done
   export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$SESSION_DIR/no-system-bus"
+  unset DISPLAY WAYLAND_DISPLAY
+  SESSION_PRIVATE=1
   export MIXYARD_PW_RATE=${MIXYARD_PW_RATE:-48000}
   session_conf
 
@@ -141,8 +143,10 @@ fake_hw_start() {
     { echo "something is linked into ci_hw_sink at start" >&2; pwh links --to ci_hw_sink >&2; return 1; }
 }
 
-# session_collect: final graph state for the artifacts.
+# session_collect: final graph state for the artifacts (only once the private
+# environment is in place, never against an inherited session).
 session_collect() {
+  [ "${SESSION_PRIVATE:-0}" = 1 ] || return 0
   pw-dump > "$SESSION_OUT/pw-dump.json" 2> /dev/null || true
   pw-link -l > "$SESSION_OUT/links.txt" 2>&1 || true
   pw-metadata -n default 0 > "$SESSION_OUT/default-metadata.txt" 2>&1 || true

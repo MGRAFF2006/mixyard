@@ -74,10 +74,13 @@ jobs:
         include:
         - lane: ubuntu-24.04
           image: ''
+          pipewire: '1.0.5'
         - lane: debian-trixie
           image: debian:trixie
+          pipewire: '1.4.2'
         - lane: fedora-43
           image: fedora:43
+          pipewire: '>=1.4.8'
     name: cases (${{ matrix.lane }})
     runs-on: ubuntu-24.04
     container: ${{ matrix.image }}
@@ -95,6 +98,8 @@ jobs:
     - name: Restore executable bits of downloaded binaries
       run: if [ -d linux-preview-build/bin ]; then find linux-preview-build/bin -type f -exec chmod +x {} +; fi
     - name: Run cases
+      env:
+        MIXYARD_EXPECT_PIPEWIRE: ${{ matrix.pipewire }}
       run: |
         rc=0
         bash verification/linux-preview/harness/run-cases.sh --build linux-preview-build \
@@ -117,10 +122,13 @@ jobs:
         include:
         - lane: ubuntu-24.04
           image: ''
+          pipewire: '1.0.5'
         - lane: debian-trixie
           image: debian:trixie
+          pipewire: '1.4.2'
         - lane: fedora-43
           image: fedora:43
+          pipewire: '>=1.4.8'
     name: soak (${{ matrix.lane }})
     runs-on: ubuntu-24.04
     container: ${{ matrix.image }}
@@ -138,6 +146,7 @@ jobs:
     - name: Run soak cases
       env:
         SOAK_MINUTES: ${{ inputs.soak_minutes }}
+        MIXYARD_EXPECT_PIPEWIRE: ${{ matrix.pipewire }}
       run: |
         case $SOAK_MINUTES in ''|*[!0-9]*) echo "soak_minutes must be a whole number" >&2; exit 1 ;; esac
         [ "$SOAK_MINUTES" -le 75 ] || { echo "soak_minutes must be at most 75" >&2; exit 1; }

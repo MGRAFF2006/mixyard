@@ -54,6 +54,11 @@ pwh.write_wav("lagging-channel.wav", zeros(1000) + lagging, r, ch)
 # 2000 frames of the wrong signal, then the right one: wrong data inside the
 # settle window must fail.
 pwh.write_wav("wrong-settle.wav", zeros(1000) + pwh.signal_samples("mic", 0, 2000) + ramp[2000 * ch:], r, ch)
+# A short burst, silence, then the signal resumes with the silent frames' worth
+# lost, all inside the settle window: a dropout that lost data.
+pwh.write_wav("lost-in-settle.wav", zeros(100) + ramp[:10 * ch] + zeros(1000) + ramp[1010 * ch:], r, ch)
+# Mono: channel count differs from the stereo expectation.
+pwh.write_wav("mono.wav", array.array("f", ramp[0::2]), r, 1)
 # A truncated WAV: the helpers must report an error (2), not a failed check (1).
 with open("ramp.wav", "rb") as f:
     head = f.read(30)
@@ -65,10 +70,17 @@ check "the same gap is accepted with --max-gaps 1" pwh compare --expected ramp.w
 check "the capture halved == ramp with --gain 0.5" pwh compare --expected ramp.wav --captured half.wav --gain 0.5 --min-frames $((R * 5 / 2))
 check "one channel lagging at link setup is accepted" pwh compare --expected ramp.wav --captured lagging-channel.wav --min-frames $((R * 2))
 expect_fail "wrong signal inside the settle window" pwh compare --expected ramp.wav --captured wrong-settle.wav --min-frames "$R"
-rc=0
-pwh silence --captured truncated.wav || rc=$?
-[ "$rc" = 2 ] || fail "a truncated WAV gave rc=$rc, want 2 (error, not a failed check)"
-note "ok: a truncated WAV is an error (rc 2)"
+expect_fail "frames lost inside the settle window" pwh compare --expected ramp.wav --captured lost-in-settle.wav --min-frames "$R"
+expect_error() {
+  local desc=$1 rc=0
+  shift
+  "$@" || rc=$?
+  [ "$rc" = 2 ] || fail "$desc gave rc=$rc, want 2 (error, not a failed check)"
+  note "ok: $desc is an error (rc 2)"
+}
+expect_error "a truncated WAV" pwh silence --captured truncated.wav
+expect_error "a channel-count mismatch" pwh compare --expected ramp.wav --captured mono.wav
+expect_error "--src-port without --dst-port" pwh link ci_hw_sink ci_hw_sink --monitor --src-port monitor_FL
 bad=$((onset + R))
 pwh mutate --captured sink.wav --out one-sample.wav --frame "$bad" --channel 1 --value 0.123 > /dev/null
 expect_fail "one corrupted sample" pwh compare --expected ramp.wav --captured one-sample.wav
@@ -130,10 +142,10 @@ check "one sample" pwh sample --pid pipewire="$MIXYARD_PIPEWIRE_PID" --pid wirep
 pwh_bg sample-loop --out samples.jsonl --interval 1 \
   --pid pipewire="$MIXYARD_PIPEWIRE_PID" --pid wireplumber="$MIXYARD_WIREPLUMBER_PID" &
 sampler=$!
-sleep 4
+sleep 8
 kill "$sampler"
 wait "$sampler" || true
-check "soak check over 4 s" pwh soak-check samples.jsonl --warmup 0 --min-duration 2 --max-xruns 1000 --max-rss-growth-kib 65536
+check "soak check over 8 s" pwh soak-check samples.jsonl --warmup 0 --min-duration 2 --max-xruns 1000 --max-rss-growth-kib 65536
 expect_fail "RSS growth above a negative bound" pwh soak-check samples.jsonl --warmup 0 --max-xruns 1000 --max-rss-growth-kib -1
 expect_fail "xruns above a negative bound" pwh soak-check samples.jsonl --warmup 0 --max-xruns -1 --max-rss-growth-kib 65536
 expect_fail "too short for --min-duration" pwh soak-check samples.jsonl --warmup 0 --min-duration 3600 --max-xruns 1000

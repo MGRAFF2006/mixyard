@@ -9,7 +9,9 @@
 # --build DIR exposes built binaries to cases:
 #   DIR/lib/libmixyard_host.a  -> MIXYARD_ENGINE_LIB (+ MIXYARD_ENGINE_INCLUDE)
 #   DIR/bin/*                  -> MIXYARD_BUILD_BIN, prepended to PATH
-# Writes OUT_DIR/summary.md (cases, results, PipeWire versions).
+# Writes OUT_DIR/summary.md (cases, results, PipeWire versions). With
+# MIXYARD_EXPECT_PIPEWIRE set (e.g. "1.0.5" or ">=1.4.8"), the run also fails
+# if the session's PipeWire version differs.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -63,4 +65,18 @@ versions=$(cat "$out/$(basename "${cases[0]}" .sh)/versions.json" 2> /dev/null |
   printf '%s' "$rows"
 } > "$out/summary.md"
 cat "$out/summary.md"
+if [ -n "${MIXYARD_EXPECT_PIPEWIRE:-}" ]; then
+  if ! python3 - "$versions" "$MIXYARD_EXPECT_PIPEWIRE" <<'EOF'
+import json, sys
+found = json.loads(sys.argv[1]).get("server") or ""
+want = sys.argv[2]
+key = lambda v: tuple(int(x) for x in v.split("."))
+ok = key(found) >= key(want[2:]) if want.startswith(">=") else found == want
+print(f"PipeWire {found}, expected {want}: {'ok' if ok else 'MISMATCH'}")
+sys.exit(0 if ok else 1)
+EOF
+  then
+    failed=1
+  fi
+fi
 exit $failed

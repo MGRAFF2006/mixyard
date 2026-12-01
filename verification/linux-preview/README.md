@@ -60,8 +60,9 @@ worker=$(require_bin mixyard-pw-worker)   # fails the case if it was not built
 ```
 
 The `# harness:` line is optional. Its keys are `rate`, `quantum`,
-`quantum-limit`, `pulse=1` and `timeout` (seconds); an unknown key fails the
-case. `check` runs its command as a condition, so `set -e` does not apply
+`quantum-limit`, `pulse=1` and `timeout` (seconds), all positive integers; an
+unknown key or value fails the case. In CI each lane also asserts its
+PipeWire version (`MIXYARD_EXPECT_PIPEWIRE`: `1.0.5`, `1.4.2`, `>=1.4.8`). `check` runs its command as a condition, so `set -e` does not apply
 inside a shell function passed to it: such functions return their own status.
 
 Environment provided to a case:
@@ -126,7 +127,7 @@ the live session.
 | --- | --- |
 | `gen OUT --signal ramp\|mic --seconds S` | Writes a deterministic Float32 stereo WAV (index-coded ramp; `mic` can't be mistaken for `ramp`, not even with channels swapped) |
 | `stream --signal S` | Endless raw signal on stdout (feeds `ci_hw_source`) |
-| `compare --expected E --captured C [--gain G] [--tolerance-ulp N] [--min-frames N] [--max-offset N] [--max-settle N] [--max-gaps N] [--max-onset N] [--from-frame N]` | C holds one contiguous copy of `E × G`, bit-exact by default, at least N frames long, with only silence after it and no non-finite samples. The copy may start up to `--max-settle` frames (default 16384) after the first sound, because links are made port by port and one channel can arrive a few cycles before the other (finding R2). Inside that window every channel must already be silent or carry its aligned expected value, so a wrong signal there fails. Silent gaps after which the signal continues unchanged (dropouts, not wrong data) are reported in `gaps` and fail unless `--max-gaps` allows them. Also reports `onset_frame` (first non-silent frame), `settle_frames`, `offset` (frames of E lost before the copy) and `first_mismatch`. |
+| `compare --expected E --captured C [--gain G] [--tolerance-ulp N] [--min-frames N] [--max-offset N] [--max-settle N] [--max-gaps N] [--max-onset N] [--from-frame N]` | C holds one contiguous copy of `E × G`, bit-exact by default, at least N frames long, with only silence after it and no non-finite samples. The copy may start up to `--max-settle` frames (default 16384) after the first sound, because links are made port by port and one channel can arrive a few cycles before the other (finding R2). Inside that window every channel must already be silent or carry its aligned expected value, so a wrong signal there fails. Silent gaps are reported in `gaps` and fail unless `--max-gaps` allows them: after the copy starts, a gap after which the signal continues unchanged (delayed, not wrong data); inside the settle window, a gap that lost frames (`"lost": true`). Also reports `onset_frame` (first non-silent frame), `settle_frames`, `offset` (frames of E lost before the copy) and `first_mismatch`. |
 | `silence --captured C [--min-frames N]` | Exact zeros for at least N frames (an empty file fails) |
 | `stats --captured C` | Frames, peak, RMS, onset; fails on non-finite samples |
 | `mutate ...` | Copies a WAV with one sample replaced (negative controls) |
@@ -135,7 +136,7 @@ the live session.
 | `assert-no-owned [--wait S]` | No Mixyard-owned node or link remains (re-checks for up to S seconds) |
 | `assert-not-linked NODE` | No owned node or owned link feeds NODE (for example, an unarmed real sink) |
 | `defaults [--expect-sink N] [--expect-source N]` | Neither the default sink nor the default source is owned (WirePlumber's `default` metadata) |
-| `link SRC DST [--monitor] [--by-order] [--src-port NAME] [--dst-port NAME]` | Links ports by `audio.channel`, in id order, or one named port to another. Tests use it to create a foreign link, e.g. into the filter, or from a filter output or virtual mic to `ci_hw_sink`. Run it repeatedly to re-link. |
+| `link SRC DST [--monitor] [--by-order] [--src-port NAME --dst-port NAME]` | Links ports by `audio.channel`, in id order, or one named port to another. Tests use it to create a foreign link, e.g. into the filter, or from a filter output or virtual mic to `ci_hw_sink`. Run it repeatedly to re-link. |
 | `unlink SRC DST [--allow-none]` | Destroys every link from SRC to DST; fails if there was none |
 | `wait-node NAME`, `wait-ready`, `versions` | Session plumbing |
 | `sample`, `sample-loop --out F --interval S --pid name=PID...` | xruns (pw-top ERR column) and RSS samples |

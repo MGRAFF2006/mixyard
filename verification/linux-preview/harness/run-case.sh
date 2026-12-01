@@ -26,11 +26,14 @@ while read -r line; do
   case $line in
     '# harness: '*)
       for kv in ${line#'# harness: '}; do
+        case ${kv#*=} in
+          '' | *[!0-9]* | 0) echo "harness value in $CASE must be a positive integer: $kv" >&2; exit 2 ;;
+        esac
         case $kv in
           rate=*) export MIXYARD_PW_RATE=${kv#*=} ;;
           quantum=*) export MIXYARD_PW_QUANTUM=${kv#*=} ;;
           quantum-limit=*) export MIXYARD_PW_QUANTUM_LIMIT=${kv#*=} ;;
-          pulse=*) export MIXYARD_PW_PULSE=${kv#*=} ;;
+          pulse=1) export MIXYARD_PW_PULSE=1 ;;
           timeout=*) timeout_s=${kv#*=} ;;
           *) echo "unknown harness key in $CASE: $kv" >&2; exit 2 ;;
         esac

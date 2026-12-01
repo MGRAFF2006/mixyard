@@ -157,7 +157,7 @@ def cmd_compare(args):
     _, ech, esamp = read_wav(args.expected)
     rate, cch, csamp = read_wav(args.captured)
     if ech != cch:
-        return out({**res, "error": f"channel mismatch {ech} vs {cch}"}, False)
+        raise ValueError(f"channel count differs: expected {ech}, captured {cch}")
     exp = frames_of(esamp, ech)
     cap = frames_of(csamp, cch)[args.from_frame:]
     g = f32(args.gain)
@@ -201,7 +201,10 @@ def cmd_compare(args):
                                     f"{args.max_offset} frames of expected"}, False)
     res["settle_frames"] = start - onset
     # Frames in the settle window are not free: each channel must already be
-    # silent or carry its aligned expected value (one channel may lag).
+    # silent or carry its aligned expected value (one channel may lag). Once
+    # sound has started, a frame silent on every channel where the signal is
+    # not silent means frames were lost: a gap.
+    gaps = []
     for k in range(onset, start):
         e = offset - (start - k)
         if not all(v == 0.0 or (e >= 0 and ulp(v, want[e][c]) <= args.tolerance_ulp)
@@ -210,7 +213,12 @@ def cmd_compare(args):
                                      "expected": list(want[e]) if e >= 0 else "silence before the signal"}
             return out({**res, "error": f"wrong data in the settle window at captured frame {k + args.from_frame}"},
                        False)
-    matched, max_ulp, mismatch, gaps = 0, 0, None, []
+        if silent(cap[k]) and e >= 0 and not silent(want[e]):
+            if gaps and gaps[-1]["frame"] + gaps[-1]["frames"] == k + args.from_frame:
+                gaps[-1]["frames"] += 1
+            else:
+                gaps.append({"frame": k + args.from_frame, "frames": 1, "lost": True})
+    matched, max_ulp, mismatch = 0, 0, None
     i = start
     while i < len(cap) and offset + matched < len(want):
         w = want[offset + matched]
@@ -457,6 +465,8 @@ def cmd_link(args):
     port.name). Also how tests create a foreign link into a Mixyard node to
     check that the worker removes it. Waits up to --timeout for the ports:
     WirePlumber configures adapter ports asynchronously after a node appears."""
+    if bool(args.src_port) != bool(args.dst_port):
+        raise ValueError("--src-port and --dst-port go together")
     deadline = time.monotonic() + args.timeout
     while True:
         dump = load_dump(None)
