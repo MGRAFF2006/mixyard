@@ -26,6 +26,8 @@ typedef struct mx_input {
 } mx_input;
 /* Control thread. UTF-8 strict request JSON, <=1 MiB. Error is NUL-terminated
  * when capacity is nonzero. No audio endpoints are activated by this library.
+ * Optional additive v1 request field "missingInput": "terminal" (default, the
+ * ABI1 behaviour) or "silence" (see mx_host_process).
  * Caller owns authorization/native identity/format/clock proof; binding numbers
  * are freshness metadata, not authority. No status flags are promoted. */
 int mx_host_create(const uint8_t* request_json, size_t length, mx_host** out,
@@ -67,8 +69,15 @@ typedef struct mx_output_packet_v1 {
  * ProcessId+instanceId is process-local freshness metadata, never authentication. */
 int mx_host_output_packet_v1(const mx_host*, size_t index, mx_output_packet_v1*);
 /* One exclusive graph owner, no concurrent calls/readers/revoke/destruction.
- * Exact interleaved little-endian native bytes. Missing source=NULL/0 is silence;
- * resuming after source loss requires fresh host admission (new generation).
+ * Only the mx_host_control_*_v1 functions may run concurrently with it.
+ * Exact interleaved little-endian native bytes. Missing source=NULL/0 is silence.
+ * missingInput "terminal": the source is then lost, and resuming it requires
+ * fresh host admission (new generation). missingInput "silence": silence for
+ * this cycle only; the source stays admitted, its other mx_input fields are
+ * ignored, and the next present buffer resumes it. Adapters turn EMPTY, short
+ * or corrupt chunks into NULL/0. In both modes NULL with a nonzero count, a
+ * wrong byte count, encoding, rate or channel count, non-finite samples,
+ * stale/expired stamps and data in an unresolved slot stay terminal.
  * All stamps must already use one explicitly qualified common timeline. This
  * API never guesses hardware offsets, resamples or promotes an Instant/QPC value
  * into capture time. No allocation/locks/I/O/deallocation on expected paths.
@@ -82,6 +91,31 @@ int mx_host_process(mx_host*, uint64_t now_ns, mx_stamp engine_stamp, size_t fra
  * Sink conversion must be explicit and local to that destination. */
 int mx_host_output(const mx_host*, size_t index, const double** samples, size_t* sample_count);
 void mx_host_revoke(mx_host*);
+/* Additive v1 live gain/mute. Control thread(s) only, never the audio thread
+ * (it locks and allocates); may run concurrently with process/output, never
+ * with destroy. Strict UTF-8 JSON <=1 MiB, one atomic batch:
+ *   {"sends":[{"source":ID,"mix":ID,"gain":G,"mute":B}],
+ *    "mixes":[{"mix":ID,"gain":G,"mute":B}],
+ *    "outputs":[{"output":ID,"gain":G,"mute":B}]}
+ * Arrays are optional, but the batch is not empty; gain and mute are required.
+ * IDs are the request config's ids. Only admitted sends exist; none are created.
+ * The whole resulting config is checked by the admitting planner: gains finite
+ * in [0,1], each mix's master * sum(unmuted sends) <= 1, output peak <= 1.
+ * MX_OK writes a new sequence (1, 2, ...). Errors write 0 and change nothing:
+ * MX_INVALID (arguments, JSON, unknown/duplicate id, empty), MX_POLICY (range
+ * or headroom), MX_INACTIVE (revoked host). Error text as in create.
+ * The graph owner adopts the newest batch at its next process call; batches
+ * published in between are superseded. Every changed coefficient ramps
+ * linearly over MAX(1, rate / 200) frames (5 ms at the host rate) from its
+ * current value and then holds exactly the target: mute ends in exact 0.0 and
+ * unmute ends exactly on the stored gain. Edges in one batch share one ramp,
+ * so mix headroom holds on every frame. No lock/allocation/I/O on process. */
+int mx_host_control_v1(mx_host*, const uint8_t* json, size_t length, uint64_t* sequence,
+                       char* error, size_t error_capacity);
+/* Any thread. Newest control sequence that a successful process call used and
+ * the engine first_frame of that block; 0/0 before any. A worker acknowledges
+ * sequence S as applied once *sequence >= S. MX_INVALID for null arguments. */
+int mx_host_control_applied_v1(const mx_host*, uint64_t* sequence, uint64_t* first_frame);
 #ifdef __cplusplus
 }
 #endif
