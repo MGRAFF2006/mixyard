@@ -1,0 +1,155 @@
+name: Linux preview headless PipeWire
+# Acceptance cases for Linux preview 0.1 (docs/linux-preview.md) on isolated
+# headless PipeWire + WirePlumber sessions with fake hardware, one lane per
+# PipeWire version. Never a developer's audio session. See
+# verification/linux-preview/README.md for the case convention.
+'on':
+  pull_request:
+    paths:
+    - verification/linux-preview/**
+    - adapters/linux/session-worker/**
+    - adapters/engine/**
+    # The engine library builds the root crate (adapters/engine depends on it).
+    - src/**
+    - Cargo.toml
+    - Cargo.lock
+    - .github/workflows/linux-preview.yml
+  push:
+    branches:
+    - main
+    paths:
+    - verification/linux-preview/**
+    - adapters/linux/session-worker/**
+    - adapters/engine/**
+    # The engine library builds the root crate (adapters/engine depends on it).
+    - src/**
+    - Cargo.toml
+    - Cargo.lock
+    - .github/workflows/linux-preview.yml
+  workflow_dispatch:
+    inputs:
+      soak_minutes:
+        description: Also run the soak cases for this many minutes per lane (0 = no soak, max 75; acceptance 7 uses 30-60)
+        type: number
+        default: 0
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+concurrency:
+  # Per event, so a push to main never cancels a dispatched soak (or vice versa).
+  group: linux-preview-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_BUILD_JOBS: 2
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_DEBUG: 0
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+    - uses: dtolnay/rust-toolchain@stable
+    - uses: actions/checkout@v4
+    - name: Build engine static library
+      run: |
+        cargo build --locked --release --manifest-path adapters/engine/Cargo.toml
+        mkdir -p linux-preview-build/lib linux-preview-build/bin
+        cp adapters/engine/target/release/libmixyard_host.a linux-preview-build/lib/
+    # Rust binaries for cases (mixyard-runtime, mixyard, mixyard-web) are built
+    # here into linux-preview-build/bin once they take part in a case.
+    - uses: actions/upload-artifact@v4
+      with:
+        name: linux-preview-build
+        path: linux-preview-build/
+        if-no-files-found: error
+        retention-days: 3
+
+  cases:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - lane: ubuntu-24.04
+          image: ''
+        - lane: debian-trixie
+          image: debian:trixie
+        - lane: fedora-43
+          image: fedora:43
+    name: cases (${{ matrix.lane }})
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install PipeWire, WirePlumber and build tools
+      run: bash verification/linux-preview/harness/install-deps.sh
+    - uses: actions/download-artifact@v4
+      with:
+        name: linux-preview-build
+        path: linux-preview-build
+    # The session worker is built here, against this lane's libpipewire and
+    # linux-preview-build/lib/libmixyard_host.a, into linux-preview-build/bin.
+    - name: Restore executable bits of downloaded binaries
+      run: if [ -d linux-preview-build/bin ]; then find linux-preview-build/bin -type f -exec chmod +x {} +; fi
+    - name: Run cases
+      run: |
+        rc=0
+        bash verification/linux-preview/harness/run-cases.sh --build linux-preview-build \
+          results verification/linux-preview/cases || rc=$?
+        { echo "### ${{ matrix.lane }}"; cat results/summary.md; } >> "$GITHUB_STEP_SUMMARY"
+        exit $rc
+    - uses: actions/upload-artifact@v4
+      if: failure() || cancelled()
+      with:
+        name: linux-preview-${{ matrix.lane }}
+        path: results/
+        retention-days: 7
+
+  soak:
+    if: github.event_name == 'workflow_dispatch' && inputs.soak_minutes > 0
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - lane: ubuntu-24.04
+          image: ''
+        - lane: debian-trixie
+          image: debian:trixie
+        - lane: fedora-43
+          image: fedora:43
+    name: soak (${{ matrix.lane }})
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 100
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install PipeWire, WirePlumber and build tools
+      run: bash verification/linux-preview/harness/install-deps.sh
+    - uses: actions/download-artifact@v4
+      with:
+        name: linux-preview-build
+        path: linux-preview-build
+    - name: Restore executable bits of downloaded binaries
+      run: if [ -d linux-preview-build/bin ]; then find linux-preview-build/bin -type f -exec chmod +x {} +; fi
+    - name: Run soak cases
+      env:
+        SOAK_MINUTES: ${{ inputs.soak_minutes }}
+      run: |
+        case $SOAK_MINUTES in ''|*[!0-9]*) echo "soak_minutes must be a whole number" >&2; exit 1 ;; esac
+        [ "$SOAK_MINUTES" -le 75 ] || { echo "soak_minutes must be at most 75" >&2; exit 1; }
+        export MIXYARD_SOAK_SECONDS=$((SOAK_MINUTES * 60))
+        rc=0
+        bash verification/linux-preview/harness/run-cases.sh --build linux-preview-build \
+          results verification/linux-preview/cases/soak || rc=$?
+        { echo "### soak ${{ matrix.lane }}, ${SOAK_MINUTES} min"; cat results/summary.md; } >> "$GITHUB_STEP_SUMMARY"
+        exit $rc
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: linux-preview-soak-${{ matrix.lane }}
+        path: results/
+        retention-days: 14
