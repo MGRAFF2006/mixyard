@@ -13,6 +13,8 @@ mod inventory_os;
 mod inventory_state;
 #[cfg(target_os = "linux")]
 pub mod linux_audio;
+#[cfg(target_os = "linux")]
+pub mod linux_preview;
 #[cfg(any(target_os = "macos", windows, test))]
 mod native_inventory;
 pub mod recording;
@@ -58,6 +60,9 @@ struct Request {
     command: String,
     #[serde(default)]
     after_sequence: Option<u64>,
+    /// Command arguments; each command validates its own fields.
+    #[serde(default)]
+    args: Option<serde_json::Map<String, Value>>,
 }
 
 pub fn endpoint(instance: &str) -> io::Result<String> {
@@ -75,6 +80,7 @@ pub fn endpoint(instance: &str) -> io::Result<String> {
     transport::endpoint(instance)
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn status() -> Value {
     json!({"daemonReachable":true,"backendAvailable":false,"backend":"unavailable",
         "audioRevision":null,"appliedRevision":null,"desiredRevision":null,
@@ -105,6 +111,8 @@ struct Peer {
     dead: bool,
     discovery: Option<Box<dyn inventory::Capture>>,
     inventory: bool,
+    /// A waiting audio command (answered by the session within the request budget).
+    ticket: Option<u64>,
 }
 impl Peer {
     fn new(stream: transport::Stream) -> Self {
@@ -120,6 +128,7 @@ impl Peer {
             dead: false,
             discovery: None,
             inventory: false,
+            ticket: None,
         }
     }
     fn reply(&mut self, value: Value) {
@@ -189,7 +198,7 @@ impl Peer {
                     }
                     // Return an internal command object, never an audio dispatch.
                     Ok(Some(
-                        json!({"command":req.command,"afterSequence":req.after_sequence}),
+                        json!({"command":req.command,"afterSequence":req.after_sequence,"args":req.args}),
                     ))
                 } else if self.input.len() > MAX_FRAME {
                     Ok(Some(error(
@@ -236,10 +245,110 @@ pub fn serve(instance: &str) -> io::Result<()> {
 }
 
 pub fn serve_with_inventory(instance: &str, options: inventory::Options) -> io::Result<()> {
+    serve_with(instance, options, AudioOptions::default())
+}
+
+#[cfg(target_os = "linux")]
+pub use linux_preview::Options as AudioOptions;
+/// Audio is not available in the preview on this platform.
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone, Debug, Default)]
+pub struct AudioOptions {}
+
+/// The audio session behind the `audio-*`, `mic-consent` and `arm-output` commands.
+struct Audio {
+    #[cfg(target_os = "linux")]
+    session: linux_preview::Session,
+}
+impl Audio {
+    #[allow(unused_variables)]
+    fn new(instance: &str, options: AudioOptions) -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            session: linux_preview::Session::new(instance, options),
+        }
+    }
+    fn status(&self) -> Value {
+        #[cfg(target_os = "linux")]
+        return self.session.availability();
+        #[cfg(not(target_os = "linux"))]
+        status()
+    }
+    fn poll(&mut self) {
+        #[cfg(target_os = "linux")]
+        self.session.poll();
+    }
+    fn shutdown(&mut self) {
+        #[cfg(target_os = "linux")]
+        self.session.shutdown();
+    }
+    fn quiescent(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.session.quiescent();
+        #[cfg(not(target_os = "linux"))]
+        true
+    }
+    /// Ok(reply) now, or Err(ticket) to answer later through `take`.
+    #[allow(unused_variables)]
+    fn request(&mut self, id: Value, command: &str, args: Option<&Value>) -> Result<Value, u64> {
+        #[cfg(target_os = "linux")]
+        return match self.session.request(command, args) {
+            linux_preview::Response::Now(outcome) => Ok(audio_reply(id, outcome)),
+            linux_preview::Response::Later(ticket) => Err(ticket),
+        };
+        #[cfg(not(target_os = "linux"))]
+        Ok(error(
+            id,
+            "backend-unavailable",
+            "not-available-in-preview: live audio is Linux-only in Mixyard 0.1",
+        ))
+    }
+    #[allow(unused_variables)]
+    fn take(&mut self, id: Value, ticket: u64) -> Option<Value> {
+        #[cfg(target_os = "linux")]
+        return self.session.take(ticket).map(|o| audio_reply(id, o));
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+}
+#[cfg(target_os = "linux")]
+fn audio_reply(id: Value, outcome: linux_preview::Outcome) -> Value {
+    match outcome {
+        Ok(result) => envelope(id, result),
+        Err(e) => {
+            let mut reply = error(id, e.code, &e.message);
+            if let Some(revision) = e.store_revision {
+                reply["error"]["storeRevision"] = json!(revision);
+            }
+            reply
+        }
+    }
+}
+const AUDIO_COMMANDS: [&str; 7] = [
+    "audio-apply",
+    "audio-set",
+    "audio-stop",
+    "audio-status",
+    "audio-levels",
+    "mic-consent",
+    "arm-output",
+];
+/// Replies that may exceed 8 KiB (bounded by MAX_INVENTORY_FRAME like inventory).
+fn large_reply(command: &str) -> bool {
+    matches!(command, "inventory" | "audio-status" | "audio-levels")
+}
+
+pub fn serve_with(
+    instance: &str,
+    options: inventory::Options,
+    audio_options: AudioOptions,
+) -> io::Result<()> {
     let mut listener = transport::Listener::bind(&endpoint(instance)?)?;
+    let mut audio = Audio::new(instance, audio_options);
     let mut peers: Vec<Peer> = Vec::new();
     let mut stopping: Option<Instant> = None;
     loop {
+        audio.poll();
         if stopping.is_none() && peers.len() < MAX_CLIENTS {
             if let Some(stream) = listener.accept()? {
                 peers.push(Peer::new(stream));
@@ -291,6 +400,20 @@ pub fn serve_with_inventory(instance: &str, options: inventory::Options) -> io::
                 // The next tick can admit another discovery after the previous child is reaped.
                 continue;
             }
+            if let Some(ticket) = peer.ticket {
+                if let Some(reply) = audio.take(peer.id.clone(), ticket) {
+                    peer.ticket = None;
+                    peer.reply(reply);
+                } else if peer.started.elapsed() >= REQUEST_TIMEOUT {
+                    peer.ticket = None;
+                    peer.reply(error(
+                        peer.id.clone(),
+                        "worker-failed",
+                        "the audio worker did not answer in time",
+                    ));
+                }
+                continue;
+            }
             if peer.responding && !peer.events {
                 // Keep the endpoint alive until the client consumes its reply and
                 // disconnects, or the deadline. Windows DisconnectNamedPipe drops
@@ -306,7 +429,7 @@ pub fn serve_with_inventory(instance: &str, options: inventory::Options) -> io::
             match peer.read_request() {
                 Ok(Some(command)) if stopping.is_none() => {
                     let reply = match command.get("command").and_then(Value::as_str) {
-                        Some("status") => envelope(peer.id.clone(), status()),
+                        Some("status") => envelope(peer.id.clone(), audio.status()),
                         Some("inventory") => {
                             peer.inventory = true;
                             if discovering {
@@ -329,6 +452,8 @@ pub fn serve_with_inventory(instance: &str, options: inventory::Options) -> io::
                             }
                         }
                         Some("shutdown") => {
+                            // Stop audio first: the worker removes every owned object.
+                            audio.shutdown();
                             stopping = Some(Instant::now());
                             envelope(peer.id.clone(), json!({"shutdown":"requested"}))
                         }
@@ -338,7 +463,7 @@ pub fn serve_with_inventory(instance: &str, options: inventory::Options) -> io::
                             envelope(
                                 peer.id.clone(),
                                 json!({"event":"snapshot","sequence":1,"resync":true,
-                                "lifecycle":"running","availability":status(),"historyAvailable":false}),
+                                "lifecycle":"running","availability":audio.status(),"historyAvailable":false}),
                             )
                         }
                         Some("events") => error(
@@ -346,6 +471,16 @@ pub fn serve_with_inventory(instance: &str, options: inventory::Options) -> io::
                             "busy",
                             "at most 8 event subscribers; retry later",
                         ),
+                        Some(name) if AUDIO_COMMANDS.contains(&name) => {
+                            peer.inventory = large_reply(name);
+                            match audio.request(peer.id.clone(), name, command.get("args")) {
+                                Ok(reply) => reply,
+                                Err(ticket) => {
+                                    peer.ticket = Some(ticket);
+                                    continue;
+                                }
+                            }
+                        }
                         Some("apply" | "mute" | "native-action") => error(
                             peer.id.clone(),
                             "backend-unavailable",
@@ -354,7 +489,7 @@ pub fn serve_with_inventory(instance: &str, options: inventory::Options) -> io::
                         Some(_) => error(
                             peer.id.clone(),
                             "unsupported-command",
-                            "implemented commands: status, events, inventory, shutdown",
+                            "implemented commands: status, events, inventory, shutdown, audio-apply, audio-set, audio-stop, audio-status, audio-levels, mic-consent, arm-output",
                         ),
                         None => command,
                     };
@@ -403,7 +538,7 @@ pub fn serve_with_inventory(instance: &str, options: inventory::Options) -> io::
             }
         });
         if let Some(start) = stopping {
-            if peers.is_empty() || start.elapsed() >= REQUEST_TIMEOUT {
+            if (peers.is_empty() && audio.quiescent()) || start.elapsed() >= REQUEST_TIMEOUT {
                 return Ok(());
             }
         }
@@ -446,7 +581,7 @@ pub fn client(instance: &str, command: &str, output: &mut impl Write) -> io::Res
     let mut received = false;
     loop {
         let mut buf = [0; 65536];
-        let max_frame = if command == "inventory" {
+        let max_frame = if large_reply(command) {
             MAX_INVENTORY_FRAME
         } else {
             MAX_FRAME
