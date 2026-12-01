@@ -1,7 +1,11 @@
 # Isolated headless PipeWire session with fake hardware. Sourced by run-case.sh.
 #
-# Never touches the caller's audio session: private XDG_RUNTIME_DIR, config and
-# state directories, a private D-Bus session bus, PIPEWIRE_REMOTE unset.
+# Never touches the caller's audio session or devices: private XDG_RUNTIME_DIR,
+# config, state and data directories, a private D-Bus session bus, no system
+# bus, every PIPEWIRE_/PULSE_/WIREPLUMBER_/SPA_/JACK_ variable unset, and
+# WirePlumber's ALSA, Bluetooth, V4L2 and libcamera monitors disabled. It
+# refuses to start outside GitHub Actions or a container unless
+# MIXYARD_HARNESS_ALLOW_HOST=1.
 #
 # Inputs (environment, all optional):
 #   MIXYARD_PW_RATE           graph rate (default 48000)
@@ -27,7 +31,7 @@ pwh() { python3 -I "$HARNESS_DIR/pwh.py" "$@"; }
 # backgrounded "${RAW_PW_CAT[@]}" ... & leaves pw-cat itself in $!.
 raw_pw_cat_cmd() {
   RAW_PW_CAT=(pw-cat)
-  if pw-cat --help 2>&1 | grep -q -- '--raw'; then RAW_PW_CAT+=(--raw); fi
+  case "$(pw-cat --help 2>&1)" in *--raw*) RAW_PW_CAT+=(--raw) ;; esac
   RAW_PW_CAT+=(--format f32 --rate "$MIXYARD_PW_RATE" --channels 2)
 }
 
@@ -40,6 +44,20 @@ session_conf() {
     props+="    default.clock.max-quantum = $MIXYARD_PW_QUANTUM"$'\n'
   fi
   [ -n "${MIXYARD_PW_QUANTUM_LIMIT:-}" ] && props+="    default.clock.quantum-limit = $MIXYARD_PW_QUANTUM_LIMIT"$'\n'
+  # No hardware monitors (WirePlumber 0.4 reads Lua fragments, 0.5 the profile).
+  case "$(wireplumber --version 2>&1)" in
+    *"libwireplumber 0.4"*)
+      mkdir -p "$XDG_CONFIG_HOME/wireplumber/main.lua.d" "$XDG_CONFIG_HOME/wireplumber/bluetooth.lua.d"
+      printf '%s\n' 'alsa_monitor.enabled = false' 'v4l2_monitor.enabled = false' \
+        'libcamera_monitor.enabled = false' > "$XDG_CONFIG_HOME/wireplumber/main.lua.d/60-harness.lua"
+      printf '%s\n' 'bluez_monitor.enabled = false' > "$XDG_CONFIG_HOME/wireplumber/bluetooth.lua.d/60-harness.lua"
+      ;;
+  esac
+  mkdir -p "$XDG_CONFIG_HOME/wireplumber/wireplumber.conf.d"
+  printf '%s\n' 'wireplumber.profiles = {' '  main = {' '    monitor.alsa = disabled' \
+    '    monitor.alsa-midi = disabled' '    monitor.bluez = disabled' '    monitor.bluez-midi = disabled' \
+    '    monitor.v4l2 = disabled' '    monitor.libcamera = disabled' '  }' '}' \
+    > "$XDG_CONFIG_HOME/wireplumber/wireplumber.conf.d/60-harness.conf"
   [ -n "$props" ] || return 0
   # Server and every client context: pw_filter sizes its port buffers from its
   # own context's quantum-limit (finding R2).
@@ -53,12 +71,21 @@ session_conf() {
 # session_start OUT_DIR: start dbus, pipewire, wireplumber; wait until ready.
 session_start() {
   SESSION_OUT=$1
+  if [ -z "${GITHUB_ACTIONS:-}" ] && [ ! -e /.dockerenv ] && [ ! -e /run/.containerenv ] &&
+    [ "${MIXYARD_HARNESS_ALLOW_HOST:-0}" != 1 ]; then
+    echo "refusing to start outside GitHub Actions or a container (MIXYARD_HARNESS_ALLOW_HOST=1 overrides)" >&2
+    return 1
+  fi
   SESSION_DIR=$(mktemp -d "${TMPDIR:-/tmp}/mixyard-pw.XXXXXX")
   export XDG_RUNTIME_DIR=$SESSION_DIR/run XDG_CONFIG_HOME=$SESSION_DIR/config
   export XDG_STATE_HOME=$SESSION_DIR/state XDG_DATA_HOME=$SESSION_DIR/data
   mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME" "$XDG_DATA_HOME"
   chmod 700 "$XDG_RUNTIME_DIR"
-  unset PIPEWIRE_REMOTE PIPEWIRE_RUNTIME_DIR PULSE_SERVER PULSE_RUNTIME_PATH
+  local var
+  for var in $(compgen -e); do
+    case $var in PIPEWIRE_* | PULSE_* | WIREPLUMBER_* | SPA_* | JACK_*) unset "$var" ;; esac
+  done
+  export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$SESSION_DIR/no-system-bus"
   export MIXYARD_PW_RATE=${MIXYARD_PW_RATE:-48000}
   session_conf
 
@@ -78,6 +105,8 @@ session_start() {
   if [ "${MIXYARD_PW_PULSE:-0}" = 1 ]; then
     pipewire-pulse > "$SESSION_OUT/pipewire-pulse.log" 2>&1 &
     SESSION_PIDS+=($!)
+    for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/pulse/native" ] && break; sleep 0.1; done
+    [ -S "$XDG_RUNTIME_DIR/pulse/native" ] || { echo "pipewire-pulse socket did not appear" >&2; return 1; }
   fi
   pwh wait-ready --timeout 30 > "$SESSION_OUT/ready.json" || { cat "$SESSION_OUT/ready.json" >&2; return 1; }
   pwh versions > "$SESSION_OUT/versions.json" || { cat "$SESSION_OUT/versions.json" >&2; return 1; }

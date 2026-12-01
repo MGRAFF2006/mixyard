@@ -38,14 +38,37 @@ import array, os, sys
 sys.path.insert(0, os.environ["MIXYARD_HARNESS"])
 import pwh
 onset, rate = int(sys.argv[1]), int(sys.argv[2])
-# A 1024-frame silent gap after which the signal continues: a dropout.
 r, ch, s = pwh.read_wav("sink.wav")
+zeros = lambda n: array.array("f", [0.0] * n * ch)
+# A 1024-frame silent gap after which the signal continues: a dropout.
 at = (onset + rate // 2) * ch
-gapped = s[:at] + array.array("f", [0.0] * 1024 * ch) + s[at:]
-pwh.write_wav("gap.wav", gapped, r, ch)
+pwh.write_wav("gap.wav", s[:at] + zeros(1024) + s[at:], r, ch)
+# The ramp scaled by exactly 0.5 (positive gain control).
+pwh.write_wav("half.wav", array.array("f", [v * 0.5 for v in s]), r, ch)
+# Link setup (finding R2): R arrives 500 frames after L. Allowed.
+ramp = pwh.signal_samples("ramp", 0, 3 * rate)
+lagging = array.array("f", ramp)
+for i in range(1, 500 * ch, ch):
+    lagging[i] = 0.0
+pwh.write_wav("lagging-channel.wav", zeros(1000) + lagging, r, ch)
+# 2000 frames of the wrong signal, then the right one: wrong data inside the
+# settle window must fail.
+pwh.write_wav("wrong-settle.wav", zeros(1000) + pwh.signal_samples("mic", 0, 2000) + ramp[2000 * ch:], r, ch)
+# A truncated WAV: the helpers must report an error (2), not a failed check (1).
+with open("ramp.wav", "rb") as f:
+    head = f.read(30)
+with open("truncated.wav", "wb") as f:
+    f.write(head)
 EOF2
 expect_fail "a silent gap (dropout)" pwh compare --expected ramp.wav --captured gap.wav --min-frames "$R"
 check "the same gap is accepted with --max-gaps 1" pwh compare --expected ramp.wav --captured gap.wav --min-frames "$R" --max-gaps 1
+check "the capture halved == ramp with --gain 0.5" pwh compare --expected ramp.wav --captured half.wav --gain 0.5 --min-frames $((R * 5 / 2))
+check "one channel lagging at link setup is accepted" pwh compare --expected ramp.wav --captured lagging-channel.wav --min-frames $((R * 2))
+expect_fail "wrong signal inside the settle window" pwh compare --expected ramp.wav --captured wrong-settle.wav --min-frames "$R"
+rc=0
+pwh silence --captured truncated.wav || rc=$?
+[ "$rc" = 2 ] || fail "a truncated WAV gave rc=$rc, want 2 (error, not a failed check)"
+note "ok: a truncated WAV is an error (rc 2)"
 bad=$((onset + R))
 pwh mutate --captured sink.wav --out one-sample.wav --frame "$bad" --channel 1 --value 0.123 > /dev/null
 expect_fail "one corrupted sample" pwh compare --expected ramp.wav --captured one-sample.wav

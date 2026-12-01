@@ -50,7 +50,7 @@ leftovers() {
   for env in /proc/[0-9]*/environ; do
     pid=${env#/proc/}
     pid=${pid%/environ}
-    if { tr '\0' '\n' < "$env"; } 2> /dev/null | grep -qx "MIXYARD_CASE_TOKEN=$token"; then echo "$pid"; fi
+    if grep -qzx "MIXYARD_CASE_TOKEN=$token" "$env" 2> /dev/null; then echo "$pid"; fi
   done
 }
 
@@ -73,7 +73,7 @@ if [ -n "$left" ]; then
   [ "$rc" = 0 ] && rc=1
 fi
 # Checked while any leftover is still alive, so its objects count as leaks too.
-if ! pwh assert-no-owned > "$OUT/no-owned.json"; then
+if ! pwh assert-no-owned --wait 2 > "$OUT/no-owned.json"; then
   echo "FAIL: Mixyard-owned objects remain: $(cat "$OUT/no-owned.json")" | tee -a "$OUT/case.log"
   [ "$rc" = 0 ] && rc=1
 fi

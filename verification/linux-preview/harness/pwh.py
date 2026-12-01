@@ -200,6 +200,16 @@ def cmd_compare(args):
         return out({**res, "error": f"no alignment within {args.max_settle} frames after onset and "
                                     f"{args.max_offset} frames of expected"}, False)
     res["settle_frames"] = start - onset
+    # Frames in the settle window are not free: each channel must already be
+    # silent or carry its aligned expected value (one channel may lag).
+    for k in range(onset, start):
+        e = offset - (start - k)
+        if not all(v == 0.0 or (e >= 0 and ulp(v, want[e][c]) <= args.tolerance_ulp)
+                   for c, v in enumerate(cap[k])):
+            res["first_mismatch"] = {"frame": k + args.from_frame, "captured": list(cap[k]),
+                                     "expected": list(want[e]) if e >= 0 else "silence before the signal"}
+            return out({**res, "error": f"wrong data in the settle window at captured frame {k + args.from_frame}"},
+                       False)
     matched, max_ulp, mismatch, gaps = 0, 0, None, []
     i = start
     while i < len(cap) and offset + matched < len(want):
@@ -382,12 +392,19 @@ def cmd_links(args):
 
 
 def cmd_assert_no_owned(args):
-    dump = load_dump(args.dump)
-    found = [{"id": o["id"], "type": o.get("type"), "name": props(o).get("node.name"),
-              "owner": props(o).get("mixyard.owner")} for o in dump if owned(o)]
-    found_links = [lk for lk in links(dump) if lk["owned"] or lk["from_owned"] or lk["to_owned"]]
-    return out({"check": "assert-no-owned", "owned": found, "owned_links": found_links},
-               not found and not found_links)
+    """No owned node, other owned object or link touching one. --wait S keeps
+    re-checking for up to S seconds (objects of a closed connection disappear
+    asynchronously)."""
+    deadline = time.monotonic() + args.wait
+    while True:
+        dump = load_dump(args.dump)
+        found = [{"id": o["id"], "type": o.get("type"), "name": props(o).get("node.name"),
+                  "owner": props(o).get("mixyard.owner")} for o in dump if owned(o)]
+        found_links = [lk for lk in links(dump) if lk["owned"] or lk["from_owned"] or lk["to_owned"]]
+        clean = not found and not found_links
+        if clean or args.dump or time.monotonic() >= deadline:
+            return out({"check": "assert-no-owned", "owned": found, "owned_links": found_links}, clean)
+        time.sleep(0.2)
 
 
 def cmd_assert_not_linked(args):
@@ -406,7 +423,8 @@ def cmd_defaults(args):
     res, ok = {"check": "defaults"}, True
     for kind, expect in (("sink", args.expect_sink), ("source", args.expect_source)):
         name = d.get(f"default.audio.{kind}")
-        is_owned = any(props(o).get("node.name") == name and owned(o) for o in nodes(dump))
+        is_owned = (str(name or "").startswith("mixyard.")
+                    or any(props(o).get("node.name") == name and owned(o) for o in nodes(dump)))
         res[kind] = {"default": name, "configured": d.get(f"default.configured.audio.{kind}"),
                      "owned": is_owned, "expect": expect}
         ok = ok and name is not None and not is_owned and (expect is None or name == expect)
@@ -436,9 +454,9 @@ def port_list(dump, node_name, direction, monitor):
 def cmd_link(args):
     """Links SOURCE's output ports (or monitor ports) to TARGET's input ports by
     audio.channel (or --by-order, or the single ports --src-port/--dst-port by
-    port.name). Also how tests create a foreign link into a
-    Mixyard node to check that the worker removes it. Waits up to --timeout for the ports: WirePlumber configures
-    adapter ports asynchronously after a node appears."""
+    port.name). Also how tests create a foreign link into a Mixyard node to
+    check that the worker removes it. Waits up to --timeout for the ports:
+    WirePlumber configures adapter ports asynchronously after a node appears."""
     deadline = time.monotonic() + args.timeout
     while True:
         dump = load_dump(None)
@@ -446,21 +464,26 @@ def cmd_link(args):
             outs = port_list(dump, args.source, "output", args.monitor)
             if args.src_port:
                 outs = [port for port in outs if port[2] == args.src_port]
-            ins = {ch: pid for ch, pid, name in port_list(dump, args.target, "input", False)
-                   if args.dst_port is None or name == args.dst_port}
+            ins = [port for port in port_list(dump, args.target, "input", False)
+                   if args.dst_port is None or port[2] == args.dst_port]
         except LookupError as e:
-            outs, ins, error = [], {}, str(e)
+            outs, ins, error = [], [], str(e)
         else:
             error = "port mismatch"
         if args.src_port or args.dst_port or args.by_order:
-            pairs = list(zip([pid for _, pid, _ in outs], sorted(ins.values())))
+            pairs = list(zip([pid for _, pid, _ in outs], [pid for _, pid, _ in ins]))
         else:
-            pairs = [(pid, ins[ch]) for ch, pid, _ in outs if ch in ins]
+            by_channel = {ch: pid for ch, pid, _ in ins}
+            if len(by_channel) != len(ins) or len({ch for ch, _, _ in outs}) != len(outs):
+                error = "duplicate audio.channel: use --by-order or --src-port/--dst-port"
+                pairs = []
+            else:
+                pairs = [(pid, by_channel[ch]) for ch, pid, _ in outs if ch in by_channel]
         if pairs and len(pairs) == len(outs) == len(ins):
             break
         if time.monotonic() > deadline:
             return out({"check": "link", "source": args.source, "target": args.target, "error": error,
-                        "outputs": outs, "inputs": sorted(ins.items())}, False)
+                        "outputs": outs, "inputs": ins}, False)
         time.sleep(0.1)
     for a, b in pairs:
         subprocess.run(["pw-link", str(a), str(b)], check=True, timeout=10)
@@ -669,6 +692,8 @@ def main():
             p.add_argument("--to")
             p.add_argument("--from", dest="source")
             p.add_argument("--expect-count", type=int)
+        if name == "assert-no-owned":
+            p.add_argument("--wait", type=float, default=0)
         if name == "assert-not-linked":
             p.add_argument("node")
         if name == "defaults":
@@ -724,7 +749,7 @@ def main():
     args = ap.parse_args()
     try:
         return args.fn(args)
-    except (OSError, ValueError, LookupError, subprocess.SubprocessError) as e:
+    except Exception as e:  # any crash is an error (2), never a failed check (1)
         print(json.dumps({"check": args.cmd, "ok": False, "error": f"{type(e).__name__}: {e}"}))
         return 2
 
