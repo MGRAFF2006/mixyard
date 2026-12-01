@@ -150,6 +150,9 @@ fn audio_commands_over_ipc_apply_report_and_stop_on_shutdown() {
         assert!(start.elapsed() < LIMIT, "{status}");
         thread::sleep(Duration::from_millis(20));
     }
+    // `args` is optional: an omitted one is not a malformed request.
+    let bare = d.send(json!({"ipcVersion": 1, "requestId": "t", "command": "audio-status"}));
+    assert!(bare["result"]["endpoints"].is_array(), "{bare}");
     let full = d.command("audio-status", json!({}));
     assert_eq!(
         full["result"]["endpoints"],

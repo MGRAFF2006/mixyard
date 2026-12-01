@@ -1008,17 +1008,18 @@ impl Session {
 
     fn grant_reply(&self, then: &After) -> Value {
         let endpoints = self.endpoints();
-        let state = |key: String| {
+        // Not listed (the worker is down): an ungranted endpoint is silent by intent.
+        let state = |key: String, silent: &str| {
             endpoints
                 .iter()
                 .find(|e| e["key"] == key)
-                .map_or(json!("missing"), |e| e["state"].clone())
+                .map_or(json!(silent), |e| e["state"].clone())
         };
         match then {
             After::Consent(id) => json!({"sourceId": id, "consent": self.consent.contains_key(id),
-                "state": state(format!("source:{id}"))}),
+                "state": state(format!("source:{id}"), "needs-consent")}),
             After::Arm(id) => json!({"outputId": id, "armed": self.armed.contains_key(id),
-                "state": state(format!("output:{id}"))}),
+                "state": state(format!("output:{id}"), "disarmed")}),
         }
     }
 
@@ -1615,9 +1616,11 @@ impl Session {
                         && control.outputs.is_empty() =>
                 {
                     // Nothing audible changed (the engine rejects an empty batch): the
-                    // state the worker acknowledged already equals this revision.
+                    // state the worker acknowledged already equals this revision, so
+                    // it is applied, also after a rejected apply the worker skipped.
                     running.acked = Some(state);
                     self.applied = Some(config.revision);
+                    self.apply_failed = None;
                     return;
                 }
                 Some(control) => (

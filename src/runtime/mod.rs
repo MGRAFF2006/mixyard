@@ -481,7 +481,9 @@ pub fn serve_with(
                         ),
                         Some(name) if AUDIO_COMMANDS.contains(&name) => {
                             peer.inventory = large_reply(name);
-                            match audio.request(peer.id.clone(), name, command.get("args")) {
+                            // `args` is optional; an omitted one is carried as null.
+                            let args = command.get("args").filter(|a| !a.is_null());
+                            match audio.request(peer.id.clone(), name, args) {
                                 Ok(reply) => reply,
                                 Err(ticket) => {
                                     peer.ticket = Some(ticket);

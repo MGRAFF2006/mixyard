@@ -910,6 +910,20 @@ fn grants_wait_for_the_applied_config() {
         .unwrap()["armed"],
         false
     );
+    // Re-applying the config the worker still runs needs no worker op and
+    // unlocks grants again.
+    let again = apply(&f, &mut s, f.config(&f.speakers));
+    let status = settle(&mut s, "recovered", |s| s["audioApplied"] == true);
+    assert_eq!(status["appliedRevision"], again);
+    assert_eq!(status["endpointCounts"]["error"], 0);
+    assert_eq!(f.ops().iter().filter(|o| o["op"] == "apply").count(), 2);
+    let granted = run(
+        &mut s,
+        "mic-consent",
+        json!({"sourceId": "mic", "grant": true}),
+    )
+    .unwrap();
+    assert_eq!(granted["consent"], true, "{granted}");
 }
 
 #[test]
