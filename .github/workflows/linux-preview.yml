@@ -18,6 +18,7 @@ name: Linux preview headless PipeWire
     branches:
     - main
     - t3/pipewire-session-worker  # TEMPORARY: iterate without a PR (removed before review)
+    - t3/w3-acceptance-cases  # TEMPORARY: W3 integration branch for runtime cases (never merged)
     paths:
     - verification/linux-preview/**
     - adapters/linux/session-worker/**
@@ -49,7 +50,7 @@ env:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
     - uses: dtolnay/rust-toolchain@stable
     - uses: actions/checkout@v4
@@ -60,8 +61,11 @@ jobs:
         cp adapters/engine/target/release/libmixyard_host.a linux-preview-build/lib/
     - name: Session worker unit tests (ASan, UBSan)
       run: bash adapters/linux/session-worker/build.sh --check worker-unit
-    # Rust binaries for cases (mixyard-runtime, mixyard, mixyard-web) are built
-    # here into linux-preview-build/bin once they take part in a case.
+    - name: Build runtime and CLI for runtime cases
+      run: |
+        cargo build --locked --release --features desktop --bin mixyard-runtime --bin mixyard
+        cp target/release/mixyard-runtime target/release/mixyard linux-preview-build/bin/
+    # mixyard-web is built here too once it takes part in a case (W6).
     - uses: actions/upload-artifact@v4
       with:
         name: linux-preview-build
@@ -84,7 +88,7 @@ jobs:
     name: cases (${{ matrix.lane }})
     runs-on: ubuntu-24.04
     container: ${{ matrix.image }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
     - uses: actions/checkout@v4
     - name: Install PipeWire, WirePlumber and build tools

@@ -190,13 +190,20 @@ Acceptance tests from [docs/linux-preview.md](../../docs/linux-preview.md#accept
 | # | Acceptance test | Case | Status |
 | --- | --- | --- | --- |
 | 1 | Two sources → two mixes → two virtual mics route exactly; excluded sends absent | — | pending (W1, W3) |
-| 2 | Live gain change via CLI and HTTP within bounded frames, no non-finite samples | — | pending (W2, W3, W6) |
-| 3 | Mute gives exact zeros; unmute restores | — | pending (W2, W3) |
+| 2 | Live gain change via CLI and HTTP within bounded frames, no non-finite samples | `runtime-gain.sh` (runtime IPC; CLI/HTTP pending) | pending (W6) |
+| 3 | Mute gives exact zeros; unmute restores | `runtime-gain.sh` | runtime cases |
 | 4 | Source loss gives silence, no leaked nodes, links or memory | — | pending (W1, W3) |
-| 5 | Stop removes all owned objects; status truthful; restart disarmed and without consent | — | pending (W3, W5) |
-| 6 | Mic consent, never linked unarmed, foreign link removed, no owned default | — | pending (W4, W5) |
+| 5 | Stop removes all owned objects; status truthful; restart disarmed and without consent | `runtime-stop-restart.sh` | runtime cases |
+| 6 | Mic consent, never linked unarmed, foreign link removed, no owned default | `runtime-consent-arming.sh`; foreign links: `worker-device-links.sh` | runtime cases |
 | 7 | 30–60 min soak, bounded xruns and memory | `cases/soak/` mechanism only | pending (W1, W3) |
 | 8 | Version matrix 1.0.5, 1.4.2, ≥ 1.4.8 | the three lanes above | lanes in place; met once 1–7 pass on every lane |
+
+Runtime cases (`runtime-*.sh`) run the whole chain `mixyard-runtime serve` →
+`mixyard-pw-worker` → the session. `cases/lib/runtime-case.sh` starts the
+runtime with its own profile store and a traced worker (every protocol line
+with a monotonic timestamp in `trace/`), and `cases/lib/ipc.py` sends one IPC
+request per call (a stand-in until W6's CLI). `runtime-plan-crosscheck.sh`
+compares the runtime's PLAN with W1's `wctl.py plan` for the same config.
 
 Harness cases (not acceptance tests):
 
