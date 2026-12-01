@@ -436,8 +436,12 @@ Runtime → worker:
 
 `PLAN` = `{virtualSinks:[{key,name,description}], virtualMics:[{key,name,description}],
 host:{...}}`. `key` is `source:<id>` or `output:<id>`; the engine host's
-source/output `observedId` equals the key; `name` is the node-name suffix
-defined under "Owned objects". Port count and channels come from
+source/output `observedId` equals the key; `name` is only the last
+node-name component defined under "Owned objects" (the source id or the
+`endpointId`, or its `h…` hash form), matching `[A-Za-z0-9_-]{1,64}`: the
+worker builds `node.name` as `mixyard.<instance>.sink.<name>` or
+`mixyard.<instance>.mic.<name>`, so `name` never contains `sink.`, `mic.`
+or dots. Port count and channels come from
 `PLAN.host` (see "Channel mapping").
 
 Worker → runtime:
