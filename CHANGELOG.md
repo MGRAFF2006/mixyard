@@ -47,6 +47,12 @@ branch provides today.
 - Platform adapter groundwork for Linux (PipeWire), Windows and macOS, with
   synthetic and fixture-based verification ([native integration](docs/native-integration.md)).
 
+### Changed
+
+- Linux inventory now leaves out Mixyard's own PipeWire nodes (filter, virtual
+  sinks and virtual mics) instead of failing, so `inventory` keeps working
+  while the Linux preview worker runs ([linux preview](docs/linux-preview.md)).
+
 ### Known limitations
 
 - **Live native audio routing does not work yet.** No source is captured and no
