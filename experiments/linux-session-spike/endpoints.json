@@ -1,0 +1,1 @@
+[{"observedId":"v1","target":{"kind":"virtual-input","endpointId":"v1"},"format":{"channels":2,"sampleRateHz":48000}},{"observedId":"v2","target":{"kind":"virtual-input","endpointId":"v2"},"format":{"channels":2,"sampleRateHz":48000}}]
