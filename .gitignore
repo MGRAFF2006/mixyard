@@ -10,6 +10,8 @@
 
 # Build output
 target/
+__pycache__/
+*.pyc
 build/
 dist/
 node_modules/
