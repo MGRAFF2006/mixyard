@@ -225,14 +225,27 @@ worker restart and a runtime restart.
   undo), a new serial or a different device voids it; editing the draft
   alone does not.
 - **One audio mutation at a time.** The runtime serializes `audio-apply`,
-  `audio-set`, `mic-consent`, `arm-output` and `audio-stop`: each one runs
-  to completion (worker reply, timeout or kill) before the next starts, so
-  voiding is always evaluated against settled consent and arming state.
+  `audio-set`, `mic-consent`, `arm-output` and `audio-stop`, and its own
+  applies (crash or kill restart, graph-rate re-apply), through one queue:
+  each runs to completion (worker reply, timeout or kill) before the next
+  starts, so voiding is always evaluated against settled consent and arming
+  state.
+- **Runtime deadlines.** The runtime does not rely on the worker's own
+  timeouts alone. If a reply to `apply` or `control` does not arrive within
+  3 s, or to `links` within 1.5 s, the runtime kills the worker and
+  restarts it (consent and arming cleared, not counted toward the crash
+  budget). A `stop` gets 3 s, then a kill without restart. The worst-case
+  latency of a revoke or disarm is therefore one queued mutation (≤ 3 s)
+  plus 1.5 s; a kill removes every Mixyard link at once.
 - **Grants only on the applied config.** The runtime accepts a grant or an
   arm only while `appliedRevision == desiredRevision`; otherwise it returns
-  `apply-pending` and sends nothing. After an `apply-timeout` (of an
-  `apply` or a `control`) no grant or arm is possible until a later
-  `apply` or `control` succeeds. Clients may retry `apply-pending`.
+  `apply-pending` and sends nothing. Clients may retry `apply-pending`.
+- **After an `apply-timeout`** (of an `apply` or a `control`) the worker
+  abandons the pending host or control batch and keeps running what it
+  ran before; the runtime keeps `appliedRevision` at that revision. Until
+  a later `audio-apply` succeeds, grants, arms and `audio-set` return
+  `apply-pending`; `audio-apply`, `audio-stop`, revoke and disarm stay
+  available. A `control` always targets the host the worker is running.
 - Consent and arming are bound to the device, not to what flows: a config
   that changes which mix an armed output plays, or where a consented mic is
   routed, keeps them. That risk is carried by the sensitive-path review of
@@ -333,7 +346,8 @@ Lifecycle:
   with consent and arming cleared. Status is not available until that apply
   is acknowledged. A new `audio-apply` resets `failed`.
 - `apply-timeout` leaves `appliedRevision` unchanged and marks the affected
-  endpoints `error`; the runtime does not retry automatically.
+  endpoints `error` until a later apply succeeds; the runtime does not
+  retry automatically.
 
 ### Desired state and live controls
 
@@ -443,7 +457,9 @@ Worker → runtime:
 - `{"event":"endpoint","key":K,"state":S,"reason":R}` (`reason` optional),
   `{"event":"foreign-link","key":K,"side":"input"|"output","removals":N,"silenced":B}`
   (`side`: the link ended at a Mixyard input or started at a Mixyard output;
-  `removals`: removals at that port group in the current 10 s window),
+  `removals`: removals at that port group in the current 10 s window; a
+  link that touches two Mixyard endpoints, such as a filter output into a
+  virtual sink, counts at both and produces one event per key),
   `{"event":"rate","rate":HZ}`, `{"event":"xruns","count":C}`.
 
 ## Real-time rules (W1, W2)
@@ -507,8 +523,9 @@ Worker → runtime:
    (virtual-mic inputs are removed on sight only); a new config that retargets an armed output or
    changes a consented source removes the old link before the apply; a grant
    or arm while an apply is pending or timed out returns `apply-pending`;
-   an `audio-apply` sent while an arm is in flight leaves no link to the
-   old device;
+   an `audio-apply` sent while an arm or a mic grant is in flight leaves no
+   link to the old device; a hung worker is killed within the runtime
+   deadlines;
    `audio-set` on a draft with routing changes returns `review-required`;
    while non-Mixyard hardware exists, no Mixyard node becomes the default sink
    or source.
