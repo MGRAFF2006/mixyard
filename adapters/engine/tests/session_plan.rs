@@ -99,8 +99,9 @@ fn accepted(config: Value, graph: Graph) -> (Value, Host) {
 }
 
 /// Processes one block where every source carries a constant stereo value
-/// and returns each output's interleaved samples.
-fn render(host: &Host, plan: &Value, frames: usize, values: &[f32]) -> Vec<Vec<f64>> {
+/// (None: the input is missing, NULL/0) and returns each output's
+/// interleaved samples.
+fn render(host: &Host, plan: &Value, frames: usize, values: &[Option<f32>]) -> Vec<Vec<f64>> {
     let generation = plan["host"]["generation"].as_u64().unwrap();
     let revision = plan["host"]["config"]["revision"].as_u64().unwrap();
     let rate = plan["host"]["config"]["mixes"][0]["sampleRateHz"]
@@ -117,16 +118,21 @@ fn render(host: &Host, plan: &Value, frames: usize, values: &[f32]) -> Vec<Vec<f
     };
     let pcm: Vec<Vec<u8>> = values
         .iter()
-        .map(|v| {
-            std::iter::repeat_n(v.to_le_bytes(), frames * 2)
+        .map(|v| match v {
+            Some(v) => std::iter::repeat_n(v.to_le_bytes(), frames * 2)
                 .flatten()
-                .collect()
+                .collect(),
+            None => Vec::new(),
         })
         .collect();
     let inputs: Vec<MxInput> = pcm
         .iter()
         .map(|bytes| MxInput {
-            bytes: bytes.as_ptr(),
+            bytes: if bytes.is_empty() {
+                ptr::null()
+            } else {
+                bytes.as_ptr()
+            },
             byte_count: bytes.len(),
             encoding: 1, // f32-le
             sample_rate_hz: rate,
@@ -148,14 +154,9 @@ fn render(host: &Host, plan: &Value, frames: usize, values: &[f32]) -> Vec<Vec<f
         .collect()
 }
 
-const G48: Graph = Graph {
-    rate_hz: 48_000,
-    max_frames: 8192,
-};
-
-#[test]
-fn two_sources_two_mixes_two_virtual_mics_like_the_spike() {
-    let config = json!({
+/// The spike's layout: 2 sources into 2 mixes into 2 virtual mics.
+fn spike_config() -> Value {
+    json!({
         "schemaVersion": 2, "revision": 3,
         "sources": [
             {"id": "a", "selector": {"kind": "app", "applicationId": "app-a"}},
@@ -174,7 +175,17 @@ fn two_sources_two_mixes_two_virtual_mics_like_the_spike() {
             {"id": "o1", "mix": "m1", "target": {"kind": "virtual-input", "endpointId": "v1"}, "gain": 1.0},
             {"id": "o2", "mix": "m2", "target": {"kind": "virtual-input", "endpointId": "v2"}, "gain": 0.8}
         ]
-    });
+    })
+}
+
+const G48: Graph = Graph {
+    rate_hz: 48_000,
+    max_frames: 8192,
+};
+
+#[test]
+fn two_sources_two_mixes_two_virtual_mics_like_the_spike() {
+    let config = spike_config();
     let (plan, host) = accepted(config, G48);
     assert_eq!(keys(&plan["virtualSinks"], "key"), ["source:a", "source:b"]);
     assert_eq!(
@@ -182,7 +193,7 @@ fn two_sources_two_mixes_two_virtual_mics_like_the_spike() {
         ["output:o1", "output:o2"]
     );
     // Full 8192-frame quantum: a = 0.5, b = 0.25.
-    let outputs = render(&host, &plan, 8192, &[0.5, 0.25]);
+    let outputs = render(&host, &plan, 8192, &[Some(0.5), Some(0.25)]);
     assert_eq!(outputs[0].len(), 8192 * 2);
     assert!(outputs[0].iter().all(|&v| (v - 0.375).abs() < 1e-12));
     assert!(outputs[1].iter().all(|&v| (v - 0.1).abs() < 1e-9));
@@ -208,7 +219,7 @@ fn mic_source_to_device_output_with_mic_monitor() {
     let (plan, host) = accepted(config, G48);
     assert_eq!(keys(&plan["virtualSinks"], "key"), ["source:music"]);
     assert_eq!(plan["virtualMics"], json!([]));
-    let outputs = render(&host, &plan, 256, &[0.5, 0.5]);
+    let outputs = render(&host, &plan, 256, &[Some(0.5), Some(0.5)]);
     assert!(outputs[0].iter().all(|&v| (v - 0.5).abs() < 1e-12));
 }
 
@@ -225,7 +236,7 @@ fn mono_mix_feeds_a_mono_output() {
     });
     let (plan, host) = accepted(config, G48);
     assert_eq!(plan["host"]["outputs"][0]["channels"], json!(["MONO"]));
-    let outputs = render(&host, &plan, 128, &[0.5]);
+    let outputs = render(&host, &plan, 128, &[Some(0.5)]);
     assert_eq!(outputs[0].len(), 128);
     assert!(outputs[0].iter().all(|&v| (v - 0.25).abs() < 1e-12));
 }
@@ -250,7 +261,7 @@ fn graph_at_44100_hz_overrides_configured_mix_rates() {
         max_frames: 1024,
     };
     let (plan, host) = accepted(config, graph);
-    let outputs = render(&host, &plan, 1024, &[0.5]);
+    let outputs = render(&host, &plan, 1024, &[Some(0.5)]);
     assert!(outputs[0].iter().all(|&v| (v - 0.5).abs() < 1e-12));
     // Stereo source averaged into the mono mix.
     assert_eq!(outputs[1].len(), 1024);
@@ -285,7 +296,7 @@ fn call_return_is_excluded_from_the_call_mix() {
         ["source:call", "source:music"]
     );
     // Sources in key order: call = 0.5, music = 0.25.
-    let outputs = render(&host, &plan, 512, &[0.5, 0.25]);
+    let outputs = render(&host, &plan, 512, &[Some(0.5), Some(0.25)]);
     assert!(outputs[0].iter().all(|&v| (v - 0.125).abs() < 1e-12));
     assert!(outputs[1].iter().all(|&v| (v - 0.375).abs() < 1e-12));
 }
@@ -305,7 +316,7 @@ fn smallest_and_largest_blocks_are_accepted() {
             max_frames,
         };
         let (plan, host) = accepted(config, graph);
-        let outputs = render(&host, &plan, max_frames, &[0.5]);
+        let outputs = render(&host, &plan, max_frames, &[Some(0.5)]);
         assert_eq!(outputs[0].len(), max_frames * 2);
     }
 }
@@ -344,4 +355,53 @@ fn limits_are_exact_not_padded() {
         host["limits"][field] = json!(value - 1);
         assert!(create(&host).is_err(), "{field} - 1 still accepted");
     }
+}
+
+#[test]
+fn control_delta_is_accepted_by_the_engine_and_takes_effect() {
+    let previous: Config = serde_json::from_value(spike_config()).unwrap();
+    let plan = session_plan::build(&previous, &G48, 5).unwrap();
+    let host = create(&plan["host"]).unwrap();
+    let mut next = previous.clone();
+    next.revision += 1;
+    next.sends[0].gain = 0.25; // a -> m1
+    next.mixes[1].master.gain = 0.5; // m2
+    next.outputs[1].mute = true; // o2
+    let delta = session_plan::control_delta(&previous, &next).unwrap();
+    assert_eq!(
+        (delta.sends.len(), delta.mixes.len(), delta.outputs.len()),
+        (1, 1, 1)
+    );
+    let bytes = serde_json::to_vec(&delta).unwrap();
+    let mut sequence = 0;
+    let mut error = [0u8; 1024];
+    let code = unsafe {
+        mx_host_control_v1(
+            host.0,
+            bytes.as_ptr(),
+            bytes.len(),
+            &mut sequence,
+            error.as_mut_ptr().cast(),
+            error.len(),
+        )
+    };
+    let end = error.iter().position(|&b| b == 0).unwrap();
+    assert_eq!(code, MX_OK, "{}", String::from_utf8_lossy(&error[..end]));
+    // After the bounded ramp: o1 = 0.25 * 0.5 + 0.5 * 0.25, o2 muted.
+    let outputs = render(&host, &plan, 8192, &[Some(0.5), Some(0.25)]);
+    assert!(outputs[0][8000 * 2..]
+        .iter()
+        .all(|&v| (v - 0.25).abs() < 1e-12));
+    assert!(outputs[1][8000 * 2..].iter().all(|&v| v == 0.0));
+}
+
+#[test]
+fn a_missing_input_is_silence_not_a_revoked_host() {
+    let config: Config = serde_json::from_value(spike_config()).unwrap();
+    let plan = session_plan::build(&config, &G48, 5).unwrap();
+    let host = create(&plan["host"]).unwrap();
+    // Source b is missing: o1 = 0.5 * 0.5, o2 = 0.5 * 0.25 * 0.8.
+    let outputs = render(&host, &plan, 256, &[Some(0.5), None]);
+    assert!(outputs[0].iter().all(|&v| (v - 0.25).abs() < 1e-12));
+    assert!(outputs[1].iter().all(|&v| (v - 0.1).abs() < 1e-9));
 }
