@@ -2,25 +2,27 @@
 use crate::{Config, Selector, Target};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 
 pub struct Graph {
     pub rate_hz: u32,
     pub max_frames: usize,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Link {
-    pub node_serial: u64,
-    pub node_name: String,
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+pub fn check(_config: &Config) -> Result<(), PlanError> {
+    Ok(())
 }
 
 pub fn build(
     config: &Config,
     graph: &Graph,
     generation: u64,
-    captures: &BTreeMap<String, Link>,
-    playbacks: &BTreeMap<String, Link>,
-) -> Result<Value, String> {
+) -> Result<Value, PlanError> {
     let sinks: Vec<_> = config
         .sources
         .iter()
@@ -33,13 +35,7 @@ pub fn build(
         .filter(|o| matches!(o.target, Target::VirtualInput { .. }))
         .map(|o| json!({"key": format!("output:{}", o.id), "description": format!("Mixyard Mic: {}", o.mix)}))
         .collect();
-    let link = |prefix: &str, map: &BTreeMap<String, Link>| -> Vec<Value> {
-        map.iter()
-            .map(|(id, l)| json!({"key": format!("{prefix}:{id}"), "nodeSerial": l.node_serial, "nodeName": l.node_name}))
-            .collect()
-    };
     Ok(json!({"virtualSinks": sinks, "virtualMics": mics,
-        "captures": link("source", captures), "playbacks": link("output", playbacks),
         "host": {"generation": generation, "rate": graph.rate_hz, "maxFrames": graph.max_frames}}))
 }
 

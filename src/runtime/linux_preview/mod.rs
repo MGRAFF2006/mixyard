@@ -1,7 +1,7 @@
 //! Linux preview 0.1 audio session (docs/linux-preview.md): supervises one
 //! `mixyard-pw-worker`, turns the accepted profile draft into worker `apply`/`control`
-//! ops and enforces mic consent and output arming. Consent and arming live only in
-//! this process's memory; nothing here is persisted.
+//! ops and enforces mic consent and output arming through `links` ops. Consent and
+//! arming live only in this process's memory; nothing here is persisted.
 mod process;
 pub mod protocol;
 pub mod session;
@@ -10,7 +10,7 @@ mod tests;
 
 use crate::{
     profiles::{self, Edit, Store},
-    session_plan::{self, Graph, Link},
+    session_plan::{self, Graph},
     Config, Selector, Target,
 };
 use process::{Line, Worker};
@@ -35,6 +35,7 @@ const RESTART_WINDOW: Duration = Duration::from_secs(60);
 const MAX_RESTARTS: usize = 3;
 const MAX_STORE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LEVELS: usize = 4096;
+const RATES: [u32; 2] = [44_100, 48_000];
 
 /// Trusted launch configuration from the `mixyard-runtime serve` command line.
 #[derive(Clone, Debug, Default)]
@@ -51,6 +52,7 @@ pub type Resolver = fn(Vec<(Kind, String)>) -> Result<Box<dyn Resolve>, &'static
 pub struct Error {
     pub code: &'static str,
     pub message: String,
+    /// The current store revision, sent with `stale-revision`.
     pub store_revision: Option<u64>,
 }
 fn fail(code: &'static str, message: impl Into<String>) -> Error {
@@ -68,6 +70,13 @@ pub enum Response {
     Later(u64),
 }
 
+/// A resolved real device node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub node_serial: u64,
+    pub node_name: String,
+}
+
 /// A consent grant or an arming, bound to (config id, device UID, resolved serial).
 #[derive(Clone, Debug, PartialEq)]
 struct Grant {
@@ -75,10 +84,9 @@ struct Grant {
     link: Link,
 }
 
-struct Sent {
+/// What the worker acknowledged last for the engine host.
+struct Acked {
     config: Config,
-    captures: BTreeMap<String, Link>,
-    playbacks: BTreeMap<String, Link>,
     rate: u32,
 }
 
@@ -87,7 +95,6 @@ enum OpKind {
     Apply,
     Control,
     Levels,
-    Stop,
 }
 
 struct Op {
@@ -95,7 +102,7 @@ struct Op {
     kind: OpKind,
     seq: u64,
     sent_at: Instant,
-    state: Option<Sent>,
+    state: Option<Acked>,
 }
 
 struct Running {
@@ -104,15 +111,35 @@ struct Running {
     rate: u32,
     restarted: bool,
     next_id: u64,
+    /// One apply/control/levels op at a time.
     inflight: Option<Op>,
-    /// The state the worker acknowledged last.
-    acked: Option<Sent>,
-    /// `Session::seq` of the last state op sent (successfully or not).
+    /// `links` ops in flight: (id, links_seq, sent).
+    links: Vec<(u64, u64, Instant)>,
+    acked: Option<Acked>,
+    /// `Session::state_seq` of the last apply/control sent (successfully or not).
     sent_seq: u64,
+    links_sent_seq: u64,
     control_supported: bool,
     generation: u64,
-    stop_sent: Option<Instant>,
+    stop_sent: Option<(u64, Instant)>,
     healthy_since: Option<Instant>,
+}
+impl Running {
+    fn id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+}
+
+/// Why the worker went away.
+enum Down {
+    /// Unexpected exit, protocol violation or hang: restart within the crash budget.
+    Crash,
+    /// The runtime killed it to guarantee a removal: restart, not counted.
+    Deliberate,
+    /// Not retried until the next `audio-apply`.
+    Fatal(&'static str),
 }
 
 enum After {
@@ -122,12 +149,9 @@ enum After {
 
 enum Wait {
     /// A consent grant or an arming waiting for a resolution started after `since`.
-    Resolve {
-        since: Instant,
-        then: After,
-    },
-    /// Until the worker acknowledged a state with `seq` or later.
-    Seq {
+    Resolve { since: Instant, then: After },
+    /// Until the worker acknowledged a `links` op with `seq` or later.
+    Links {
         seq: u64,
         removal: bool,
         then: After,
@@ -157,16 +181,22 @@ pub struct Session {
     reason: &'static str,
     restarts: VecDeque<Instant>,
     restart_at: Option<Instant>,
+    /// The accepted config (`desiredRevision`); kept by `audio-stop`.
     desired: Option<Config>,
     applied: Option<u64>,
+    /// The last apply/control was rejected or timed out: endpoints are `error`.
+    apply_failed: bool,
     consent: BTreeMap<String, Grant>,
     armed: BTreeMap<String, Grant>,
     bindings: BTreeMap<String, Bound>,
-    overrides: BTreeMap<String, String>,
+    /// Endpoint states the worker reported: key → (state, reason).
+    overrides: BTreeMap<String, (String, Option<String>)>,
     resolving: Option<Resolving>,
     resolve_wanted: bool,
-    /// Increments whenever the desired state, consent or arming changes.
-    seq: u64,
+    /// Increments whenever the desired config changes.
+    state_seq: u64,
+    /// Increments whenever consent or arming changes.
+    links_seq: u64,
     waiters: Vec<Waiter>,
     done: BTreeMap<u64, Outcome>,
     next_ticket: u64,
@@ -174,13 +204,14 @@ pub struct Session {
     foreign_links: u64,
 }
 
-const STATES: [&str; 7] = [
+const STATES: [&str; 8] = [
     "ready",
     "missing",
     "needs-consent",
     "disarmed",
     "binding-mismatch",
     "ambiguous",
+    "unsupported-layout",
     "error",
 ];
 
@@ -250,27 +281,47 @@ fn args<T: for<'de> Deserialize<'de>>(args: Option<&Value>) -> Result<T, Error> 
         .map_err(|e| fail("malformed-request", format!("invalid args: {e}")))
 }
 
-/// Same formula as preview's `sensitivePathsDigest`.
+/// `sha256:` + hex over the compact JSON of `profiles::sensitive_paths(config)`,
+/// the same digest preview reports as `sensitivePathsDigest`.
 pub fn sensitive_digest(config: &Config) -> String {
     use sha2::{Digest, Sha256};
     let paths = profiles::sensitive_paths(config);
     let bytes = serde_json::to_vec(&paths).expect("sensitive paths serialize");
-    let hash = Sha256::digest(bytes);
-    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+    let hex: String = Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     format!("sha256:{hex}")
 }
 
 fn mic_uid(config: &Config, source: &str) -> Option<String> {
-    config.sources.iter().find(|s| s.id == source).and_then(|s| match &s.selector {
-        Selector::Mic { device_uid } => Some(device_uid.clone()),
-        _ => None,
-    })
+    config
+        .sources
+        .iter()
+        .find(|s| s.id == source)
+        .and_then(|s| match &s.selector {
+            Selector::Mic { device_uid } => Some(device_uid.clone()),
+            _ => None,
+        })
 }
 fn device_uid(config: &Config, output: &str) -> Option<String> {
-    config.outputs.iter().find(|o| o.id == output).and_then(|o| match &o.target {
-        Target::Device { device_uid } => Some(device_uid.clone()),
-        _ => None,
-    })
+    config
+        .outputs
+        .iter()
+        .find(|o| o.id == output)
+        .and_then(|o| match &o.target {
+            Target::Device { device_uid } => Some(device_uid.clone()),
+            _ => None,
+        })
+}
+fn link_entries(prefix: &str, grants: &BTreeMap<String, Grant>) -> Vec<Value> {
+    grants
+        .iter()
+        .map(|(id, g)| {
+            json!({"key": format!("{prefix}:{id}"), "nodeSerial": g.link.node_serial,
+                "nodeName": g.link.node_name})
+        })
+        .collect()
 }
 
 impl Session {
@@ -289,13 +340,15 @@ impl Session {
             restart_at: None,
             desired: None,
             applied: None,
+            apply_failed: false,
             consent: BTreeMap::new(),
             armed: BTreeMap::new(),
             bindings: BTreeMap::new(),
             overrides: BTreeMap::new(),
             resolving: None,
             resolve_wanted: false,
-            seq: 1,
+            state_seq: 1,
+            links_seq: 1,
             waiters: Vec::new(),
             done: BTreeMap::new(),
             next_ticket: 1,
@@ -306,11 +359,15 @@ impl Session {
 
     // ---- status -------------------------------------------------------------------
 
-    fn available(&self) -> bool {
+    fn ready(&self) -> bool {
         self.worker
             .as_ref()
             .is_some_and(|w| w.ready.is_some() && w.stop_sent.is_none())
-            && self.applied.is_some()
+    }
+
+    /// Running, connected, probed, and the current worker acknowledged a state.
+    fn available(&self) -> bool {
+        self.ready() && self.applied.is_some()
     }
 
     fn reason(&self) -> Option<&'static str> {
@@ -329,15 +386,22 @@ impl Session {
         let Some(config) = self.desired.as_ref().filter(|_| self.available()) else {
             return vec![];
         };
+        let reported = |key: &str| -> &str {
+            if self.apply_failed {
+                "error"
+            } else {
+                self.overrides.get(key).map_or("ready", |(s, _)| s)
+            }
+        };
         let state = |key: &str, granted: bool, silent: &'static str| -> &str {
             match self.bindings.get(key) {
                 None | Some(Bound::Missing) => "missing",
                 Some(Bound::Ambiguous) => "ambiguous",
                 Some(Bound::Ready { .. }) if !granted => silent,
-                Some(Bound::Ready { .. }) => self.overrides.get(key).map_or("ready", |s| s),
+                Some(Bound::Ready { .. }) => reported(key),
             }
         };
-        let mut endpoints = Vec::new();
+        let mut endpoints: Vec<Value> = Vec::new();
         for source in &config.sources {
             let key = format!("source:{}", source.id);
             endpoints.push(match &source.selector {
@@ -346,7 +410,7 @@ impl Session {
                     json!({"key": key, "state": state(&key, grant.is_some(), "needs-consent"),
                         "consent": grant.is_some(), "nodeSerial": grant.map(|g| g.link.node_serial)})
                 }
-                _ => json!({"key": key, "state": self.overrides.get(&key).map_or("ready", |s| s)}),
+                _ => json!({"key": key, "state": reported(&key)}),
             });
         }
         for output in &config.outputs {
@@ -357,10 +421,34 @@ impl Session {
                     json!({"key": key, "state": state(&key, grant.is_some(), "disarmed"),
                         "armed": grant.is_some(), "nodeSerial": grant.map(|g| g.link.node_serial)})
                 }
-                _ => json!({"key": key, "state": self.overrides.get(&key).map_or("ready", |s| s)}),
+                _ => json!({"key": key, "state": reported(&key)}),
             });
         }
+        for endpoint in &mut endpoints {
+            let key = endpoint["key"].as_str().unwrap_or_default();
+            if let Some((state, Some(reason))) = self.overrides.get(key) {
+                if endpoint["state"] == *state {
+                    endpoint["reason"] = json!(reason);
+                }
+            }
+        }
         endpoints
+    }
+
+    /// Conservative: true whenever a capture link may exist, including during a revoke.
+    fn mic_capture_active(&self) -> bool {
+        self.worker.is_some()
+            && (!self.consent.is_empty()
+                || self.waiters.iter().any(|w| {
+                    matches!(
+                        w.wait,
+                        Wait::Links {
+                            removal: true,
+                            then: After::Consent(_),
+                            ..
+                        }
+                    )
+                }))
     }
 
     /// The `status`/events availability object (8 KiB frame).
@@ -368,25 +456,26 @@ impl Session {
         let available = self.available();
         let applied = self.applied.filter(|_| available);
         let desired = self.desired.as_ref().map(|c| c.revision);
-        let mut counts = BTreeMap::new();
-        for state in STATES {
-            counts.insert(state, 0u64);
-        }
+        let mut counts: BTreeMap<&str, u64> = STATES.iter().map(|s| (*s, 0)).collect();
         for endpoint in self.endpoints() {
-            *counts
-                .get_mut(endpoint["state"].as_str().unwrap_or("error"))
-                .unwrap_or(&mut 0) += 1;
+            if let Some(n) = endpoint["state"].as_str().and_then(|s| counts.get_mut(s)) {
+                *n += 1;
+            }
         }
         json!({"daemonReachable": true, "backendAvailable": available,
             "backend": "pipewire-session", "backendReason": self.reason(),
             "audioRevision": applied, "desiredRevision": desired, "appliedRevision": applied,
-            "audioApplied": available && applied.is_some() && applied == desired,
+            "audioApplied": available && applied.is_some() && applied == desired
+                && ["binding-mismatch", "ambiguous", "unsupported-layout", "error"]
+                    .iter().all(|s| counts[s] == 0),
+            "foreignLinkRemovals": self.foreign_links,
+            "micCaptureActive": self.mic_capture_active(),
             "nativeAudioProof": "unverified",
             "capabilities": {"apply": true, "mute": true, "nativeActionDispatch": false},
             "endpointCounts": {"ready": counts["ready"], "missing": counts["missing"],
                 "needsConsent": counts["needs-consent"], "disarmed": counts["disarmed"],
                 "bindingMismatch": counts["binding-mismatch"], "ambiguous": counts["ambiguous"],
-                "error": counts["error"]}})
+                "unsupportedLayout": counts["unsupported-layout"], "error": counts["error"]}})
     }
 
     fn audio_status(&self) -> Value {
@@ -404,26 +493,21 @@ impl Session {
 
     // ---- requests -----------------------------------------------------------------
 
-    /// True for commands whose reply may exceed the 8 KiB frame (bounded at 1 MiB).
-    pub fn large_reply(command: &str) -> bool {
-        matches!(command, "audio-status" | "audio-levels")
-    }
-
     pub fn request(&mut self, command: &str, raw: Option<&Value>) -> Response {
         let now = Instant::now();
         let result = match command {
-            "audio-apply" => args(raw).and_then(|a| self.apply(a)),
+            "audio-apply" => args(raw).and_then(|a| self.apply(a, now)),
             "audio-set" => args(raw).and_then(|a| self.set(a)),
             "audio-stop" => args::<NoArgs>(raw).map(|_| self.stop(now)),
-            "audio-status" => args::<NoArgs>(raw).map(|_| Some(self.audio_status())),
+            "audio-status" => args::<NoArgs>(raw).map(|_| Ok(self.audio_status())),
             "audio-levels" => args::<NoArgs>(raw).and_then(|_| self.levels(now)),
             "mic-consent" => args(raw).and_then(|a| self.mic_consent(a, now)),
             "arm-output" => args(raw).and_then(|a| self.arm_output(a, now)),
             _ => Err(fail("unsupported-command", "not an audio command")),
         };
         match result {
-            Ok(Some(value)) => Response::Now(Ok(value)),
-            Ok(None) => Response::Later(self.next_ticket - 1),
+            Ok(Ok(value)) => Response::Now(Ok(value)),
+            Ok(Err(ticket)) => Response::Later(ticket),
             Err(e) => Response::Now(Err(e)),
         }
     }
@@ -473,7 +557,7 @@ impl Session {
         Ok((store, draft))
     }
 
-    fn apply(&mut self, args: ApplyArgs) -> Result<Option<Value>, Error> {
+    fn apply(&mut self, args: ApplyArgs, now: Instant) -> Result<Result<Value, u64>, Error> {
         let (_, draft) = self.read_draft(args.store_revision)?;
         if sensitive_digest(&draft) != args.reviewed_sensitive_paths {
             return Err(fail(
@@ -481,38 +565,55 @@ impl Session {
                 "reviewedSensitivePaths does not match the draft's sensitivePaths; preview and review again",
             ));
         }
+        session_plan::check(&draft).map_err(|e| fail(e.code, e.message))?;
         if self.worker.is_none() && self.restart_at.is_none() {
-            // An explicit apply also retries after `failed`.
+            // Also the explicit retry after `failed` or a fatal reason.
             self.restarts.clear();
-            self.spawn(false)
+            self.spawn(false, now)
                 .map_err(|e| fail("backend-unavailable", e))?;
         }
         let revision = draft.revision;
         self.accept(draft);
-        Ok(Some(json!({"accepted": revision})))
+        Ok(Ok(json!({ "accepted": revision })))
     }
 
     /// Make `config` the desired state; void consent and arming whose tuple changed.
     fn accept(&mut self, config: Config) {
+        let before = (self.consent.len(), self.armed.len());
         self.consent
             .retain(|id, grant| mic_uid(&config, id).as_ref() == Some(&grant.uid));
         self.armed
             .retain(|id, grant| device_uid(&config, id).as_ref() == Some(&grant.uid));
+        if before != (self.consent.len(), self.armed.len()) {
+            self.links_seq += 1;
+        }
         self.desired = Some(config);
-        self.seq += 1;
+        self.state_seq += 1;
         self.resolve_wanted = true;
     }
 
-    fn set(&mut self, args: SetArgs) -> Result<Option<Value>, Error> {
+    fn set(&mut self, args: SetArgs) -> Result<Result<Value, u64>, Error> {
         if args.sends.is_empty() && args.mixes.is_empty() && args.outputs.is_empty() {
-            return Err(fail("malformed-request", "audio-set needs at least one entry"));
+            return Err(fail(
+                "malformed-request",
+                "audio-set needs at least one entry",
+            ));
         }
         let (store, draft) = self.read_draft(args.store_revision)?;
+        // Only gain/mute may differ from the accepted config: a fader never pushes
+        // unreviewed routing live. Nothing accepted yet means nothing was reviewed.
+        let accepted = self.desired.as_ref();
+        if accepted.is_none_or(|a| session_plan::control_delta(a, &draft).is_none()) {
+            return Err(fail(
+                "review-required",
+                "the draft has routing changes; review them and use audio-apply first",
+            ));
+        }
         let mut next = draft.clone();
         let unknown = |what: String| fail("unknown-endpoint", format!("no {what} in the draft"));
-        let none = |gain: Option<f64>, mute: Option<bool>| gain.is_none() && mute.is_none();
+        let neither = |gain: Option<f64>, mute: Option<bool>| gain.is_none() && mute.is_none();
         for set in &args.sends {
-            if none(set.gain, set.mute) {
+            if neither(set.gain, set.mute) {
                 return Err(fail("malformed-request", "each entry needs gain or mute"));
             }
             let send = next
@@ -524,7 +625,7 @@ impl Session {
             send.mute = set.mute.unwrap_or(send.mute);
         }
         for set in &args.mixes {
-            if none(set.gain, set.mute) {
+            if neither(set.gain, set.mute) {
                 return Err(fail("malformed-request", "each entry needs gain or mute"));
             }
             let mix = next
@@ -536,7 +637,7 @@ impl Session {
             mix.master.mute = set.mute.unwrap_or(mix.master.mute);
         }
         for set in &args.outputs {
-            if none(set.gain, set.mute) {
+            if neither(set.gain, set.mute) {
                 return Err(fail("malformed-request", "each entry needs gain or mute"));
             }
             let output = next
@@ -547,11 +648,11 @@ impl Session {
             output.gain = set.gain.unwrap_or(output.gain);
             output.mute = set.mute.unwrap_or(output.mute);
         }
-        next.validate()
-            .map_err(|e| fail("malformed-request", e))?;
+        // The same policy the engine enforces (gain range, mix headroom, output peak).
+        next.validate().map_err(|e| fail("malformed-request", e))?;
         let snapshot = store
             .edit(args.store_revision, Edit::Draft(next))
-            .map_err(|e| match e.code.as_str() {
+            .map_err(|e| match &*e.code {
                 "store-conflict" => Error {
                     code: "stale-revision",
                     message: e.message.clone(),
@@ -560,21 +661,17 @@ impl Session {
                 _ => fail("store-unavailable", e.message.clone()),
             })?;
         let written = snapshot.draft.expect("a draft was just written");
-        // Only a draft that is the accepted one may follow live: never apply unreviewed edits.
-        let follows = self.desired.as_ref().map(|c| c.revision) == Some(draft.revision)
-            && self.worker.is_some();
-        let accepted = follows.then_some(written.revision);
-        if follows {
-            self.accept(written);
-        }
-        Ok(Some(
+        let accepted = written.revision;
+        // Running: a `control` follows. Stopped: accepted, the worker is not started.
+        self.accept(written);
+        Ok(Ok(
             json!({"storeRevision": snapshot.store_revision, "accepted": accepted}),
         ))
     }
 
-    fn stop(&mut self, now: Instant) -> Option<Value> {
-        self.desired = None;
+    fn stop(&mut self, now: Instant) -> Result<Value, u64> {
         self.applied = None;
+        self.apply_failed = false;
         self.consent.clear();
         self.armed.clear();
         self.overrides.clear();
@@ -583,32 +680,23 @@ impl Session {
         self.resolve_wanted = false;
         self.restart_at = None;
         self.restarts.clear();
-        self.seq += 1;
+        self.links_seq += 1;
         self.reason = "stopped";
         let Some(running) = &mut self.worker else {
-            return Some(json!({"stopped": true}));
+            return Ok(json!({"stopped": true}));
         };
         if running.ready.is_none() {
-            // Not connected yet: nothing owned exists beyond its own connection.
+            // Not connected yet: nothing it owns can exist beyond its connection.
             self.worker = None;
-            self.fail_waiters();
-            return Some(json!({"stopped": true}));
+            self.finish_all();
+            return Ok(json!({"stopped": true}));
         }
         if running.stop_sent.is_none() {
-            let id = running.next_id;
-            running.next_id += 1;
+            let id = running.id();
             running.worker.send(&json!({"op": "stop", "id": id}));
-            running.stop_sent = Some(now);
-            running.inflight = Some(Op {
-                id,
-                kind: OpKind::Stop,
-                seq: self.seq,
-                sent_at: now,
-                state: None,
-            });
+            running.stop_sent = Some((id, now));
         }
-        self.wait(now + REMOVAL_DEADLINE, Wait::Stop);
-        None
+        Err(self.wait(now + REMOVAL_DEADLINE, Wait::Stop))
     }
 
     /// Runtime shutdown: stop audio first (no reply needed).
@@ -622,15 +710,14 @@ impl Session {
         self.worker.is_none()
     }
 
-    fn levels(&mut self, now: Instant) -> Result<Option<Value>, Error> {
+    fn levels(&mut self, now: Instant) -> Result<Result<Value, u64>, Error> {
         if !self.available() {
             return Err(fail("backend-unavailable", "audio is not running"));
         }
-        self.wait(now + REQUEST_DEADLINE, Wait::Levels);
-        Ok(None)
+        Ok(Err(self.wait(now + REQUEST_DEADLINE, Wait::Levels)))
     }
 
-    fn mic_consent(&mut self, args: ConsentArgs, now: Instant) -> Result<Option<Value>, Error> {
+    fn mic_consent(&mut self, args: ConsentArgs, now: Instant) -> Result<Result<Value, u64>, Error> {
         let config = self.desired.as_ref();
         if config.and_then(|c| mic_uid(c, &args.source_id)).is_none() {
             return Err(fail(
@@ -640,23 +727,12 @@ impl Session {
         }
         if !args.grant {
             let had = self.consent.remove(&args.source_id).is_some();
-            return Ok(self.after_removal(had, After::Consent(args.source_id), now));
+            return Ok(self.remove(had, After::Consent(args.source_id), now));
         }
-        if !self.available() {
-            return Err(fail("backend-unavailable", "audio is not running"));
-        }
-        self.resolve_wanted = true;
-        self.wait(
-            now + REQUEST_DEADLINE,
-            Wait::Resolve {
-                since: now,
-                then: After::Consent(args.source_id),
-            },
-        );
-        Ok(None)
+        self.request_grant(After::Consent(args.source_id), now)
     }
 
-    fn arm_output(&mut self, args: ArmArgs, now: Instant) -> Result<Option<Value>, Error> {
+    fn arm_output(&mut self, args: ArmArgs, now: Instant) -> Result<Result<Value, u64>, Error> {
         let config = self.desired.as_ref();
         if config.and_then(|c| device_uid(c, &args.output_id)).is_none() {
             return Err(fail(
@@ -666,38 +742,38 @@ impl Session {
         }
         if !args.armed {
             let had = self.armed.remove(&args.output_id).is_some();
-            return Ok(self.after_removal(had, After::Arm(args.output_id), now));
+            return Ok(self.remove(had, After::Arm(args.output_id), now));
         }
+        self.request_grant(After::Arm(args.output_id), now)
+    }
+
+    fn request_grant(&mut self, then: After, now: Instant) -> Result<Result<Value, u64>, Error> {
         if !self.available() {
             return Err(fail("backend-unavailable", "audio is not running"));
         }
+        // Bind to a resolution that starts after this request.
         self.resolve_wanted = true;
-        self.wait(
+        Ok(Err(self.wait(
             now + REQUEST_DEADLINE,
-            Wait::Resolve {
-                since: now,
-                then: After::Arm(args.output_id),
-            },
-        );
-        Ok(None)
+            Wait::Resolve { since: now, then },
+        )))
     }
 
-    /// Reply after the worker removed the link, or immediately if none can exist.
-    fn after_removal(&mut self, had: bool, then: After, now: Instant) -> Option<Value> {
-        if !had || !self.worker.as_ref().is_some_and(|w| w.ready.is_some()) {
-            return Some(self.grant_reply(&then));
+    /// Reply after the worker confirmed the link is gone, or now if none can exist.
+    fn remove(&mut self, had: bool, then: After, now: Instant) -> Result<Value, u64> {
+        if !had || !self.ready() {
+            return Ok(self.grant_reply(&then));
         }
-        self.seq += 1;
-        let seq = self.seq;
-        self.wait(
+        self.links_seq += 1;
+        let seq = self.links_seq;
+        Err(self.wait(
             now + REMOVAL_DEADLINE,
-            Wait::Seq {
+            Wait::Links {
                 seq,
                 removal: true,
                 then,
             },
-        );
-        None
+        ))
     }
 
     fn grant_reply(&self, then: &After) -> Value {
@@ -728,7 +804,9 @@ impl Session {
         }
     }
 
-    fn spawn(&mut self, restarted: bool) -> Result<(), String> {
+    /// Spawned from the IPC loop's thread, which lives as long as the runtime
+    /// (the worker's PR_SET_PDEATHSIG fires when the spawning thread exits).
+    fn spawn(&mut self, restarted: bool, now: Instant) -> Result<(), String> {
         let path = self.worker_path()?;
         match Worker::spawn(&path, &self.instance) {
             Ok(worker) => {
@@ -739,13 +817,16 @@ impl Session {
                     restarted,
                     next_id: 1,
                     inflight: None,
+                    links: Vec::new(),
                     acked: None,
                     sent_seq: 0,
+                    links_sent_seq: 0,
                     control_supported: true,
                     generation: 0,
                     stop_sent: None,
                     healthy_since: None,
                 });
+                let _ = now;
                 Ok(())
             }
             Err(e) => {
@@ -755,54 +836,56 @@ impl Session {
         }
     }
 
-    /// The worker ended without a requested stop, broke the protocol or hung.
-    fn crashed(&mut self, now: Instant, why: &str, fatal: Option<&str>) {
-        eprintln!("mixyard-runtime: audio worker failed: {why}");
+    /// The worker is gone (or must go). Consent and arming never survive it.
+    fn down(&mut self, now: Instant, why: &str, down: Down) {
+        eprintln!("mixyard-runtime: audio worker ended: {why}");
         let stopping = self.worker.as_ref().is_some_and(|w| w.stop_sent.is_some());
         if let Some(mut running) = self.worker.take() {
             running.worker.kill();
         }
         self.applied = None;
+        self.apply_failed = false;
         self.consent.clear();
         self.armed.clear();
         self.overrides.clear();
-        self.seq += 1;
-        self.fail_waiters();
+        self.links_seq += 1;
+        self.finish_all();
         if stopping || self.desired.is_none() {
             self.reason = "stopped";
             return;
         }
-        if let Some(code) = fatal {
-            self.reason = match code {
-                "buggy-libpipewire" => "buggy-libpipewire",
-                "no-session" => "no-session",
-                _ => "failed",
-            };
-            return;
+        match down {
+            Down::Fatal(reason) => self.reason = reason,
+            Down::Deliberate => {
+                self.reason = "restarting";
+                self.restart_at = Some(now);
+            }
+            Down::Crash => {
+                while self
+                    .restarts
+                    .front()
+                    .is_some_and(|t| now.duration_since(*t) > RESTART_WINDOW)
+                {
+                    self.restarts.pop_front();
+                }
+                if self.restarts.len() >= MAX_RESTARTS {
+                    self.reason = "failed";
+                    return;
+                }
+                let delay = Duration::from_secs(1 << self.restarts.len());
+                self.restarts.push_back(now);
+                self.restart_at = Some(now + delay);
+                self.reason = "restarting";
+            }
         }
-        while self
-            .restarts
-            .front()
-            .is_some_and(|t| now.duration_since(*t) > RESTART_WINDOW)
-        {
-            self.restarts.pop_front();
-        }
-        if self.restarts.len() >= MAX_RESTARTS {
-            self.reason = "failed";
-            return;
-        }
-        let delay = Duration::from_secs(1 << self.restarts.len());
-        self.restarts.push_back(now);
-        self.restart_at = Some(now + delay);
-        self.reason = "restarting";
     }
 
-    /// Answer every waiter after the worker is gone. Removals succeeded with it.
-    fn fail_waiters(&mut self) {
+    /// Answer every waiter after the worker is gone. Removals and stop succeeded with it.
+    fn finish_all(&mut self) {
         for waiter in std::mem::take(&mut self.waiters) {
             let outcome = match waiter.wait {
                 Wait::Stop => Ok(json!({"stopped": true})),
-                Wait::Seq {
+                Wait::Links {
                     removal: true,
                     then,
                     ..
@@ -818,13 +901,14 @@ impl Session {
         if self.restart_at.is_some_and(|t| now >= t) {
             self.restart_at = None;
             if self.desired.is_some() {
-                if let Err(e) = self.spawn(true) {
+                if let Err(e) = self.spawn(true, now) {
                     eprintln!("mixyard-runtime: {e}");
                 }
             }
         }
         self.read_worker(now);
         self.poll_resolve(now);
+        self.send_links(now);
         self.send_next(now);
         self.expire(now);
     }
@@ -839,12 +923,15 @@ impl Session {
                 // Read what it wrote before exiting (a fatal reason, a stop reply).
                 None if running.worker.exited().is_some() => running.worker.last_line(),
                 None => {
-                    if running
-                    .inflight
-                    .as_ref()
-                    .is_some_and(|op| now.duration_since(op.sent_at) > OP_DEADLINE)
-                {
-                        self.crashed(now, "no reply within 5 s", None);
+                    let hung = running
+                        .inflight
+                        .as_ref()
+                        .map(|op| op.sent_at)
+                        .into_iter()
+                        .chain(running.links.iter().map(|l| l.2))
+                        .any(|sent| now.duration_since(sent) > OP_DEADLINE);
+                    if hung {
+                        self.down(now, "no reply within 5 s", Down::Crash);
                     }
                     return;
                 }
@@ -852,33 +939,14 @@ impl Session {
             let message = match line {
                 Line::Data(bytes) => protocol::parse(&bytes),
                 Line::Closed(why) => {
-                    let why = why.to_string();
-                    if running.stop_sent.is_some() {
-                        self.stopped();
-                    } else {
-                        self.crashed(now, &why, None);
-                    }
-                    return;
+                    return self.down(now, why, Down::Crash);
                 }
             };
             match message {
                 Ok(message) => self.handle(now, message),
-                Err(e) => {
-                    self.crashed(now, &format!("protocol violation: {e}"), None);
-                    return;
-                }
+                Err(e) => return self.down(now, &format!("protocol violation: {e}"), Down::Crash),
             }
         }
-    }
-
-    /// The worker exited after an explicit stop.
-    fn stopped(&mut self) {
-        if let Some(mut running) = self.worker.take() {
-            running.worker.kill();
-        }
-        self.applied = None;
-        self.reason = "stopped";
-        self.fail_waiters();
     }
 
     fn handle(&mut self, now: Instant, message: Message) {
@@ -886,50 +954,67 @@ impl Session {
         match message {
             Message::Ready(ready) => {
                 if ready.protocol != protocol::PROTOCOL || running.ready.is_some() {
-                    return self.crashed(now, "unexpected ready event", Some("failed"));
+                    return self.down(now, "unexpected ready event", Down::Fatal("failed"));
+                }
+                if !RATES.contains(&ready.rate) {
+                    return self.down(now, "graph rate", Down::Fatal("unsupported-rate"));
                 }
                 running.rate = ready.rate;
                 running.ready = Some(ready);
                 running.healthy_since = Some(now);
             }
             Message::Fatal { code, message } => {
-                return self.crashed(now, &format!("{code}: {message}"), Some(&code));
+                let reason = match code.as_str() {
+                    "buggy-libpipewire" => "buggy-libpipewire",
+                    "no-session" => "no-session",
+                    "unsupported-rate" => "unsupported-rate",
+                    _ => "failed",
+                };
+                return self.down(now, &format!("{code}: {message}"), Down::Fatal(reason));
             }
             Message::Rate { rate } => {
-                // Re-apply at the new graph rate.
+                if !RATES.contains(&rate) {
+                    return self.down(now, "graph rate", Down::Fatal("unsupported-rate"));
+                }
+                // `send_next` re-applies at the new graph rate.
                 running.rate = rate;
             }
             Message::Xruns { count } => self.xruns = count,
             Message::ForeignLink(detail) => {
-                eprintln!("mixyard-runtime: worker removed a foreign link: {detail}");
+                eprintln!("mixyard-runtime: the worker removed a foreign link: {detail}");
                 self.foreign_links += 1;
             }
-            Message::Endpoint { key, state } => {
+            Message::Endpoint { key, state, reason } => {
                 if !STATES.contains(&state.as_str()) {
-                    return self.crashed(now, "unknown endpoint state", None);
+                    return self.down(now, "unknown endpoint state", Down::Crash);
                 }
-                self.overrides.insert(key, state);
+                self.overrides.insert(key, (state, reason));
+                // A device may have left or come back: re-resolve every binding.
                 self.resolve_wanted = true;
             }
             Message::Reply { id, reply } => {
-                let Some(op) = running.inflight.take().filter(|op| op.id == id) else {
-                    return self.crashed(now, "reply without a matching request", None);
-                };
-                self.finish(now, op, reply);
+                if running.stop_sent.is_some_and(|(stop, _)| stop == id) {
+                    // Owned objects are gone; the worker exits next.
+                    return;
+                }
+                if let Some(index) = running.links.iter().position(|l| l.0 == id) {
+                    let (_, seq, _) = running.links.remove(index);
+                    return self.links_done(now, seq, reply);
+                }
+                match running.inflight.take() {
+                    Some(op) if op.id == id => self.op_done(now, op, reply),
+                    _ => self.down(now, "reply without a matching request", Down::Crash),
+                }
             }
         }
     }
 
-    fn finish(&mut self, now: Instant, op: Op, reply: Reply) {
-        let running = self.worker.as_mut().expect("worker present");
-        match (op.kind, reply) {
-            (OpKind::Apply | OpKind::Control, Reply::Applied { revision }) => {
-                running.acked = op.state;
-                self.applied = Some(revision);
-                let seq = op.seq;
+    fn links_done(&mut self, now: Instant, seq: u64, reply: Reply) {
+        match reply {
+            Reply::Done => {
                 for waiter in std::mem::take(&mut self.waiters) {
                     match waiter.wait {
-                        Wait::Seq { seq: s, then, .. } if s <= seq => {
+                        Wait::Links { seq: s, then, .. } if s <= seq => {
                             let reply = self.grant_reply(&then);
                             self.done.insert(waiter.ticket, Ok(reply));
                         }
@@ -937,31 +1022,17 @@ impl Session {
                     }
                 }
             }
-            (OpKind::Control, Reply::Failed { code, .. }) if code == "unsupported" => {
-                // Until the engine's live control lands, a full apply carries gains.
-                running.control_supported = false;
-                running.sent_seq = 0;
-            }
-            (OpKind::Apply | OpKind::Control, Reply::Failed { code, message }) => {
-                if code == "apply-timeout" {
-                    return self.crashed(now, "apply-timeout", None);
-                }
-                eprintln!("mixyard-runtime: worker rejected {:?}: {code}: {message}", op.kind);
+            Reply::Failed { code, message } => {
                 // Fail closed: a removal the worker could not confirm ends the worker.
                 if self.waiters.iter().any(|w| {
-                    matches!(w.wait, Wait::Seq { seq, removal: true, .. } if seq <= op.seq)
+                    matches!(w.wait, Wait::Links { seq: s, removal: true, .. } if s <= seq)
                 }) {
-                    return self.crashed(now, "a removal was not confirmed", None);
+                    return self.down(now, "a link removal failed", Down::Deliberate);
                 }
                 for waiter in std::mem::take(&mut self.waiters) {
                     match waiter.wait {
-                        Wait::Seq { seq, then, .. } if seq <= op.seq => {
-                            // Withdraw the grant that could not be linked.
-                            match then {
-                                After::Consent(id) => self.consent.remove(&id),
-                                After::Arm(id) => self.armed.remove(&id),
-                            };
-                            self.seq += 1;
+                        Wait::Links { seq: s, then, .. } if s <= seq => {
+                            self.withdraw(&then);
                             self.done.insert(
                                 waiter.ticket,
                                 Err(fail("worker-failed", format!("{code}: {message}"))),
@@ -970,6 +1041,40 @@ impl Session {
                         wait => self.waiters.push(Waiter { wait, ..waiter }),
                     }
                 }
+            }
+            other => self.down(now, &format!("unexpected links reply {other:?}"), Down::Crash),
+        }
+    }
+
+    /// Take back a grant the worker did not confirm; the next `links` op removes it.
+    fn withdraw(&mut self, then: &After) {
+        match then {
+            After::Consent(id) => self.consent.remove(id),
+            After::Arm(id) => self.armed.remove(id),
+        };
+        self.links_seq += 1;
+    }
+
+    fn op_done(&mut self, now: Instant, op: Op, reply: Reply) {
+        let running = self.worker.as_mut().expect("worker present");
+        match (op.kind, reply) {
+            (OpKind::Apply | OpKind::Control, Reply::Applied { revision }) => {
+                running.acked = op.state;
+                self.applied = Some(revision);
+                self.apply_failed = false;
+            }
+            (OpKind::Control, Reply::Failed { code, .. }) if code == "unsupported" => {
+                // Until the engine's live control is wired in, a full apply carries gains.
+                running.control_supported = false;
+                running.sent_seq = 0;
+            }
+            (OpKind::Apply | OpKind::Control, Reply::Failed { code, message }) => {
+                // appliedRevision stays; endpoints show `error`; no automatic retry.
+                eprintln!(
+                    "mixyard-runtime: the worker did not apply {:?} (seq {}): {code}: {message}",
+                    op.kind, op.seq
+                );
+                self.apply_failed = true;
             }
             (OpKind::Levels, Reply::Levels(mut levels)) => {
                 levels.truncate(MAX_LEVELS);
@@ -982,11 +1087,12 @@ impl Session {
             (OpKind::Levels, Reply::Failed { code, message }) => {
                 self.answer_levels(Err(fail("worker-failed", format!("{code}: {message}"))));
             }
-            (OpKind::Stop, _) => {
-                // Owned objects are gone; the worker exits next.
-            }
             (kind, reply) => {
-                self.crashed(now, &format!("unexpected reply {reply:?} to {kind:?}"), None);
+                self.down(
+                    now,
+                    &format!("unexpected reply {reply:?} to {kind:?}"),
+                    Down::Crash,
+                );
             }
         }
     }
@@ -1032,7 +1138,7 @@ impl Session {
                         started: now,
                     })
                 }
-                Err(e) => return self.resolved(now, now, keys, Err(e)),
+                Err(e) => return self.resolved(now, keys, Err(e)),
             }
         }
         let resolving = self.resolving.as_mut().expect("resolution present");
@@ -1047,35 +1153,29 @@ impl Session {
             }
         };
         let resolving = self.resolving.take().expect("resolution present");
-        self.resolved(now, resolving.started, resolving.keys, result);
+        self.resolved(resolving.started, resolving.keys, result);
     }
 
-    fn resolved(
-        &mut self,
-        now: Instant,
-        started: Instant,
-        keys: Vec<String>,
-        result: Result<Vec<Bound>, &'static str>,
-    ) {
+    fn resolved(&mut self, started: Instant, keys: Vec<String>, result: Result<Vec<Bound>, &str>) {
         if let Err(e) = result {
             eprintln!("mixyard-runtime: device resolution failed: {e}");
         }
         // A failed resolution binds nothing: fail closed.
         let bound = result.unwrap_or_else(|_| vec![Bound::Missing; keys.len()]);
         self.bindings = keys.into_iter().zip(bound).collect();
-        // Void every grant whose serial (or node) no longer matches.
+        // Void every grant whose node (serial or name) no longer matches.
         let bindings = &self.bindings;
         let valid = |key: String, grant: &Grant| {
             matches!(bindings.get(&key), Some(Bound::Ready { node_serial, node_name })
                 if *node_serial == grant.link.node_serial && *node_name == grant.link.node_name)
         };
-        let before = self.consent.len() + self.armed.len();
+        let before = (self.consent.len(), self.armed.len());
         self.consent
             .retain(|id, grant| valid(format!("source:{id}"), grant));
         self.armed
             .retain(|id, grant| valid(format!("output:{id}"), grant));
-        if self.consent.len() + self.armed.len() != before {
-            self.seq += 1;
+        if before != (self.consent.len(), self.armed.len()) {
+            self.links_seq += 1;
         }
         for waiter in std::mem::take(&mut self.waiters) {
             let Wait::Resolve { since, then } = waiter.wait else {
@@ -1083,7 +1183,6 @@ impl Session {
                 continue;
             };
             if since > started {
-                // Needs a resolution that started after the request.
                 self.resolve_wanted = true;
                 self.waiters.push(Waiter {
                     wait: Wait::Resolve { since, then },
@@ -1096,51 +1195,78 @@ impl Session {
                 (After::Arm(id), Some(c)) => (format!("output:{id}"), device_uid(c, id)),
                 _ => (String::new(), None),
             };
-            let outcome = match (self.bindings.get(&key), uid) {
-                (Some(Bound::Ready { node_serial, node_name }), Some(uid))
-                    if self.available() =>
-                {
+            let available = self.available();
+            let outcome = match (self.bindings.get(&key).cloned(), uid) {
+                (_, None) => Err(fail(
+                    "unknown-endpoint",
+                    "the endpoint left the accepted config",
+                )),
+                (_, Some(_)) if !available => {
+                    Err(fail("backend-unavailable", "audio is not running"))
+                }
+                (
+                    Some(Bound::Ready {
+                        node_serial,
+                        node_name,
+                    }),
+                    Some(uid),
+                ) => {
                     let grant = Grant {
                         uid,
                         link: Link {
-                            node_serial: *node_serial,
-                            node_name: node_name.clone(),
+                            node_serial,
+                            node_name,
                         },
                     };
                     match &then {
                         After::Consent(id) => self.consent.insert(id.clone(), grant),
                         After::Arm(id) => self.armed.insert(id.clone(), grant),
                     };
-                    self.seq += 1;
-                    let seq = self.seq;
+                    self.links_seq += 1;
                     self.waiters.push(Waiter {
                         ticket: waiter.ticket,
                         deadline: waiter.deadline,
-                        wait: Wait::Seq {
-                            seq,
+                        wait: Wait::Links {
+                            seq: self.links_seq,
                             removal: false,
                             then,
                         },
                     });
                     continue;
                 }
-                (_, None) => Err(fail("unknown-endpoint", "the endpoint left the accepted config")),
                 (Some(Bound::Ambiguous), _) => Err(fail(
                     "binding-mismatch",
                     "two devices match this deviceUid; disconnect one",
                 )),
-                (Some(Bound::Ready { .. }), _) => {
-                    Err(fail("backend-unavailable", "audio is not running"))
-                }
                 _ => Err(fail("binding-mismatch", "the device is not present")),
             };
             self.done.insert(waiter.ticket, outcome);
         }
-        let _ = now;
+    }
+
+    /// Real-device link changes go out at once: the worker runs `links` before queued ops.
+    fn send_links(&mut self, now: Instant) {
+        let seq = self.links_seq;
+        let Some(running) = &mut self.worker else {
+            return;
+        };
+        if running.ready.is_none() || running.stop_sent.is_some() || running.links_sent_seq == seq
+        {
+            return;
+        }
+        let id = running.id();
+        let line = json!({"op": "links", "id": id,
+            "captures": link_entries("source", &self.consent),
+            "playbacks": link_entries("output", &self.armed)});
+        running.links_sent_seq = seq;
+        running.links.push((id, seq, now));
+        if !running.worker.send(&line) {
+            self.down(now, "worker stdin closed", Down::Crash);
+        }
     }
 
     fn send_next(&mut self, now: Instant) {
-        let seq = self.seq;
+        let seq = self.state_seq;
         let Some(running) = &mut self.worker else {
             return;
         };
@@ -1156,41 +1282,30 @@ impl Session {
         let Some(config) = &self.desired else {
             return;
         };
-        let rate_changed = running.acked.as_ref().is_some_and(|a| a.rate != running.rate);
+        let rate_changed = running
+            .acked
+            .as_ref()
+            .is_some_and(|a| a.rate != running.rate);
         if (running.sent_seq != seq || rate_changed) && self.resolving.is_none() {
-            let link = |grants: &BTreeMap<String, Grant>| {
-                grants
-                    .iter()
-                    .map(|(id, g)| (id.clone(), g.link.clone()))
-                    .collect::<BTreeMap<_, _>>()
-            };
-            let state = Sent {
+            let state = Acked {
                 config: config.clone(),
-                captures: link(&self.consent),
-                playbacks: link(&self.armed),
                 rate: running.rate,
             };
-            let id = running.next_id;
-            running.next_id += 1;
             let control = running
                 .acked
                 .as_ref()
-                .filter(|a| {
-                    running.control_supported
-                        && a.rate == state.rate
-                        && a.captures == state.captures
-                        && a.playbacks == state.playbacks
-                })
+                .filter(|a| running.control_supported && a.rate == state.rate)
                 .and_then(|a| session_plan::control_delta(&a.config, config));
+            running.sent_seq = seq;
+            let id = running.id();
             let (kind, line) = match control {
                 Some(control)
                     if control.sends.is_empty()
                         && control.mixes.is_empty()
                         && control.outputs.is_empty() =>
                 {
-                    // Nothing audible changed (the engine rejects an empty batch): the state
-                    // the worker acknowledged already equals this revision.
-                    running.sent_seq = seq;
+                    // Nothing audible changed (the engine rejects an empty batch): the
+                    // state the worker acknowledged already equals this revision.
                     running.acked = Some(state);
                     self.applied = Some(config.revision);
                     return;
@@ -1204,30 +1319,29 @@ impl Session {
                     running.generation += 1;
                     let graph = Graph {
                         rate_hz: state.rate,
-                        max_frames: running.ready.as_ref().map_or(8192, |r| r.quantum_limit as usize),
+                        max_frames: running
+                            .ready
+                            .as_ref()
+                            .map_or(8192, |r| r.quantum_limit as usize),
                     };
-                    match session_plan::build(
-                        config,
-                        &graph,
-                        running.generation,
-                        &state.captures,
-                        &state.playbacks,
-                    ) {
+                    match session_plan::build(config, &graph, running.generation) {
                         Ok(plan) => (
                             OpKind::Apply,
                             json!({"op": "apply", "id": id, "revision": config.revision, "plan": plan}),
                         ),
                         Err(e) => {
-                            eprintln!("mixyard-runtime: cannot build the session plan: {e}");
-                            running.sent_seq = seq;
+                            eprintln!(
+                                "mixyard-runtime: cannot build the session plan: {}: {}",
+                                e.code, e.message
+                            );
+                            self.apply_failed = true;
                             return;
                         }
                     }
                 }
             };
-            running.sent_seq = seq;
             if !running.worker.send(&line) {
-                return self.crashed(now, "worker stdin closed or plan exceeds 2 MiB", None);
+                return self.down(now, "worker stdin closed or plan exceeds 2 MiB", Down::Crash);
             }
             if kind == OpKind::Apply {
                 self.overrides.clear();
@@ -1241,10 +1355,10 @@ impl Session {
             });
             return;
         }
-        // Ready, not stopping and a state was acknowledged: the session is available.
-        if self.applied.is_some() && self.waiters.iter().any(|w| matches!(w.wait, Wait::Levels)) {
-            let id = running.next_id;
-            running.next_id += 1;
+        // Ready, not stopping, and a state was acknowledged: the session is available.
+        if self.applied.is_some() && self.waiters.iter().any(|w| matches!(w.wait, Wait::Levels))
+        {
+            let id = running.id();
             running.worker.send(&json!({"op": "levels", "id": id}));
             running.inflight = Some(Op {
                 id,
@@ -1260,18 +1374,17 @@ impl Session {
         if !self.waiters.iter().any(|w| now >= w.deadline) {
             return;
         }
-        // A removal or stop that was not confirmed in time ends the worker (fail closed);
-        // its links die with its PipeWire connection.
+        // A stop, revoke or disarm that was not confirmed in time ends the worker
+        // (fail closed): its links die with its PipeWire connection.
         if self.waiters.iter().any(|w| {
-            now >= w.deadline && matches!(w.wait, Wait::Stop | Wait::Seq { removal: true, .. })
+            now >= w.deadline
+                && matches!(w.wait, Wait::Stop | Wait::Links { removal: true, .. })
         }) {
-            let stopping = matches!(&self.worker, Some(w) if w.stop_sent.is_some());
-            if stopping {
-                self.stopped();
-            } else {
-                self.crashed(now, "a removal was not confirmed within 1.5 s", None);
-            }
-            return;
+            return self.down(
+                now,
+                "a stop or link removal was not confirmed within 1.5 s",
+                Down::Deliberate,
+            );
         }
         for waiter in std::mem::take(&mut self.waiters) {
             if now < waiter.deadline {
@@ -1279,18 +1392,17 @@ impl Session {
                 continue;
             }
             let outcome = match waiter.wait {
-                Wait::Seq { then, .. } => {
-                    // A grant that was not confirmed is withdrawn again.
-                    match then {
-                        After::Consent(id) => self.consent.remove(&id),
-                        After::Arm(id) => self.armed.remove(&id),
-                    };
-                    self.seq += 1;
-                    Err(fail("worker-failed", "the worker did not confirm the link in time"))
+                Wait::Links { then, .. } => {
+                    self.withdraw(&then);
+                    Err(fail(
+                        "worker-failed",
+                        "the worker did not confirm the link in time",
+                    ))
                 }
-                Wait::Resolve { .. } => {
-                    Err(fail("binding-mismatch", "device resolution did not finish in time"))
-                }
+                Wait::Resolve { .. } => Err(fail(
+                    "binding-mismatch",
+                    "device resolution did not finish in time",
+                )),
                 _ => Err(fail("worker-failed", "the worker did not reply in time")),
             };
             self.done.insert(waiter.ticket, outcome);

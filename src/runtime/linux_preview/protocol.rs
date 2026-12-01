@@ -39,7 +39,11 @@ pub enum Message {
     Ready(Ready),
     Fatal { code: String, message: String },
     Reply { id: u64, reply: Reply },
-    Endpoint { key: String, state: String },
+    Endpoint {
+        key: String,
+        state: String,
+        reason: Option<String>,
+    },
     ForeignLink(Value),
     Rate { rate: u32 },
     Xruns { count: u64 },
@@ -57,6 +61,8 @@ struct Fatal {
 struct Endpoint {
     key: String,
     state: String,
+    #[serde(default)]
+    reason: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -104,6 +110,7 @@ pub fn parse(line: &[u8]) -> Result<Message, String> {
             Some("endpoint") => strict::<Endpoint>(rest).map(|e| Message::Endpoint {
                 key: e.key,
                 state: e.state,
+                reason: e.reason,
             }),
             Some("foreign-link") => Ok(Message::ForeignLink(rest)),
             Some("rate") => strict::<Rate>(rest).map(|r| Message::Rate { rate: r.rate }),
@@ -178,7 +185,7 @@ mod tests {
             })
         );
         assert!(matches!(
-            parse(br#"{"event":"endpoint","key":"source:m","state":"missing"}"#),
+            parse(br#"{"event":"endpoint","key":"output:o","state":"error","reason":"foreign-link"}"#),
             Ok(Message::Endpoint { .. })
         ));
         assert!(matches!(

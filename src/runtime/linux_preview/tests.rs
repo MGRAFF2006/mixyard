@@ -222,9 +222,10 @@ fn accepted_then_applied_and_gain_changes_use_control() {
     // Without consent and arming the mic is silent and the speakers are not linked.
     assert_eq!(status["endpointCounts"]["needsConsent"], 1);
     assert_eq!(status["endpointCounts"]["disarmed"], 1);
-    let plan = &f.last("apply")["plan"];
-    assert_eq!(plan["captures"], json!([]));
-    assert_eq!(plan["playbacks"], json!([]));
+    // Real-device links travel only in `links`, never in `apply`.
+    assert!(f.last("apply")["plan"].get("captures").is_none());
+    assert!(f.ops().iter().all(|o| o["op"] != "links"
+        || (o["captures"] == json!([]) && o["playbacks"] == json!([]))));
 
     // A live gain change: audio-set writes the draft once and sends control.
     let store_revision = f.store.read().unwrap().store_revision;
@@ -294,7 +295,13 @@ fn rejects_stale_unreviewed_and_invalid_requests() {
         code(run(&mut s, "audio-stop", json!({"unexpected": 1}))),
         "malformed-request"
     );
-    // Nothing was accepted and no worker started.
+    // A fader before anything was reviewed and accepted is refused.
+    assert_eq!(
+        code(run(&mut s, "audio-set", json!({"storeRevision": store_revision, "mixes": [{"mix": "mon", "gain": 0.5}]}))),
+        "review-required"
+    );
+    // Nothing was accepted, written or started.
+    assert_eq!(f.store.read().unwrap().store_revision, store_revision);
     assert!(f.ops().is_empty());
     assert_eq!(s.availability()["desiredRevision"], Value::Null);
     assert_eq!(
@@ -323,6 +330,15 @@ fn rejects_stale_unreviewed_and_invalid_requests() {
         assert_eq!(code(run(&mut s, "audio-set", args)), expected);
     }
     assert_eq!(f.store.read().unwrap().store_revision, store_revision);
+    // A draft with routing changes needs review and audio-apply, not a fader.
+    let mut routed = f.config(&f.speakers);
+    routed.sends.pop();
+    let (store_revision, _) = f.draft(routed);
+    assert_eq!(
+        code(run(&mut s, "audio-set", json!({"storeRevision": store_revision, "mixes": [{"mix": "mon", "gain": 0.5}]}))),
+        "review-required"
+    );
+    assert_eq!(f.store.read().unwrap().store_revision, store_revision);
     assert_eq!(
         code(run(&mut s, "arm-output", json!({"outputId": "call-out", "armed": true}))),
         "unknown-endpoint"
@@ -338,14 +354,16 @@ fn consent_and_arming_are_bound_to_id_uid_and_serial() {
 
     let granted = run(&mut s, "mic-consent", json!({"sourceId": "mic", "grant": true})).unwrap();
     assert_eq!(granted, json!({"sourceId": "mic", "consent": true, "state": "ready"}));
-    // The reply came after the worker linked the mic.
-    let plan = &f.last("apply")["plan"];
-    assert_eq!(plan["captures"][0]["key"], "source:mic");
-    assert_eq!(plan["captures"][0]["nodeSerial"], serial);
+    // The reply came after the worker confirmed the link.
+    let links = f.last("links");
+    assert_eq!(links["captures"][0]["key"], "source:mic");
+    assert_eq!(links["captures"][0]["nodeSerial"], serial);
+    assert_eq!(links["playbacks"], json!([]));
 
     let armed = run(&mut s, "arm-output", json!({"outputId": "speakers", "armed": true})).unwrap();
     assert_eq!(armed, json!({"outputId": "speakers", "armed": true, "state": "ready"}));
-    assert_eq!(f.last("apply")["plan"]["playbacks"][0]["key"], "output:speakers");
+    assert_eq!(f.last("links")["playbacks"][0]["key"], "output:speakers");
+    assert_eq!(s.availability()["micCaptureActive"], true);
     let status = s.availability();
     assert_eq!(status["endpointCounts"]["ready"], 4);
     let full = run(&mut s, "audio-status", json!({})).unwrap();
@@ -356,13 +374,14 @@ fn consent_and_arming_are_bound_to_id_uid_and_serial() {
     let revoked = run(&mut s, "mic-consent", json!({"sourceId": "mic", "grant": false})).unwrap();
     assert_eq!(revoked["consent"], false);
     assert_eq!(revoked["state"], "needs-consent");
-    assert_eq!(f.last("apply")["plan"]["captures"], json!([]));
+    assert_eq!(f.last("links")["captures"], json!([]));
+    assert_eq!(s.availability()["micCaptureActive"], false);
 
     // Retargeting the output to another device voids the arming: B is never linked.
     let other = format!("{}-b", f.speakers);
     SERIALS.lock().unwrap().insert(other.clone(), 9999);
     apply(&f, &mut s, f.config(&other));
-    assert_eq!(f.last("apply")["plan"]["playbacks"], json!([]));
+    assert_eq!(f.last("links")["playbacks"], json!([]));
     assert_eq!(s.availability()["endpointCounts"]["disarmed"], 1);
     assert!(f.ops().iter().all(|o| !o.to_string().contains("9999")));
 
@@ -370,7 +389,7 @@ fn consent_and_arming_are_bound_to_id_uid_and_serial() {
     run(&mut s, "mic-consent", json!({"sourceId": "mic", "grant": true})).unwrap();
     SERIALS.lock().unwrap().insert(f.mic.clone(), serial + 1000);
     apply(&f, &mut s, f.config(&other));
-    assert_eq!(f.last("apply")["plan"]["captures"], json!([]));
+    assert_eq!(f.last("links")["captures"], json!([]));
     let full = run(&mut s, "audio-status", json!({})).unwrap();
     assert_eq!(full["endpoints"][0]["state"], "needs-consent");
 
@@ -400,12 +419,25 @@ fn stop_removes_everything_and_clears_consent() {
     let status = s.availability();
     assert_eq!(status["backendAvailable"], false);
     assert_eq!(status["backendReason"], "stopped");
-    assert_eq!(status["desiredRevision"], Value::Null);
     assert_eq!(status["appliedRevision"], Value::Null);
+    assert_eq!(status["audioApplied"], false);
+    assert_eq!(status["micCaptureActive"], false);
+    // The accepted config stays accepted; audio-set on it does not start the worker.
+    let accepted = status["desiredRevision"].as_u64().unwrap();
+    let store_revision = f.store.read().unwrap().store_revision;
+    let set = run(
+        &mut s,
+        "audio-set",
+        json!({"storeRevision": store_revision, "outputs": [{"output": "speakers", "gain": 0.5, "mute": false}]}),
+    )
+    .unwrap();
+    assert!(set["accepted"].as_u64().unwrap() > accepted);
+    assert!(s.quiescent());
+    assert_eq!(f.ops().last().unwrap()["op"], "stop");
     // Stopping again is a no-op; a new apply starts without consent.
     assert_eq!(run(&mut s, "audio-stop", json!({})), Ok(json!({"stopped": true})));
     apply(&f, &mut s, f.config(&f.speakers));
-    assert_eq!(f.last("apply")["plan"]["captures"], json!([]));
+    assert_eq!(f.last("links")["captures"], json!([]));
     assert_eq!(s.availability()["endpointCounts"]["needsConsent"], 1);
 }
 
@@ -423,7 +455,7 @@ fn unconfirmed_stop_kills_the_worker() {
 
 #[test]
 fn unconfirmed_revoke_kills_the_worker_before_replying() {
-    let f = Fixture::new("mute-after-apply=2");
+    let f = Fixture::new("ignore-links-after=1");
     let mut s = f.session();
     apply(&f, &mut s, f.config(&f.speakers));
     run(&mut s, "mic-consent", json!({"sourceId": "mic", "grant": true})).unwrap();
@@ -437,11 +469,11 @@ fn unconfirmed_revoke_kills_the_worker_before_replying() {
 
 #[test]
 fn crash_restarts_with_consent_and_arming_cleared() {
-    let f = Fixture::new("crash-once-on-apply=3");
+    let f = Fixture::new("crash-once-on-links=2");
     let mut s = f.session();
     let revision = apply(&f, &mut s, f.config(&f.speakers));
     run(&mut s, "mic-consent", json!({"sourceId": "mic", "grant": true})).unwrap();
-    // The third apply (arming) crashes the worker.
+    // The second links op (arming) crashes the worker.
     assert_eq!(
         code(run(&mut s, "arm-output", json!({"outputId": "speakers", "armed": true}))),
         "worker-failed"
@@ -454,9 +486,11 @@ fn crash_restarts_with_consent_and_arming_cleared() {
     let up = settle(&mut s, "restart", applied);
     assert!(started.elapsed() >= Duration::from_millis(900), "backoff");
     assert_eq!(up["appliedRevision"], revision);
-    let plan = &f.last("apply")["plan"];
-    assert_eq!(plan["captures"], json!([]));
-    assert_eq!(plan["playbacks"], json!([]));
+    // The restarted worker starts with no real-device links.
+    let links = f.last("links");
+    assert_eq!(links["captures"], json!([]));
+    assert_eq!(links["playbacks"], json!([]));
+    assert_eq!(up["micCaptureActive"], false);
     assert_eq!(up["endpointCounts"]["needsConsent"], 1);
     assert_eq!(up["endpointCounts"]["disarmed"], 1);
 }
@@ -591,5 +625,4 @@ fn levels_are_bounded_replies_from_the_worker() {
         levels,
         json!({"levels": [{"key": "output:call-out", "peak": 0.5, "rms": 0.25}]})
     );
-    assert!(Session::large_reply("audio-levels"));
 }

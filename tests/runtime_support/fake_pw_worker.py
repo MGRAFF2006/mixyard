@@ -8,6 +8,8 @@ per comma-separated $FAKE_PW_MODE flags:
   crash-once-on-apply=N exit 3 on the Nth apply, once per $FAKE_PW_LOG
   reject-apply          reply {ok:false, code:"engine-rejected"} to every apply
   mute-after-apply=N    stop replying to anything after the Nth apply
+  crash-once-on-links=N exit 3 on the Nth links op, once per $FAKE_PW_LOG
+  ignore-links-after=N  never reply to links ops after the Nth one
   ignore-stop           never reply to stop and keep running
 """
 import json
@@ -40,6 +42,7 @@ send({"event": "ready", "protocol": 1, "libpipewire": "1.0.5", "server": "1.0.5"
       "rate": 48000, "quantum": 1024, "quantumLimit": 8192})
 
 applies = 0
+links = 0
 frame = 0
 plan = {}
 silent = False
@@ -70,6 +73,17 @@ for raw in sys.stdin:
             send({"reply": ident, "ok": False, "code": "unsupported", "message": "no live control"})
         else:
             send({"reply": ident, "ok": True, "revision": op["revision"], "frame": frame})
+    elif kind == "links":
+        links += 1
+        crash_at = flags.get("crash-once-on-links")
+        marker = log_path + ".crashed"
+        if crash_at and links == int(crash_at) and not os.path.exists(marker):
+            open(marker, "w").close()
+            sys.exit(3)
+        if "ignore-links-after" in flags and links > int(flags["ignore-links-after"]):
+            continue
+        plan["captures"], plan["playbacks"] = op["captures"], op["playbacks"]
+        send({"reply": ident, "ok": True})
     elif kind == "levels":
         keys = [m["key"] for m in plan.get("virtualMics", []) + plan.get("playbacks", [])]
         send({"reply": ident, "ok": True,
