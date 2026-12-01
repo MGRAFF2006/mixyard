@@ -15,7 +15,8 @@ name: Release
 permissions:
   contents: read
 concurrency:
-  group: release-${{ github.ref }}
+  # Separate groups so a manual dry run on a tag never cancels the tag push run.
+  group: release-${{ github.event_name }}-${{ github.ref }}
   # Never cancel a tag run half way through creating its draft release.
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 jobs:
@@ -244,13 +245,20 @@ jobs:
         Verify downloads against \`SHA256SUMS\`. Changes are listed in [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md).
         EOF
         # A re-run refreshes the assets of its own draft; never touch a published release.
-        if is_draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)"; then
+        # Only "release not found" leads to creation; any other lookup failure
+        # (API outage, rate limit) stops instead of risking a duplicate draft.
+        if is_draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>"$RUNNER_TEMP/view.err")"; then
           if [[ "$is_draft" != true ]]; then
             echo "::error::Release $TAG is already published; refusing to modify it"
             exit 1
           fi
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber -- *
           exit 0
+        fi
+        if ! grep -q 'release not found' "$RUNNER_TEMP/view.err"; then
+          cat "$RUNNER_TEMP/view.err" >&2
+          echo "::error::Could not look up release $TAG"
+          exit 1
         fi
         prerelease=()
         if [[ "$VERSION" == *-* ]]; then
