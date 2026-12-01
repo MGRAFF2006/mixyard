@@ -26,27 +26,56 @@ pub struct Level {
     pub rms: f64,
 }
 
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FailedLink {
+    pub key: String,
+    pub code: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reply {
-    Applied { revision: u64 },
+    Applied {
+        revision: u64,
+    },
     Levels(Vec<Level>),
+    /// `links` done; keys whose link could not be created.
+    Links(Vec<FailedLink>),
     Done,
-    Failed { code: String, message: String },
+    Failed {
+        code: String,
+        message: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
     Ready(Ready),
-    Fatal { code: String, message: String },
-    Reply { id: u64, reply: Reply },
+    Fatal {
+        code: String,
+        message: String,
+    },
+    Reply {
+        id: u64,
+        reply: Reply,
+    },
     Endpoint {
         key: String,
         state: String,
         reason: Option<String>,
     },
-    ForeignLink(Value),
-    Rate { rate: u32 },
-    Xruns { count: u64 },
+    ForeignLink {
+        key: String,
+        side: String,
+        removals: u64,
+        silenced: bool,
+    },
+    Rate {
+        rate: u32,
+    },
+    Xruns {
+        count: u64,
+    },
 }
 
 #[derive(Deserialize)]
@@ -63,6 +92,14 @@ struct Endpoint {
     state: String,
     #[serde(default)]
     reason: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Foreign {
+    key: String,
+    side: String,
+    removals: u64,
+    silenced: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,6 +120,8 @@ struct Ok_ {
     frame: Option<u64>,
     #[serde(default)]
     levels: Option<Vec<Level>>,
+    #[serde(default)]
+    failed: Option<Vec<FailedLink>>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -112,7 +151,17 @@ pub fn parse(line: &[u8]) -> Result<Message, String> {
                 state: e.state,
                 reason: e.reason,
             }),
-            Some("foreign-link") => Ok(Message::ForeignLink(rest)),
+            Some("foreign-link") => strict::<Foreign>(rest).and_then(|f| {
+                if f.side != "input" && f.side != "output" {
+                    return Err(format!("unknown foreign-link side {}", f.side));
+                }
+                Ok(Message::ForeignLink {
+                    key: f.key,
+                    side: f.side,
+                    removals: f.removals,
+                    silenced: f.silenced,
+                })
+            }),
             Some("rate") => strict::<Rate>(rest).map(|r| Message::Rate { rate: r.rate }),
             Some("xruns") => strict::<Xruns>(rest).map(|x| Message::Xruns { count: x.count }),
             _ => Err(format!("unknown event {event}")),
@@ -129,14 +178,13 @@ pub fn parse(line: &[u8]) -> Result<Message, String> {
     let rest = Value::Object(value);
     let reply = if ok {
         let ok: Ok_ = strict(rest)?;
-        match (ok.revision, ok.levels) {
-            (Some(revision), None) => {
-                let _ = ok.frame;
-                Reply::Applied { revision }
-            }
-            (None, Some(levels)) => Reply::Levels(levels),
-            (None, None) => Reply::Done,
-            _ => return Err("reply carries both revision and levels".into()),
+        let _ = ok.frame;
+        match (ok.revision, ok.levels, ok.failed) {
+            (Some(revision), None, None) => Reply::Applied { revision },
+            (None, Some(levels), None) => Reply::Levels(levels),
+            (None, None, Some(failed)) => Reply::Links(failed),
+            (None, None, None) => Reply::Done,
+            _ => return Err("reply mixes revision, levels and failed".into()),
         }
     } else {
         let failed: Failed = strict(rest)?;
@@ -185,7 +233,9 @@ mod tests {
             })
         );
         assert!(matches!(
-            parse(br#"{"event":"endpoint","key":"output:o","state":"error","reason":"foreign-link"}"#),
+            parse(
+                br#"{"event":"endpoint","key":"output:o","state":"error","reason":"foreign-link"}"#
+            ),
             Ok(Message::Endpoint { .. })
         ));
         assert!(matches!(
@@ -193,8 +243,12 @@ mod tests {
             Ok(Message::Rate { rate: 44100 })
         ));
         assert!(matches!(
-            parse(br#"{"event":"foreign-link","link":12}"#),
-            Ok(Message::ForeignLink(_))
+            parse(br#"{"event":"foreign-link","key":"output:o","side":"output","removals":3,"silenced":true}"#),
+            Ok(Message::ForeignLink { removals: 3, silenced: true, .. })
+        ));
+        assert!(matches!(
+            parse(br#"{"reply":7,"ok":true,"failed":[{"key":"output:o","code":"unsupported-layout"}]}"#),
+            Ok(Message::Reply { id: 7, reply: Reply::Links(f) }) if f.len() == 1
         ));
     }
 
@@ -203,6 +257,7 @@ mod tests {
         for line in [
             &br#"{"event":"ready","protocol":1}"#[..],
             br#"{"event":"surprise"}"#,
+            br#"{"event":"foreign-link","key":"k","side":"sideways","removals":1,"silenced":false}"#,
             br#"{"reply":1,"ok":true,"revision":1,"extra":true}"#,
             br#"{"reply":"1","ok":true}"#,
             br#"{"ok":true}"#,

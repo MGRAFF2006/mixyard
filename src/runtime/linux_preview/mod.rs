@@ -105,6 +105,13 @@ struct Op {
     state: Option<Acked>,
 }
 
+struct LinksOp {
+    id: u64,
+    seq: u64,
+    sent_at: Instant,
+    keys: Vec<String>,
+}
+
 struct Running {
     worker: Worker,
     ready: Option<Ready>,
@@ -113,8 +120,8 @@ struct Running {
     next_id: u64,
     /// One apply/control/levels op at a time.
     inflight: Option<Op>,
-    /// `links` ops in flight: (id, links_seq, sent).
-    links: Vec<(u64, u64, Instant)>,
+    /// `links` ops in flight.
+    links: Vec<LinksOp>,
     acked: Option<Acked>,
     /// `Session::state_seq` of the last apply/control sent (successfully or not).
     sent_seq: u64,
@@ -149,7 +156,10 @@ enum After {
 
 enum Wait {
     /// A consent grant or an arming waiting for a resolution started after `since`.
-    Resolve { since: Instant, then: After },
+    Resolve {
+        since: Instant,
+        then: After,
+    },
     /// Until the worker acknowledged a `links` op with `seq` or later.
     Links {
         seq: u64,
@@ -185,7 +195,8 @@ pub struct Session {
     desired: Option<Config>,
     applied: Option<u64>,
     /// The last apply/control was rejected or timed out: endpoints are `error`.
-    apply_failed: bool,
+    /// The last apply/control was rejected or timed out (its code): endpoints are `error`.
+    apply_failed: Option<String>,
     consent: BTreeMap<String, Grant>,
     armed: BTreeMap<String, Grant>,
     bindings: BTreeMap<String, Bound>,
@@ -201,7 +212,8 @@ pub struct Session {
     done: BTreeMap<u64, Outcome>,
     next_ticket: u64,
     xruns: u64,
-    foreign_links: u64,
+    /// Foreign-link removals per key since the worker started.
+    foreign_links: BTreeMap<String, u64>,
 }
 
 const STATES: [&str; 8] = [
@@ -340,7 +352,7 @@ impl Session {
             restart_at: None,
             desired: None,
             applied: None,
-            apply_failed: false,
+            apply_failed: None,
             consent: BTreeMap::new(),
             armed: BTreeMap::new(),
             bindings: BTreeMap::new(),
@@ -353,7 +365,7 @@ impl Session {
             done: BTreeMap::new(),
             next_ticket: 1,
             xruns: 0,
-            foreign_links: 0,
+            foreign_links: BTreeMap::new(),
         }
     }
 
@@ -386,31 +398,66 @@ impl Session {
         let Some(config) = self.desired.as_ref().filter(|_| self.available()) else {
             return vec![];
         };
-        let reported = |key: &str| -> &str {
-            if self.apply_failed {
-                "error"
-            } else {
-                self.overrides.get(key).map_or("ready", |(s, _)| s)
+        // What the worker reports for an endpoint that exists or is linked.
+        let reported = |key: &str| -> (String, Option<String>) {
+            if let Some(code) = &self.apply_failed {
+                return ("error".into(), Some(code.clone()));
+            }
+            self.overrides
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| ("ready".into(), None))
+        };
+        // Without consent/arming the endpoint is intentionally silent; binding
+        // problems are only the reason then.
+        let device = |key: &str, granted: bool, silent: &str| -> (String, Option<String>) {
+            let binding = match self.bindings.get(key) {
+                None | Some(Bound::Missing) => Some("missing"),
+                Some(Bound::Ambiguous) => Some("ambiguous"),
+                Some(Bound::Ready { .. }) => None,
+            };
+            match (granted, binding) {
+                (false, reason) => (
+                    silent.into(),
+                    reason.map(String::from).or_else(|| {
+                        self.overrides
+                            .get(key)
+                            .filter(|(s, _)| s != "ready")
+                            .map(|(s, _)| s.clone())
+                    }),
+                ),
+                (true, Some(state)) => (state.into(), None),
+                (true, None) => reported(key),
             }
         };
-        let state = |key: &str, granted: bool, silent: &'static str| -> &str {
-            match self.bindings.get(key) {
-                None | Some(Bound::Missing) => "missing",
-                Some(Bound::Ambiguous) => "ambiguous",
-                Some(Bound::Ready { .. }) if !granted => silent,
-                Some(Bound::Ready { .. }) => reported(key),
+        let entry = |key: String, (state, reason): (String, Option<String>), extra: Value| {
+            let mut entry = json!({"key": key, "state": state});
+            if let Some(reason) = reason {
+                entry["reason"] = json!(reason);
             }
+            if let Value::Object(extra) = extra {
+                entry.as_object_mut().unwrap().extend(extra);
+            }
+            entry
         };
-        let mut endpoints: Vec<Value> = Vec::new();
+        let mut endpoints = Vec::new();
         for source in &config.sources {
             let key = format!("source:{}", source.id);
             endpoints.push(match &source.selector {
                 Selector::Mic { .. } => {
                     let grant = self.consent.get(&source.id);
-                    json!({"key": key, "state": state(&key, grant.is_some(), "needs-consent"),
-                        "consent": grant.is_some(), "nodeSerial": grant.map(|g| g.link.node_serial)})
+                    let state = device(&key, grant.is_some(), "needs-consent");
+                    entry(
+                        key,
+                        state,
+                        json!({"consent": grant.is_some(),
+                        "nodeSerial": grant.map(|g| g.link.node_serial)}),
+                    )
                 }
-                _ => json!({"key": key, "state": reported(&key)}),
+                _ => {
+                    let state = reported(&key);
+                    entry(key, state, json!({}))
+                }
             });
         }
         for output in &config.outputs {
@@ -418,19 +465,19 @@ impl Session {
             endpoints.push(match &output.target {
                 Target::Device { .. } => {
                     let grant = self.armed.get(&output.id);
-                    json!({"key": key, "state": state(&key, grant.is_some(), "disarmed"),
-                        "armed": grant.is_some(), "nodeSerial": grant.map(|g| g.link.node_serial)})
+                    let state = device(&key, grant.is_some(), "disarmed");
+                    entry(
+                        key,
+                        state,
+                        json!({"armed": grant.is_some(),
+                        "nodeSerial": grant.map(|g| g.link.node_serial)}),
+                    )
                 }
-                _ => json!({"key": key, "state": reported(&key)}),
+                _ => {
+                    let state = reported(&key);
+                    entry(key, state, json!({}))
+                }
             });
-        }
-        for endpoint in &mut endpoints {
-            let key = endpoint["key"].as_str().unwrap_or_default();
-            if let Some((state, Some(reason))) = self.overrides.get(key) {
-                if endpoint["state"] == *state {
-                    endpoint["reason"] = json!(reason);
-                }
-            }
         }
         endpoints
     }
@@ -468,7 +515,7 @@ impl Session {
             "audioApplied": available && applied.is_some() && applied == desired
                 && ["binding-mismatch", "ambiguous", "unsupported-layout", "error"]
                     .iter().all(|s| counts[s] == 0),
-            "foreignLinkRemovals": self.foreign_links,
+            "foreignLinkRemovals": self.foreign_links.values().sum::<u64>(),
             "micCaptureActive": self.mic_capture_active(),
             "nativeAudioProof": "unverified",
             "capabilities": {"apply": true, "mute": true, "nativeActionDispatch": false},
@@ -488,7 +535,7 @@ impl Session {
                     "libpipewire": r.libpipewire, "server": r.server})
             });
         json!({"availability": self.availability(), "graph": graph,
-            "endpoints": self.endpoints(), "xruns": self.xruns, "foreignLinks": self.foreign_links})
+            "endpoints": self.endpoints(), "xruns": self.xruns})
     }
 
     // ---- requests -----------------------------------------------------------------
@@ -671,7 +718,7 @@ impl Session {
 
     fn stop(&mut self, now: Instant) -> Result<Value, u64> {
         self.applied = None;
-        self.apply_failed = false;
+        self.apply_failed = None;
         self.consent.clear();
         self.armed.clear();
         self.overrides.clear();
@@ -705,6 +752,17 @@ impl Session {
         self.waiters.retain(|w| !matches!(w.wait, Wait::Stop));
     }
 
+    /// Tests: every op and `links` change sent so far has been answered.
+    #[cfg(test)]
+    fn settled(&self) -> bool {
+        self.worker.as_ref().is_none_or(|w| {
+            w.inflight.is_none()
+                && w.links.is_empty()
+                && w.links_sent_seq == self.links_seq
+                && w.sent_seq == self.state_seq
+        })
+    }
+
     /// True when no worker remains (shutdown may finish).
     pub fn quiescent(&self) -> bool {
         self.worker.is_none()
@@ -717,12 +775,19 @@ impl Session {
         Ok(Err(self.wait(now + REQUEST_DEADLINE, Wait::Levels)))
     }
 
-    fn mic_consent(&mut self, args: ConsentArgs, now: Instant) -> Result<Result<Value, u64>, Error> {
+    fn mic_consent(
+        &mut self,
+        args: ConsentArgs,
+        now: Instant,
+    ) -> Result<Result<Value, u64>, Error> {
         let config = self.desired.as_ref();
         if config.and_then(|c| mic_uid(c, &args.source_id)).is_none() {
             return Err(fail(
                 "unknown-endpoint",
-                format!("{} is not a mic source of the accepted config", args.source_id),
+                format!(
+                    "{} is not a mic source of the accepted config",
+                    args.source_id
+                ),
             ));
         }
         if !args.grant {
@@ -734,10 +799,16 @@ impl Session {
 
     fn arm_output(&mut self, args: ArmArgs, now: Instant) -> Result<Result<Value, u64>, Error> {
         let config = self.desired.as_ref();
-        if config.and_then(|c| device_uid(c, &args.output_id)).is_none() {
+        if config
+            .and_then(|c| device_uid(c, &args.output_id))
+            .is_none()
+        {
             return Err(fail(
                 "unknown-endpoint",
-                format!("{} is not a device output of the accepted config", args.output_id),
+                format!(
+                    "{} is not a device output of the accepted config",
+                    args.output_id
+                ),
             ));
         }
         if !args.armed {
@@ -747,9 +818,31 @@ impl Session {
         self.request_grant(After::Arm(args.output_id), now)
     }
 
-    fn request_grant(&mut self, then: After, now: Instant) -> Result<Result<Value, u64>, Error> {
+    /// Grants and arms bind to the applied config only: nothing outstanding, the
+    /// accepted revision acknowledged, and the last apply not failed.
+    fn grant_blocked(&self) -> Option<Error> {
         if !self.available() {
-            return Err(fail("backend-unavailable", "audio is not running"));
+            return Some(fail("backend-unavailable", "audio is not running"));
+        }
+        let outstanding = self.worker.as_ref().is_some_and(|w| {
+            w.inflight
+                .as_ref()
+                .is_some_and(|op| op.kind != OpKind::Levels)
+                || w.sent_seq != self.state_seq
+        });
+        let current = self.applied == self.desired.as_ref().map(|c| c.revision);
+        if outstanding || !current || self.apply_failed.is_some() {
+            return Some(fail(
+                "apply-pending",
+                "the accepted config is not applied yet; retry after it is",
+            ));
+        }
+        None
+    }
+
+    fn request_grant(&mut self, then: After, now: Instant) -> Result<Result<Value, u64>, Error> {
+        if let Some(error) = self.grant_blocked() {
+            return Err(error);
         }
         // Bind to a resolution that starts after this request.
         self.resolve_wanted = true;
@@ -826,6 +919,11 @@ impl Session {
                     stop_sent: None,
                     healthy_since: None,
                 });
+                // A new worker starts with no real-device links, and so do we
+                // (consent and arming never survive a worker).
+                self.foreign_links.clear();
+                debug_assert!(self.consent.is_empty() && self.armed.is_empty());
+                self.worker.as_mut().expect("just spawned").links_sent_seq = self.links_seq;
                 let _ = now;
                 Ok(())
             }
@@ -844,7 +942,7 @@ impl Session {
             running.worker.kill();
         }
         self.applied = None;
-        self.apply_failed = false;
+        self.apply_failed = None;
         self.consent.clear();
         self.armed.clear();
         self.overrides.clear();
@@ -928,7 +1026,7 @@ impl Session {
                         .as_ref()
                         .map(|op| op.sent_at)
                         .into_iter()
-                        .chain(running.links.iter().map(|l| l.2))
+                        .chain(running.links.iter().map(|l| l.sent_at))
                         .any(|sent| now.duration_since(sent) > OP_DEADLINE);
                     if hung {
                         self.down(now, "no reply within 5 s", Down::Crash);
@@ -980,9 +1078,23 @@ impl Session {
                 running.rate = rate;
             }
             Message::Xruns { count } => self.xruns = count,
-            Message::ForeignLink(detail) => {
-                eprintln!("mixyard-runtime: the worker removed a foreign link: {detail}");
-                self.foreign_links += 1;
+            Message::ForeignLink {
+                key,
+                side,
+                removals,
+                silenced,
+            } => {
+                eprintln!(
+                    "mixyard-runtime: the worker removed a foreign link at {key} ({side}), {removals} so far{}",
+                    if silenced { "; silenced" } else { "" }
+                );
+                self.foreign_links.insert(key.clone(), removals);
+                let foreign = (String::from("error"), Some(String::from("foreign-link")));
+                if silenced {
+                    self.overrides.insert(key, foreign);
+                } else if self.overrides.get(&key) == Some(&foreign) {
+                    self.overrides.remove(&key);
+                }
             }
             Message::Endpoint { key, state, reason } => {
                 if !STATES.contains(&state.as_str()) {
@@ -997,9 +1109,9 @@ impl Session {
                     // Owned objects are gone; the worker exits next.
                     return;
                 }
-                if let Some(index) = running.links.iter().position(|l| l.0 == id) {
-                    let (_, seq, _) = running.links.remove(index);
-                    return self.links_done(now, seq, reply);
+                if let Some(index) = running.links.iter().position(|l| l.id == id) {
+                    let op = running.links.remove(index);
+                    return self.links_done(now, op, reply);
                 }
                 match running.inflight.take() {
                     Some(op) if op.id == id => self.op_done(now, op, reply),
@@ -1009,9 +1121,25 @@ impl Session {
         }
     }
 
-    fn links_done(&mut self, now: Instant, seq: u64, reply: Reply) {
+    fn links_done(&mut self, now: Instant, op: LinksOp, reply: Reply) {
+        let seq = op.seq;
         match reply {
-            Reply::Done => {
+            Reply::Links(failed) => {
+                // Keys whose link could not be created report why; the rest are linked.
+                for key in op.keys {
+                    match failed.iter().find(|f| f.key == key) {
+                        Some(f) if STATES.contains(&f.code.as_str()) => {
+                            self.overrides.insert(key, (f.code.clone(), None));
+                        }
+                        Some(f) => {
+                            self.overrides
+                                .insert(key, ("error".into(), Some(f.code.clone())));
+                        }
+                        None => {
+                            self.overrides.remove(&key);
+                        }
+                    }
+                }
                 for waiter in std::mem::take(&mut self.waiters) {
                     match waiter.wait {
                         Wait::Links { seq: s, then, .. } if s <= seq => {
@@ -1024,9 +1152,9 @@ impl Session {
             }
             Reply::Failed { code, message } => {
                 // Fail closed: a removal the worker could not confirm ends the worker.
-                if self.waiters.iter().any(|w| {
-                    matches!(w.wait, Wait::Links { seq: s, removal: true, .. } if s <= seq)
-                }) {
+                if self.waiters.iter().any(
+                    |w| matches!(w.wait, Wait::Links { seq: s, removal: true, .. } if s <= seq),
+                ) {
                     return self.down(now, "a link removal failed", Down::Deliberate);
                 }
                 for waiter in std::mem::take(&mut self.waiters) {
@@ -1042,7 +1170,11 @@ impl Session {
                     }
                 }
             }
-            other => self.down(now, &format!("unexpected links reply {other:?}"), Down::Crash),
+            other => self.down(
+                now,
+                &format!("unexpected links reply {other:?}"),
+                Down::Crash,
+            ),
         }
     }
 
@@ -1061,7 +1193,7 @@ impl Session {
             (OpKind::Apply | OpKind::Control, Reply::Applied { revision }) => {
                 running.acked = op.state;
                 self.applied = Some(revision);
-                self.apply_failed = false;
+                self.apply_failed = None;
             }
             (OpKind::Control, Reply::Failed { code, .. }) if code == "unsupported" => {
                 // Until the engine's live control is wired in, a full apply carries gains.
@@ -1074,7 +1206,7 @@ impl Session {
                     "mixyard-runtime: the worker did not apply {:?} (seq {}): {code}: {message}",
                     op.kind, op.seq
                 );
-                self.apply_failed = true;
+                self.apply_failed = Some(code);
             }
             (OpKind::Levels, Reply::Levels(mut levels)) => {
                 levels.truncate(MAX_LEVELS);
@@ -1195,15 +1327,13 @@ impl Session {
                 (After::Arm(id), Some(c)) => (format!("output:{id}"), device_uid(c, id)),
                 _ => (String::new(), None),
             };
-            let available = self.available();
+            let blocked = self.grant_blocked();
             let outcome = match (self.bindings.get(&key).cloned(), uid) {
                 (_, None) => Err(fail(
                     "unknown-endpoint",
                     "the endpoint left the accepted config",
                 )),
-                (_, Some(_)) if !available => {
-                    Err(fail("backend-unavailable", "audio is not running"))
-                }
+                (_, Some(_)) if blocked.is_some() => Err(blocked.unwrap()),
                 (
                     Some(Bound::Ready {
                         node_serial,
@@ -1250,16 +1380,26 @@ impl Session {
         let Some(running) = &mut self.worker else {
             return;
         };
-        if running.ready.is_none() || running.stop_sent.is_some() || running.links_sent_seq == seq
-        {
+        if running.ready.is_none() || running.stop_sent.is_some() || running.links_sent_seq == seq {
             return;
         }
         let id = running.id();
         let line = json!({"op": "links", "id": id,
             "captures": link_entries("source", &self.consent),
             "playbacks": link_entries("output", &self.armed)});
+        let keys = self
+            .consent
+            .keys()
+            .map(|id| format!("source:{id}"))
+            .chain(self.armed.keys().map(|id| format!("output:{id}")))
+            .collect();
         running.links_sent_seq = seq;
-        running.links.push((id, seq, now));
+        running.links.push(LinksOp {
+            id,
+            seq,
+            sent_at: now,
+            keys,
+        });
         if !running.worker.send(&line) {
             self.down(now, "worker stdin closed", Down::Crash);
         }
@@ -1271,6 +1411,11 @@ impl Session {
             return;
         };
         if running.ready.is_none() || running.inflight.is_some() || running.stop_sent.is_some() {
+            return;
+        }
+        // Void before apply: a link change (voided consent or arming) is confirmed by
+        // the worker before any apply or control goes out.
+        if !running.links.is_empty() || running.links_sent_seq != self.links_seq {
             return;
         }
         if running
@@ -1334,14 +1479,18 @@ impl Session {
                                 "mixyard-runtime: cannot build the session plan: {}: {}",
                                 e.code, e.message
                             );
-                            self.apply_failed = true;
+                            self.apply_failed = Some(e.code.to_string());
                             return;
                         }
                     }
                 }
             };
             if !running.worker.send(&line) {
-                return self.down(now, "worker stdin closed or plan exceeds 2 MiB", Down::Crash);
+                return self.down(
+                    now,
+                    "worker stdin closed or plan exceeds 2 MiB",
+                    Down::Crash,
+                );
             }
             if kind == OpKind::Apply {
                 self.overrides.clear();
@@ -1356,8 +1505,7 @@ impl Session {
             return;
         }
         // Ready, not stopping, and a state was acknowledged: the session is available.
-        if self.applied.is_some() && self.waiters.iter().any(|w| matches!(w.wait, Wait::Levels))
-        {
+        if self.applied.is_some() && self.waiters.iter().any(|w| matches!(w.wait, Wait::Levels)) {
             let id = running.id();
             running.worker.send(&json!({"op": "levels", "id": id}));
             running.inflight = Some(Op {
@@ -1371,14 +1519,28 @@ impl Session {
     }
 
     fn expire(&mut self, now: Instant) {
+        // Any `links` or `stop` unconfirmed in time ends the worker; its links die with
+        // its connection. After a stop it is not restarted.
+        if self.worker.as_ref().is_some_and(|w| {
+            w.links
+                .iter()
+                .any(|l| now.duration_since(l.sent_at) >= REMOVAL_DEADLINE)
+                || w.stop_sent
+                    .is_some_and(|(_, sent)| now.duration_since(sent) >= REMOVAL_DEADLINE)
+        }) {
+            return self.down(
+                now,
+                "a links or stop op was not confirmed within 1.5 s",
+                Down::Deliberate,
+            );
+        }
         if !self.waiters.iter().any(|w| now >= w.deadline) {
             return;
         }
         // A stop, revoke or disarm that was not confirmed in time ends the worker
         // (fail closed): its links die with its PipeWire connection.
         if self.waiters.iter().any(|w| {
-            now >= w.deadline
-                && matches!(w.wait, Wait::Stop | Wait::Links { removal: true, .. })
+            now >= w.deadline && matches!(w.wait, Wait::Stop | Wait::Links { removal: true, .. })
         }) {
             return self.down(
                 now,

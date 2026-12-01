@@ -99,3 +99,22 @@ jobs:
       shell: bash
       run: |
         echo 'Real local IPC lifecycle, simulated failure/cancellation fixtures and installed Windows/CoreAudio read-only helper invocation. Hosted SDK/OS proof only: physical audio quality and native audio apply remain unverified.' >> "$GITHUB_STEP_SUMMARY"
+  linux-preview:
+    name: Linux preview session with fake worker (GitHub-hosted)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+    - uses: actions/checkout@v4
+    - uses: dtolnay/rust-toolchain@stable
+    - name: Session supervision, consent and arming against the fake worker
+      run: cargo test --locked --lib linux_preview
+    - name: Audio commands over real runtime IPC
+      run: cargo test --locked --test runtime_linux_preview
+    - name: Record qualification boundary
+      shell: bash
+      run: |
+        echo 'Runtime supervision, apply/control, consent, arming and IPC against a fake worker. No PipeWire session is involved; real-worker cases run in the Linux preview harness.' >> "$GITHUB_STEP_SUMMARY"

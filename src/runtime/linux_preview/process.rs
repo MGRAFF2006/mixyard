@@ -73,7 +73,10 @@ impl Worker {
 
     /// After the process exited: the lines it wrote before exiting, then `Closed`.
     pub fn last_line(&self) -> Line {
-        match self.lines.recv_timeout(std::time::Duration::from_millis(100)) {
+        match self
+            .lines
+            .recv_timeout(std::time::Duration::from_millis(100))
+        {
             Ok(line) => line,
             Err(_) => Line::Closed("worker exited"),
         }

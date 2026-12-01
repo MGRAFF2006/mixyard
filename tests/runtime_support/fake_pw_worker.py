@@ -7,9 +7,12 @@ per comma-separated $FAKE_PW_MODE flags:
   control-unsupported   reply {ok:false, code:"unsupported"} to control
   crash-once-on-apply=N exit 3 on the Nth apply, once per $FAKE_PW_LOG
   reject-apply          reply {ok:false, code:"engine-rejected"} to every apply
+  timeout-apply-after=N reply {ok:false, code:"apply-timeout"} to applies after the Nth
   mute-after-apply=N    stop replying to anything after the Nth apply
   crash-once-on-links=N exit 3 on the Nth links op, once per $FAKE_PW_LOG
   ignore-links-after=N  never reply to links ops after the Nth one
+  links-fail=KEY:CODE   report KEY as not linkable with CODE in every links reply
+  foreign-link=KEY      after each apply, report KEY silenced by a fought foreign link
   ignore-stop           never reply to stop and keep running
 """
 import json
@@ -61,11 +64,18 @@ for raw in sys.stdin:
         if crash_at and applies == int(crash_at) and not os.path.exists(marker):
             open(marker, "w").close()
             sys.exit(3)
+        if "timeout-apply-after" in flags and applies > int(flags["timeout-apply-after"]):
+            send({"reply": ident, "ok": False, "code": "apply-timeout"})
+            continue
         if "reject-apply" in flags:
             send({"reply": ident, "ok": False, "code": "engine-rejected", "message": "fake"})
             continue
-        plan = op["plan"]
+        plan = dict(op["plan"], captures=plan.get("captures", []),
+                    playbacks=plan.get("playbacks", []))
         send({"reply": ident, "ok": True, "revision": op["revision"], "frame": frame})
+        if "foreign-link" in flags:
+            send({"event": "foreign-link", "key": flags["foreign-link"], "side": "output",
+                  "removals": 3, "silenced": True})
         if "mute-after-apply" in flags and applies >= int(flags["mute-after-apply"]):
             silent = True
     elif kind == "control":
@@ -83,7 +93,11 @@ for raw in sys.stdin:
         if "ignore-links-after" in flags and links > int(flags["ignore-links-after"]):
             continue
         plan["captures"], plan["playbacks"] = op["captures"], op["playbacks"]
-        send({"reply": ident, "ok": True})
+        failed = []
+        if "links-fail" in flags:
+            key, _, code = flags["links-fail"].rpartition(":")
+            failed = [{"key": key, "code": code}]
+        send({"reply": ident, "ok": True, "failed": failed})
     elif kind == "levels":
         keys = [m["key"] for m in plan.get("virtualMics", []) + plan.get("playbacks", [])]
         send({"reply": ident, "ok": True,

@@ -18,11 +18,7 @@ pub fn check(_config: &Config) -> Result<(), PlanError> {
     Ok(())
 }
 
-pub fn build(
-    config: &Config,
-    graph: &Graph,
-    generation: u64,
-) -> Result<Value, PlanError> {
+pub fn build(config: &Config, graph: &Graph, generation: u64) -> Result<Value, PlanError> {
     let sinks: Vec<_> = config
         .sources
         .iter()
@@ -58,7 +54,9 @@ pub fn control_delta(previous: &Config, next: &Config) -> Option<Control> {
             o.gain = 0.0;
             o.mute = false
         });
-        c.mixes.iter_mut().for_each(|m| m.master = Default::default());
+        c.mixes
+            .iter_mut()
+            .for_each(|m| m.master = Default::default());
         serde_json::to_value(c).unwrap()
     };
     if shape(previous) != shape(next) {
@@ -67,17 +65,23 @@ pub fn control_delta(previous: &Config, next: &Config) -> Option<Control> {
     let mut control = Control::default();
     for (a, b) in previous.sends.iter().zip(&next.sends) {
         if a.gain != b.gain || a.mute != b.mute {
-            control.sends.push(json!({"source": b.source, "mix": b.mix, "gain": b.gain, "mute": b.mute}));
+            control
+                .sends
+                .push(json!({"source": b.source, "mix": b.mix, "gain": b.gain, "mute": b.mute}));
         }
     }
     for (a, b) in previous.outputs.iter().zip(&next.outputs) {
         if a.gain != b.gain || a.mute != b.mute {
-            control.outputs.push(json!({"output": b.id, "gain": b.gain, "mute": b.mute}));
+            control
+                .outputs
+                .push(json!({"output": b.id, "gain": b.gain, "mute": b.mute}));
         }
     }
     for (a, b) in previous.mixes.iter().zip(&next.mixes) {
         if a.master != b.master {
-            control.mixes.push(json!({"mix": b.id, "gain": b.master.gain, "mute": b.master.mute}));
+            control
+                .mixes
+                .push(json!({"mix": b.id, "gain": b.master.gain, "mute": b.master.mute}));
         }
     }
     Some(control)

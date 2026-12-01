@@ -97,6 +97,64 @@ These are operational limits, not mix-count or policy limits:
   must coalesce into current snapshots within that bound or disconnect slow
   consumers for resync. This slice produces only the two lifecycle frames.
 
+## Linux preview audio commands
+
+The contract is [Linux preview 0.1](linux-preview.md). On Linux the runtime
+supervises one `mixyard-pw-worker` and accepts these requests; each takes an
+optional `args` object whose fields are checked exactly (unknown or missing
+fields are `malformed-request`). On Windows and macOS they return
+`backend-unavailable` (`not-available-in-preview`).
+
+```sh
+mixyard-runtime serve [--instance NAME] [--worker /ABS/mixyard-pw-worker] [--store PROFILE-STORE-DIR]
+```
+
+`--worker` defaults to `mixyard-pw-worker` next to the runtime executable and
+`--store` to the per-user profile store (`mixyard profiles` default). Serving
+IPC starts no audio: the first `audio-apply` starts the worker.
+
+| Command | `args` | Result |
+| --- | --- | --- |
+| `audio-apply` | `storeRevision`, `reviewedSensitivePaths` | `{accepted}` (config revision); applied state follows in `status` |
+| `audio-set` | `storeRevision`, `sends[{source,mix,gain?,mute?}]`, `mixes[{mix,gain?,mute?}]`, `outputs[{output,gain?,mute?}]` | `{storeRevision, accepted}` |
+| `audio-stop` | — | `{stopped: true}` once the worker removed its objects and exited |
+| `audio-status` | — | `{availability, graph, endpoints[], xruns, foreignLinks}` |
+| `audio-levels` | — | `{levels: [{key, peak, rms}]}` since the previous call |
+| `mic-consent` | `sourceId`, `grant` | `{sourceId, consent, state}` after the link changed |
+| `arm-output` | `outputId`, `armed` | `{outputId, armed, state}` after the link changed |
+
+- `audio-apply` reads the draft at exactly `storeRevision` (otherwise
+  `stale-revision`, with the current `storeRevision` in the error object),
+  recomputes the `sensitivePaths` digest (`review-required` on mismatch) and
+  rejects configs the session plan cannot express (`duplicate-endpoint`).
+  `accepted` is not `applied`: `desiredRevision` changes now,
+  `appliedRevision` when the worker acknowledged the audio thread ran it.
+- `audio-set` changes only gain and mute of existing entries (an omitted
+  `gain` or `mute` keeps the stored value). It is refused with
+  `review-required` when nothing was accepted yet or when the draft differs
+  from the accepted config in anything but gain and mute. It validates the
+  result with the config policy, writes the draft once and sends the worker a
+  `control` (a full `apply` if the worker reports `unsupported`). After
+  `audio-stop` it updates the accepted config without starting the worker.
+- `mic-consent` and `arm-output` resolve the device UID to the current node
+  serial, then send the worker a `links` op with the complete set and reply
+  once it is confirmed. A grant is bound to (id, device UID, serial); any
+  change voids it, and accepting a config that voids one sends the reduced
+  `links` before the `apply`. Grants and arms need the accepted config to be
+  applied (`apply-pending` otherwise, also after a failed apply); revoke and
+  disarm are always accepted and reply after the link is gone. A `links` op
+  the worker does not confirm within 1.5 s kills it (its links die with its
+  connection); it restarts at once without consent or arming, outside the
+  crash budget, and a pending grant is reported as `worker-failed`.
+- Worker crashes restart with 1, 2 and 4 s backoff (at most 3 crashes in 60 s,
+  then `failed`) and re-apply the accepted config from memory with consent and
+  arming cleared. A rejected or timed-out apply keeps `appliedRevision`, marks
+  endpoints `error` with the reason, and is not retried. `audio-stop` and
+  `shutdown` send `stop` and kill the worker if it has not confirmed within
+  1.5 s; it is not restarted.
+- `audio-status` and `audio-levels` replies may exceed 8 KiB and are bounded
+  like inventory (1 MiB). `status` carries only counts per endpoint state.
+
 ## Evidence and remaining gates
 
 `cargo test --locked --test runtime_lifecycle` exercises real daemon/CLI child
