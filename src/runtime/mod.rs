@@ -328,6 +328,9 @@ fn audio_reply(id: Value, outcome: linux_preview::Outcome) -> Value {
             if let Some(revision) = e.store_revision {
                 reply["error"]["storeRevision"] = json!(revision);
             }
+            if e.queued {
+                reply["error"]["queued"] = json!(true);
+            }
             reply
         }
     }

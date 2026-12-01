@@ -1113,3 +1113,46 @@ fn hung_apply_is_killed_after_three_seconds_and_restarted() {
     // Killed deliberately: restarted at once, outside the crash budget.
     assert!(s.restarts.is_empty());
 }
+
+#[test]
+fn removal_behind_a_hung_op_answers_busy_and_still_runs() {
+    let f = Fixture::new("hang-apply-after=1");
+    let mut s = f.session();
+    apply(&f, &mut s, f.config(&f.speakers));
+    run(
+        &mut s,
+        "mic-consent",
+        json!({"sourceId": "mic", "grant": true}),
+    )
+    .unwrap();
+    apply_next(&f, &mut s); // in flight, never answered
+    let start = Instant::now();
+    let busy = run(
+        &mut s,
+        "mic-consent",
+        json!({"sourceId": "mic", "grant": false}),
+    )
+    .unwrap_err();
+    assert_eq!(busy.code, "busy");
+    assert!(busy.queued);
+    // The hung apply is killed at its 3 s deadline; the capture link dies with the
+    // worker and the queued revoke still runs afterwards.
+    settle(&mut s, "capture gone", |s| s["micCaptureActive"] == false);
+    assert!(
+        start.elapsed() < Duration::from_millis(3300),
+        "{:?}",
+        start.elapsed()
+    );
+    settle(&mut s, "restarted", applied);
+    let start = Instant::now();
+    while !s.queue.is_empty() || !s.settled() {
+        s.poll();
+        assert!(start.elapsed() < WAIT);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(s.done.is_empty() && s.abandoned.is_empty());
+    assert_eq!(
+        serde_json::to_value(s.availability()).unwrap()["endpointCounts"]["needsConsent"],
+        1
+    );
+}

@@ -60,12 +60,15 @@ pub struct Error {
     pub message: String,
     /// The current store revision, sent with `stale-revision`.
     pub store_revision: Option<u64>,
+    /// `busy` for a revoke, disarm or stop that stays queued and still runs.
+    pub queued: bool,
 }
 fn fail(code: &'static str, message: impl Into<String>) -> Error {
     Error {
         code,
         message: message.into(),
         store_revision: None,
+        queued: false,
     }
 }
 pub type Outcome = Result<Value, Error>;
@@ -197,6 +200,8 @@ struct Queued {
     args: Option<Value>,
     deadline: Instant,
     removal: bool,
+    /// Already answered `busy` (removals only); runs anyway.
+    answered: bool,
 }
 
 struct Resolving {
@@ -238,6 +243,8 @@ pub struct Session {
     queue: VecDeque<Queued>,
     /// The ticket a queued mutation answers on, while it executes.
     reserved: Option<u64>,
+    /// Tickets already answered `busy` whose later outcome is discarded.
+    abandoned: std::collections::BTreeSet<u64>,
     done: BTreeMap<u64, Outcome>,
     next_ticket: u64,
     xruns: u64,
@@ -394,6 +401,7 @@ impl Session {
             waiters: Vec::new(),
             queue: VecDeque::new(),
             reserved: None,
+            abandoned: std::collections::BTreeSet::new(),
             done: BTreeMap::new(),
             next_ticket: 1,
             xruns: 0,
@@ -609,6 +617,7 @@ impl Session {
                 args: raw.cloned(),
                 deadline: Instant::now() + REQUEST_DEADLINE,
                 removal,
+                answered: false,
             };
             if removal {
                 let at = self.queue.iter().take_while(|q| q.removal).count();
@@ -650,23 +659,49 @@ impl Session {
             let Some(queued) = self.queue.pop_front() else {
                 return;
             };
-            self.reserved = Some(queued.ticket);
+            // An answered removal runs on a fresh ticket whose outcome nobody takes.
+            self.reserved = (!queued.answered).then_some(queued.ticket);
             let response = self.execute(&queued.command, queued.args.as_ref());
             self.reserved = None;
-            if let Response::Now(outcome) = response {
-                self.done.insert(queued.ticket, outcome);
+            match response {
+                Response::Now(outcome) if !queued.answered => {
+                    self.done.insert(queued.ticket, outcome);
+                }
+                Response::Later(ticket) if queued.answered => {
+                    self.abandoned.insert(ticket);
+                }
+                _ => {}
             }
         }
-        for queued in std::mem::take(&mut self.queue) {
-            if now >= queued.deadline {
+        for mut queued in std::mem::take(&mut self.queue) {
+            if now < queued.deadline || queued.answered {
+                self.queue.push_back(queued);
+            } else if queued.removal {
+                // A removal is never dropped: it answers `busy` now and still runs.
+                let mut busy = fail(
+                    "busy",
+                    "queued behind a running audio change; the removal still runs within the bound",
+                );
+                busy.queued = true;
+                self.done.insert(queued.ticket, Err(busy));
+                queued.answered = true;
+                self.queue.push_back(queued);
+            } else {
                 self.done.insert(
                     queued.ticket,
                     Err(fail("busy", "another audio change is still running; retry")),
                 );
-            } else {
-                self.queue.push_back(queued);
             }
         }
+        // Later outcomes of answered removals have no one waiting for them.
+        let abandoned = &mut self.abandoned;
+        self.done.retain(|ticket, _| {
+            let keep = !abandoned.contains(ticket);
+            if !keep {
+                abandoned.remove(ticket);
+            }
+            keep
+        });
     }
 
     fn execute(&mut self, command: &str, raw: Option<&Value>) -> Response {
@@ -727,6 +762,7 @@ impl Session {
                     snapshot.store_revision
                 ),
                 store_revision: Some(snapshot.store_revision),
+                queued: false,
             });
         }
         let draft = snapshot
@@ -845,6 +881,7 @@ impl Session {
                     code: "stale-revision",
                     message: e.message.clone(),
                     store_revision: store.read().ok().map(|s| s.store_revision),
+                    queued: false,
                 },
                 _ => fail("store-unavailable", e.message.clone()),
             })?;
