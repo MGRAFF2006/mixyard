@@ -6,8 +6,10 @@
  * SPIKE_NULL_MISSING=1 passes a missing input to the engine as NULL/0 (the ABI's
  * "source lost" form) instead of silence, to observe engine strictness (R2).
  * SPIKE_BUFFER_BYTES=N makes every port announce N-byte buffers plus a header
- * meta, like PR #90 did. On a session graph this did NOT shrink the negotiated
- * buffers (server audioconvert size won; run 46655759485); use quantum-limit. */
+ * meta and 4 (2..8) buffers, like PR #90 did. On a session graph the size does
+ * not shrink negotiated buffers (server audioconvert size wins, run 46655759485);
+ * use quantum-limit for size. The count is the #4884-relevant part: the bug needs
+ * >=3 packed buffer regions so a later one reuses an earlier multi-page mapping. */
 #include <errno.h>
 #include <signal.h>
 #include <stdatomic.h>

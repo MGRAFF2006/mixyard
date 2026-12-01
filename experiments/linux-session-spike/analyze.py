@@ -9,6 +9,7 @@ compared to the Float32 expectation in units of Float32 ULP. Steady state starts
 the first 100 ms run of valid, continuous frames and lasts to the end of the file.
 
 usage: analyze.py <case-out-dir> <case>   -> writes result.json, prints a summary
+exit: 0 exact, 3 whole-quantum dropouts only (no wrong data), 1 anything else
 """
 import json
 import os
@@ -19,6 +20,7 @@ PERIOD = 32768
 TOL_ULP = 4
 RUN = 4800  # 100 ms of valid continuous frames marks steady state
 SWAP_SLACK = 16384  # frames around o1's revision change treated as the swap boundary
+QUANTUM_GRAIN = 128  # every tested quantum is a multiple of 128 frames
 
 
 def f32(x):
@@ -104,7 +106,26 @@ def classify(frame, expect, decode, revs):
     return None
 
 
-def analyze(frames, expect, decode, revs):
+def dropout_shape(frame, name):
+    """True when an invalid frame is what a whole missing input looks like:
+    silence, or the mix with exactly one source absent. Anything else is foreign."""
+    l, r = frame
+    if l == 0.0 and r == 0.0:
+        return True
+    if name != "o1":
+        return False
+    for rev, (bg, og) in O1_GAINS.items():
+        if ulp(l, f32(B_L * bg * og)) <= TOL_ULP and ulp(r, f32(B_R * bg * og)) <= TOL_ULP:
+            return True  # a missing, b present
+        if ulp(r, f32(A_R * 0.5 * og)) <= TOL_ULP:
+            a_l = l / og / 0.5
+            k = (round(a_l * PERIOD) + PERIOD // 2) % PERIOD
+            if ulp(l, f32(ramp(k) * 0.5 * og)) <= TOL_ULP:
+                return True  # b missing, a present
+    return False
+
+
+def analyze(frames, expect, decode, revs, name):
     cls = [classify(f, expect, decode, revs) for f in frames]
     total = len(frames)
     start = None
@@ -134,10 +155,13 @@ def analyze(frames, expect, decode, revs):
             invalid += 1
             if frames[idx] == (0.0, 0.0):
                 zeros += 1
+            shaped = dropout_shape(frames[idx], name)
             if not events or events[-1]["type"] != "invalid" or events[-1]["end"] != idx:
-                events.append({"type": "invalid", "at": idx, "end": idx + 1, "first": list(frames[idx])})
+                events.append({"type": "invalid", "at": idx, "end": idx + 1, "first": list(frames[idx]),
+                               "dropout_shaped": shaped})
             else:
                 events[-1]["end"] = idx + 1
+                events[-1]["dropout_shaped"] &= shaped
             continue
         rev, k, d = c
         max_d = max(max_d, d)
@@ -146,11 +170,14 @@ def analyze(frames, expect, decode, revs):
             regimes.append([rev, idx, 0])
         regimes[-1][2] += 1
         if prev is not None and idx > start and k != (prev[1] + 1) % PERIOD:
-            events.append({"type": "discontinuity", "at": idx, "k_prev": prev[1], "k": k,
-                           "jump": (k - prev[1] - 1) % PERIOD})
+            jump = (k - prev[1] - 1) % PERIOD
+            events.append({"type": "discontinuity", "at": idx, "k_prev": prev[1], "k": k, "jump": jump,
+                           "dropout_shaped": jump % QUANTUM_GRAIN == 0 and jump < PERIOD // 2})
         prev = c
     steady = total - start
-    res.update(steady_frames=steady, valid_frames=steady - invalid, invalid_frames=invalid,
+    foreign = [e for e in events if not e["dropout_shaped"]]
+    res.update(foreign_events=len(foreign), first_foreign=foreign[:4],
+               dropout_events=len(events) - len(foreign), steady_frames=steady, valid_frames=steady - invalid, invalid_frames=invalid,
                zero_frames_in_steady=zeros, exact_frames=exact, max_ulp=max_d,
                regimes=[{"rev": r, "at": a, "frames": n} for r, a, n in regimes],
                event_count=len(events), events=events[:12])
@@ -163,7 +190,7 @@ def main():
     for name, expect, decode, revs in (("o1", o1_expect, decode_o1, (1, 2)),
                                        ("o2", o2_expect, decode_o2, (1,))):
         try:
-            result[name] = analyze(read_wav(os.path.join(out, name + ".wav")), expect, decode, revs)
+            result[name] = analyze(read_wav(os.path.join(out, name + ".wav")), expect, decode, revs, name)
         except Exception as e:  # report, never hide
             result[name] = {"verdict": "unreadable", "error": str(e)}
     o1, o2 = result["o1"], result["o2"]
@@ -180,20 +207,32 @@ def main():
             r["verdict"] = "exact" if r["max_ulp"] == 0 else f"within-{r['max_ulp']}-ulp"
         elif near and regimes_ok:
             r["verdict"] = "clean-except-swap-boundary"
+        elif r["foreign_events"] == 0 and regimes_ok:
+            # whole-quantum silence/one-source gaps and forward skips: scheduling
+            # dropouts (xruns), not wrong or stale buffer contents
+            r["verdict"] = "DROPOUTS"
+        elif r["foreign_events"] == 0:
+            r["verdict"] = "REGIMES"  # e.g. revision 1 never produced audio (engine revoked)
         else:
-            r["verdict"] = "ANOMALIES"
+            r["verdict"] = "CORRUPTION"
     result["swap_at_o1"] = swap_at
     with open(os.path.join(out, "result.json"), "w") as f:
         json.dump(result, f, indent=1)
     for name in ("o1", "o2"):
         r = result[name]
         print(f"{case} {name}: verdict={r['verdict']} steady={r.get('steady_frames')} "
-              f"invalid={r.get('invalid_frames')} events={r.get('event_count')} max_ulp={r.get('max_ulp')} "
+              f"invalid={r.get('invalid_frames')} events={r.get('event_count')} dropouts={r.get('dropout_events')} "
+              f"foreign={r.get('foreign_events')} max_ulp={r.get('max_ulp')} "
               f"exact={r.get('exact_frames')} regimes={r.get('regimes')}")
         for e in r.get("events", [])[:6]:
             print("   ", e)
-    bad = any(result[n]["verdict"] in ("ANOMALIES", "unreadable", "no-steady-state") for n in ("o1", "o2"))
-    return 1 if bad else 0
+    clean = ("exact", "clean-except-swap-boundary")
+    verdicts = [result[n]["verdict"] for n in ("o1", "o2")]
+    if all(v in clean or v.startswith("within-") for v in verdicts):
+        return 0
+    if all(v in clean or v.startswith("within-") or v == "DROPOUTS" for v in verdicts):
+        return 3  # scheduling dropouts only, no wrong data
+    return 1
 
 
 if __name__ == "__main__":

@@ -8,6 +8,8 @@
 #         qlimit-N     quantum-limit=N on server and clients, forced quantum N. Port buffers
 #                      are sized by quantum-limit (not the quantum): N*4 bytes per mono port,
 #                      so N=128..1024 sweeps buffers from 512 B to one page (#4884 trigger zone)
+#         qlimit-N-4buf  as qlimit-N, and the spike ports request 4 (2..8) buffers + header
+#                      meta like PR #90 (positive control: >=3 packed small buffers)
 #         null-missing default quantum, missing inputs passed to the engine as NULL/0
 set -u
 BUILD=$(cd "$1" && pwd); OUT=$2; CASE=$3
@@ -27,6 +29,7 @@ case $CASE in
   q128) QUANTUM=128 ;;
   qlimit-*)
     QUANTUM=${CASE#qlimit-}
+    case $QUANTUM in *-4buf) QUANTUM=${QUANTUM%-4buf}; export SPIKE_BUFFER_BYTES=$((QUANTUM * 4)) ;; esac
     # Server and every client context: pw_filter sizes its port buffers from its
     # own context's quantum-limit, and 1.0.5/1.4.2 otherwise negotiate 32 KiB.
     for conf in pipewire client client-rt; do

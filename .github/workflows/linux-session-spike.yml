@@ -88,21 +88,22 @@ jobs:
           D=experiments/linux-session-spike
           mkdir -p results
           status=0
-          for c in default q128 qlimit-128 qlimit-256 qlimit-512 qlimit-1024 null-missing; do
+          for c in default q128 qlimit-128 qlimit-256 qlimit-512 qlimit-1024 qlimit-512-4buf null-missing; do
             echo "::group::case $c"
             bash $D/run-case.sh build results/$c $c > results/$c.console.txt 2>&1
             rc=$?
             cat results/$c.console.txt
             echo "::endgroup::"
             echo "$c rc=$rc" | tee -a results/rc.txt
-            case $c in default|q128) [ $rc = 0 ] || status=1 ;; esac
+            # fail the lane only on wrong data in the plain cases; rc 3 = dropouts only
+            case $c in default|q128) [ $rc = 0 ] || [ $rc = 3 ] || status=1 ;; esac
           done
           {
             echo "### ${{ matrix.lane }}: $(pipewire --version | grep -o 'libpipewire [0-9.]*')"
             echo
             echo '```'
             cat build/memprobe.txt
-            for c in default q128 qlimit-128 qlimit-256 qlimit-512 qlimit-1024 null-missing; do
+            for c in default q128 qlimit-128 qlimit-256 qlimit-512 qlimit-1024 qlimit-512-4buf null-missing; do
               grep -h -E '^(case|Compiled|pipewire)' results/$c/info.txt 2>/dev/null | head -1
               grep -h -E "^$c o[12]:" results/$c.console.txt
               grep -h -E '^(final|buffer_overlaps)' results/$c/spike.log
