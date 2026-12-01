@@ -74,7 +74,9 @@ a_port=$(filter_port_from mixyard.ci.sink.a:monitor_FL)
 foreign() { # DESC KEY SIDE OUT IN
   local mark
   mark=$(wctl lines "$WORKER_OUT")
-  pw-link "$4" "$5" || fail "pw-link $4 $5"
+  # pw-link may report failure when the worker removes the link before
+  # pw-link confirmed it; the foreign-link event below is the evidence
+  pw-link "$4" "$5" 2> /dev/null || true
   wctl wait "$WORKER_OUT" --event foreign-link --key "$2" --since "$mark" > ev.json ||
     fail "$1: no foreign-link event: $(cat ev.json)"
   [ "$(json_get side < ev.json)" = "$3" ] || fail "$1: side is not $3: $(cat ev.json)"

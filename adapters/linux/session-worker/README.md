@@ -47,7 +47,9 @@ only touches the `graph` it took over and never allocates, locks or logs.
   When an apply changes the port layout (keys, channels or order), the worker
   builds a new filter with the new host as its first graph and links it. Once
   that filter has processed a cycle, `pw_filter_destroy` removes the old one,
-  after which `on_process` no longer runs for it. Virtual nodes with an
+  after which `on_process` no longer runs for it. The new filter's outputs
+  stay silent until then, so the two never play into a shared input at the
+  same time. Virtual nodes with an
   unchanged key, name, description and layout survive, so apps stay
   connected. A replaced node is released only at commit, so a failed apply
   keeps it. Outputs are silent for the few cycles the new links need.
@@ -60,9 +62,12 @@ only touches the `graph` it took over and never allocates, locks or logs.
   keeps running. The runtime kills and restarts it on any timeout (contract).
   - A `control` batch is not withdrawn; the engine has no cancel.
   - An `apply` that has not committed yet is rolled back as far as possible:
-    the pending host is taken back, and new nodes, links and filter are
-    removed. If the data thread adopted the host at that instant, the new
-    host stays.
+    new nodes, links and filter are removed. On a rebuild the old filter and
+    host simply keep running. Without a rebuild the new host is published
+    once its links exist and the audio thread adopts it within one cycle,
+    so a timeout while waiting for that cycle's acknowledgement usually
+    leaves the new host running with the previous nodes and links. The
+    runtime restarts the worker either way.
   - After commit, nothing is rolled back.
 - **`links`.** Handled on receipt, ahead of queued ops and also while an
   `apply` waits. It replaces the real-device set, which starts empty, persists

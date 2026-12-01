@@ -416,8 +416,12 @@ Runtime → worker:
   from `PLAN.host` (an `mx_host_create` request JSON built by the runtime,
   ≤ 1 MiB, with `"missingInput":"silence"`), creates or removes Mixyard
   nodes and links to match `PLAN`, and swaps the host at a cycle boundary
-  (or rebuilds the filter if ports changed). Nodes whose key is unchanged
-  survive, so connected apps stay connected.
+  (or rebuilds the filter if ports changed; the new filter stays silent
+  until the old one is gone). A virtual node whose key, `name`,
+  `description` and channel layout are unchanged survives, so connected
+  apps stay connected; any change replaces it at commit, and WirePlumber
+  then moves the apps of a replaced sink to the default sink (clients warn
+  before renaming or retargeting).
 - `{"op":"control","id":N,"revision":R,"sends":[{"source":S,"mix":M,"gain":G,"mute":B}],"mixes":[{"mix":M,"gain":G,"mute":B}],"outputs":[{"output":O,"gain":G,"mute":B}]}`
   sets the listed values (absolute, only the changed entries) on the running
   host without a rebuild, using config ids. The worker passes only the

@@ -117,6 +117,7 @@ struct efilter {
     _Atomic uint32_t levels_req, levels_done;
     _Atomic int in_silenced[MXW_MAX_PORT_SPECS];  /* foreign-link guard */
     _Atomic int out_silenced[MXW_MAX_PORT_SPECS];
+    _Atomic int outputs_held; /* a rebuilt filter is silent until the old one is destroyed */
     _Atomic uint64_t xruns;
     _Atomic uint64_t skipped_inputs; /* older queued input buffers recycled unread */
     _Atomic uint32_t rate;
@@ -240,6 +241,7 @@ struct worker {
     struct mxw_command *cmd;
     uint64_t cmd_seq;
     struct graph *new_graph;
+    bool new_graph_published; /* handed to the running filter's `pending` */
     struct graph *control_graph;
     uint64_t control_seq;
     uint64_t op_deadline; /* contract: ack within 2 s of dequeuing the op */
@@ -625,7 +627,9 @@ static bool run_blocks(struct efilter *f, struct graph *g, struct spa_io_positio
                 if (a > g->peak[o]) g->peak[o] = (float)a;
                 g->sumsq[o] += smp[i] * smp[i];
             }
-            if (atomic_load_explicit(&f->out_silenced[o], memory_order_relaxed)) continue;
+            if (atomic_load_explicit(&f->out_silenced[o], memory_order_relaxed) ||
+                atomic_load_explicit(&f->outputs_held, memory_order_relaxed))
+                continue;
             for (uint32_t c = 0; c < ch; c++) {
                 struct out_buf *b = &ob[o][c];
                 for (uint32_t i = 0; i < m && off + i < b->frames; i++) b->dst[off + i] = (float)smp[(size_t)i * ch + c];
@@ -736,8 +740,10 @@ static const struct pw_filter_events filter_events = {
     .process = on_process,
 };
 
+/* `held`: outputs stay silent until released, so a rebuilt filter never plays
+ * on top of the filter it replaces (PipeWire sums both into a shared input). */
 static struct efilter *filter_new(const struct mxw_port_spec *in, size_t n_in, const struct mxw_port_spec *out,
-                                  size_t n_out, struct graph *initial) {
+                                  size_t n_out, struct graph *initial, bool held) {
     struct efilter *f = calloc(1, sizeof *f);
     if (!f) return NULL;
     f->w = &W;
@@ -747,6 +753,7 @@ static struct efilter *filter_new(const struct mxw_port_spec *in, size_t n_in, c
     memcpy(f->in_specs, in, n_in * sizeof *in);
     memcpy(f->out_specs, out, n_out * sizeof *out);
     atomic_store(&f->current, initial);
+    atomic_store(&f->outputs_held, held);
     guards_to_filter(f);
     f->filter = pw_filter_new(W.core, W.filter_name,
         pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Filter", PW_KEY_MEDIA_ROLE, "DSP",
@@ -798,6 +805,14 @@ static void olink_release(struct olink *l);
  * output (which silences the mic too); a latched filter input or virtual sink
  * input makes its source a missing input. A virtual mic input cannot be
  * silenced (server-side node); it only reports the error. */
+static void endpoint_reason(const char *key, const char *state, const char *reason);
+
+static bool guard_latched(const char *key) {
+    for (size_t i = 0; i < W.n_guards; i++)
+        if (W.guards[i].latched && strcmp(W.guards[i].key, key) == 0) return true;
+    return false;
+}
+
 static bool guard_silences(const char *key, bool input) {
     for (size_t i = 0; i < W.n_guards; i++) {
         const struct guard *g = &W.guards[i];
@@ -991,6 +1006,10 @@ static struct olink *olink_create(struct efilter *f, const char *key, uint64_t o
 static bool ensure_link(struct efilter *f, const char *key, uint64_t op_seq, bool device, uint64_t serial,
                         uint32_t out_node, uint32_t out_port, uint32_t in_node, uint32_t in_port) {
     struct olink *l = olink_find(out_port, in_port);
+    if (l && (l->failed || l->gone)) {
+        olink_release(l); /* a dead entry is re-created, under this op */
+        l = NULL;
+    }
     if (!l) l = olink_create(f, key, op_seq, out_node, out_port, in_node, in_port);
     if (!l) return false;
     l->keep = true;
@@ -1212,6 +1231,8 @@ static void rollback_apply(void) {
     if (W.new_filter) {
         filter_free(W.new_filter); /* frees new_graph too */
         W.new_filter = NULL;
+    } else if (W.new_graph && !W.new_graph_published) {
+        graph_free(W.new_graph); /* never reached the audio thread */
     } else if (W.new_graph) {
         /* Take the graph back unless the data thread already adopted it. */
         struct graph *g = atomic_exchange(&W.filter->pending, NULL);
@@ -1239,6 +1260,7 @@ static void apply_commit(void) {
         filter_free(W.filter); /* the old filter's links die with it */
         W.filter = W.new_filter;
         W.new_filter = NULL;
+        atomic_store(&W.filter->outputs_held, 0);
     } else {
         graph_free(atomic_exchange(&W.filter->retired, NULL));
     }
@@ -1257,8 +1279,12 @@ static void apply_commit(void) {
 
 static void apply_done(void) {
     const struct mxw_plan *p = &W.cmd->plan;
-    for (size_t i = 0; i < p->n_sinks; i++) event_endpoint(p->sinks[i].key, "ready");
-    for (size_t i = 0; i < p->n_mics; i++) event_endpoint(p->mics[i].key, "ready");
+    /* a foreign-link latch survives a rebuild, and so does its error */
+    for (size_t i = 0; i < p->n_sinks + p->n_mics; i++) {
+        const char *key = i < p->n_sinks ? p->sinks[i].key : p->mics[i - p->n_sinks].key;
+        if (guard_latched(key)) endpoint_reason(key, "error", "foreign-link");
+        else event_endpoint(key, "ready");
+    }
     const struct devset *d = &W.links_set;
     static char states[2 * MXW_MAX_ENDPOINTS][24];
     device_links(W.filter, d, false, W.cmd_seq, states);
@@ -1366,10 +1392,11 @@ static void start_apply(void) {
         return;
     }
     W.new_graph = g;
+    W.new_graph_published = false;
     bool rebuild = !W.filter || !mxw_same_ports(W.filter->in_specs, W.filter->n_in, in, n_in) ||
                    !mxw_same_ports(W.filter->out_specs, W.filter->n_out, out, n_out);
     if (rebuild) {
-        W.new_filter = filter_new(in, n_in, out, n_out, g);
+        W.new_filter = filter_new(in, n_in, out, n_out, g, W.filter != NULL);
         if (!W.new_filter) {
             graph_free(g);
             W.new_graph = NULL;
@@ -1441,12 +1468,16 @@ static void step_apply_ports(void) {
     allowed = W.links_set;
     devset_check(&allowed, f, NULL);
     device_links(f, &allowed, true, W.cmd_seq, states);
-    if (!W.new_filter) atomic_store(&W.filter->pending, W.new_graph);
+    if (!W.new_filter) {
+        atomic_store(&W.filter->pending, W.new_graph);
+        W.new_graph_published = true;
+    }
     W.stage = APPLY_WAIT_CYCLE;
 }
 
 static void step_apply_cycle(void) {
     bool links_ready = true;
+    if (W.new_filter && W.new_filter->failed) { fail_apply("apply-failed", "the new filter failed"); return; }
     for (size_t i = 0; i < MAX_OLINKS; i++) {
         struct olink *l = &W.olinks[i];
         if (!l->used || l->op_seq != W.cmd_seq) continue;
