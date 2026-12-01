@@ -45,6 +45,42 @@ async function gain(page: Page, label: string, value: string) {
   await page.getByRole('slider', { name: label, exact: true }).fill(value)
 }
 
+test('first run shows only local guidance and reachable import actions', async ({ page }) => {
+  await mockApi(page, true); await start(page)
+  // Remote/device authority detail is only for hosts that supply management targets.
+  await expect(page.getByRole('region', { name: 'Management target' })).toHaveCount(0)
+  await expect(page.getByText('Stored draft refreshed.')).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Start with a configuration' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Open profiles' })).toHaveCount(0)
+  const imports = page.locator('details.imports').filter({ hasText: 'Config and inventory, schema 2' })
+  await expect(imports).not.toHaveAttribute('open', '')
+  await page.getByRole('button', { name: 'Import config file…' }).click()
+  await expect(imports).toHaveAttribute('open', '')
+  await expect(page.getByLabel('Import config file (up to 128 KiB)')).toBeFocused()
+  await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'Inspect', exact: true }).click()
+  await page.getByRole('button', { name: 'Import inventory file…' }).click()
+  await expect(page.getByLabel('Import inventory file (up to 128 KiB)')).toBeFocused()
+})
+
+test('a runtime that is not running is explained as expected, not as a failure', async ({ page }) => {
+  await mockApi(page, true)
+  await page.route('**/api/status', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ connected: false, snapshot: null, error: 'No such file or directory (os error 2)', runtimeAbsent: true }) }))
+  await start(page)
+  const note = page.getByText('No Mixyard runtime is running. That is expected for now')
+  await expect(note).toBeVisible()
+  await expect(note.locator('..')).toHaveClass(/info/)
+})
+
+test('a runtime that exists but cannot be reached stays a warning', async ({ page }) => {
+  await mockApi(page, true)
+  await page.route('**/api/status', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ connected: false, snapshot: null, error: 'IPC peer belongs to a different user', runtimeAbsent: false }) }))
+  await start(page)
+  const note = page.getByText('The Mixyard runtime could not be reached.')
+  await expect(note).toBeVisible()
+  await expect(note.locator('..')).toHaveClass(/warning/)
+  await expect(page.getByText('That is expected for now')).toHaveCount(0)
+})
+
 test('fresh store is empty until explicit example; independent sends and output controls save and reopen', async ({ page }) => {
   const api = await mockApi(page, true); await start(page)
   await expect(page.getByText('No draft loaded')).toBeVisible()

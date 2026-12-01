@@ -45,8 +45,12 @@ generator. Muted, zero-gain and currently silent reachable sources stay in the
 union. Source/mix/output DSP has no external input API; retained histories,
 tails and fixed topology are therefore covered by the same conservative union.
 Loss of a source clears derived histories but does not shrink the union.
-Reconfiguration, controls/topology changes or source resumption need a freshly
-admitted host, and cannot reuse this instance's attestation. No code recreates
+Reconfiguration, topology changes or resumption of a lost source need a freshly
+admitted host, and cannot reuse this instance's attestation. Live gain/mute
+(`mx_host_control_v1`) and a `"silence"` mode source returning after missing
+cycles keep this instance: they add no send edge, so the contributor union and
+packets are unchanged. `planSha256` and `requestSha256` then describe the
+admitted state, including its admitted gains, not the current live levels. No code recreates
 policy from labels or removes a source because the current samples are zero.
 
 Cardinalities are checked before borrowed contributor serialization: at most

@@ -263,7 +263,7 @@ pub unsafe extern "C" fn mx_host_output_attestation_v1(
         return MX_INVALID;
     }
     *needed = 0;
-    let Some(host) = host.as_ref() else {
+    let Some(host) = MxHost::graph(host) else {
         return MX_INVALID;
     };
     if !host.active {
@@ -295,7 +295,7 @@ pub unsafe extern "C" fn mx_host_output_packet_v1(
         return MX_INVALID;
     };
     *packet = MxOutputPacket::empty();
-    let Some(host) = host.as_ref() else {
+    let Some(host) = MxHost::graph(host) else {
         return MX_INVALID;
     };
     if !host.active {

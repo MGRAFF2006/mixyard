@@ -64,8 +64,10 @@ export class ConsoleSession {
       const snapshot = readSnapshot(store.value)
       // Reads never replace unsaved local edits, including reconnect/conflict recovery.
       if (!this.dirty) { this.local = copy(snapshot.draft); this.baseline = signature(this.local); this.changed(); this.simulated = false }
+      const initial = !this.snapshot
       this.snapshot = snapshot; this.needsRefresh = false
-      this.notice = this.dirty ? 'Store refreshed. Local edits kept. Review the stored draft before choosing to save or reload.' : 'Stored draft refreshed.'
+      // The automatic first read is not news; later refreshes confirm the action.
+      this.notice = this.dirty ? 'Store refreshed. Local edits kept. Review the stored draft before choosing to save or reload.' : initial ? '' : 'Stored draft refreshed.'
     })
   }
   reload() {

@@ -49,6 +49,10 @@ branch provides today.
 - Linux inventory now leaves out Mixyard's own PipeWire nodes (filter, virtual
   sinks and virtual mics) instead of failing, so `inventory` keeps working
   while the Linux preview worker runs ([linux preview](docs/linux-preview.md)).
+- **Desktop runtime diagnostics** show the runtime's own status at connect
+  (backend, reason, applied and desired revisions, endpoint counts) and accept
+  the Linux preview's PipeWire session status while still rejecting
+  contradictory reports. The panel stays read-only.
 
 ### Known limitations
 

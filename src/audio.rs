@@ -146,18 +146,85 @@ impl Mapping {
     }
 }
 
+/// One compiled edge gain. Fixed at compile; `retarget` starts a linear ramp
+/// from the gain of the last rendered frame to `to` over `frames` frames. The
+/// ramp ends on exactly `to`, so a ramp to 0.0 ends in exact silence and a ramp
+/// back ends on exactly the requested coefficient.
+#[derive(Clone, Copy, Debug)]
+struct Level {
+    from: f64,
+    to: f64,
+    /// Frames of the current ramp rendered before the current block.
+    position: usize,
+    frames: usize,
+}
+
+impl Level {
+    fn fixed(gain: f64) -> Self {
+        Self {
+            from: gain,
+            to: gain,
+            position: 0,
+            frames: 0,
+        }
+    }
+    /// Gain after `k` ramp frames. Clamped so rounding can never overshoot either
+    /// end, which keeps every ramp monotonic and bounded by its endpoints.
+    fn value(&self, k: usize) -> f64 {
+        if k >= self.frames {
+            return self.to;
+        }
+        let t = k as f64 / self.frames as f64;
+        (self.from + (self.to - self.from) * t)
+            .clamp(self.from.min(self.to), self.from.max(self.to))
+    }
+    /// Gain of frame `frame` of the block being rendered.
+    fn at(&self, frame: usize) -> f64 {
+        self.value(self.position.saturating_add(frame).saturating_add(1))
+    }
+    /// The constant gain of this block, if no ramp is in progress.
+    fn steady(&self) -> Option<f64> {
+        (self.position >= self.frames).then_some(self.to)
+    }
+    fn advance(&mut self, frames: usize) {
+        self.position = self.position.saturating_add(frames).min(self.frames);
+    }
+    /// Restarts even a ramp already heading to `to`, so that edges retargeted
+    /// together share one ramp phase: every frame is then a convex combination
+    /// of the previous gains and the new targets, and linear policy bounds that
+    /// hold for both (such as a mix's summed headroom) hold throughout.
+    fn retarget(&mut self, to: f64, frames: usize) {
+        if self.steady() == Some(to) {
+            return;
+        }
+        self.from = self.value(self.position);
+        self.to = to;
+        self.position = 0;
+        self.frames = frames;
+    }
+}
+
+/// Rejected live gain update. The processor is unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GainError {
+    /// No compiled send/output with this index.
+    Index,
+    /// Gains must be finite and non-negative. Policy bounds belong to the caller.
+    Value,
+}
+
 #[derive(Debug)]
 struct Send {
     source: usize,
     mix: usize,
-    gain: f64,
+    level: Level,
     mapping: Mapping,
 }
 
 #[derive(Debug)]
 struct Output {
     mix: usize,
-    gain: f64,
+    level: Level,
     mapping: Option<Mapping>,
 }
 
@@ -277,6 +344,9 @@ pub struct TypedProcessor<S: Sample> {
     accumulators: Vec<Vec<f64>>,
     initialized: Vec<bool>,
     mix_stage_open: bool,
+    /// The last render's frames have not yet advanced the gain ramps. Deferred
+    /// so the optional post-mix stage re-renders outputs with the same gains.
+    levels_pending: bool,
 }
 
 /// Backwards-compatible Float32 input, mix and output storage.
@@ -368,7 +438,7 @@ impl<S: Sample> TypedProcessor<S> {
                     .position(|s| s.source == send.source)
                     .unwrap(),
                 mix: plan.mixes.iter().position(|m| m.id == send.mix).unwrap(),
-                gain: send.effective_gain, // Already includes mix master/mute.
+                level: Level::fixed(send.effective_gain), // Already includes mix master/mute.
                 mapping: Mapping::compile(send.channel_mapping)?,
             });
         }
@@ -402,7 +472,7 @@ impl<S: Sample> TypedProcessor<S> {
             output_formats.push(format);
             outputs.push(Output {
                 mix,
-                gain: output.effective_gain,
+                level: Level::fixed(output.effective_gain),
                 mapping,
             });
         }
@@ -449,7 +519,69 @@ impl<S: Sample> TypedProcessor<S> {
             accumulators,
             initialized,
             mix_stage_open: false,
+            levels_pending: false,
         })
+    }
+
+    /// Compiled sends as `(source, mix)` indices into `plan()`, in the index
+    /// order `set_send_gain` uses. Sends from unresolved sources are not compiled.
+    pub fn send_edges(&self) -> impl ExactSizeIterator<Item = (usize, usize)> + '_ {
+        self.sends.iter().map(|send| (send.source, send.mix))
+    }
+
+    /// Retarget one compiled send's effective gain (send level times mix master,
+    /// as the planner computes it). The next render ramps linearly from the
+    /// current gain to `gain` over `ramp_frames` frames (0 = immediately) and
+    /// then holds exactly `gain`. Retarget every edge that changes together
+    /// with the same `ramp_frames` to keep them on one ramp phase.
+    /// No allocation, locks or I/O.
+    pub fn set_send_gain(
+        &mut self,
+        send: usize,
+        gain: f64,
+        ramp_frames: usize,
+    ) -> Result<(), GainError> {
+        if send >= self.sends.len() {
+            return Err(GainError::Index);
+        }
+        if !gain.is_finite() || gain < 0.0 {
+            return Err(GainError::Value);
+        }
+        self.settle_levels();
+        self.sends[send].level.retarget(gain, ramp_frames);
+        Ok(())
+    }
+
+    /// Retarget one output's effective gain, indexed like `plan().outputs`.
+    /// Same ramp semantics as `set_send_gain`.
+    pub fn set_output_gain(
+        &mut self,
+        output: usize,
+        gain: f64,
+        ramp_frames: usize,
+    ) -> Result<(), GainError> {
+        if output >= self.outputs.len() {
+            return Err(GainError::Index);
+        }
+        if !gain.is_finite() || gain < 0.0 {
+            return Err(GainError::Value);
+        }
+        self.settle_levels();
+        self.outputs[output].level.retarget(gain, ramp_frames);
+        Ok(())
+    }
+
+    fn settle_levels(&mut self) {
+        if !self.levels_pending {
+            return;
+        }
+        self.levels_pending = false;
+        for send in &mut self.sends {
+            send.level.advance(self.frames);
+        }
+        for output in &mut self.outputs {
+            output.level.advance(self.frames);
+        }
     }
 
     pub fn plan(&self) -> &Plan {
@@ -604,6 +736,7 @@ impl<S: Sample> TypedProcessor<S> {
         inputs: Inputs<'_, '_, S>,
     ) -> Result<(), RenderError> {
         self.mix_stage_open = false;
+        self.settle_levels();
         self.frames = frames.min(self.max_frames);
         self.clear_storage();
         let result = self.render_block(frames, &inputs);
@@ -611,6 +744,8 @@ impl<S: Sample> TypedProcessor<S> {
             self.clear_storage();
         }
         self.mix_stage_open = result.is_ok();
+        // Only rendered frames advance gain ramps.
+        self.levels_pending = result.is_ok();
         result
     }
 
@@ -654,7 +789,8 @@ impl<S: Sample> TypedProcessor<S> {
             }
         }
         for send in &self.sends {
-            if send.gain == 0.0 {
+            let steady = send.level.steady();
+            if steady == Some(0.0) {
                 continue;
             }
             let Some(input) = inputs.get(send.source) else {
@@ -663,8 +799,9 @@ impl<S: Sample> TypedProcessor<S> {
             let channels = self.mixes[send.mix].format.channels as usize;
             let accumulator = &mut self.accumulators[send.mix];
             for frame in 0..frames {
+                let gain = steady.unwrap_or_else(|| send.level.at(frame));
                 for channel in 0..channels {
-                    let sample = send.mapping.sample(input.samples, frame, channel) * send.gain;
+                    let sample = send.mapping.sample(input.samples, frame, channel) * gain;
                     let dest = &mut accumulator[frame * channels + channel];
                     if self.initialized[send.mix] {
                         *dest += sample;
@@ -692,7 +829,8 @@ impl<S: Sample> TypedProcessor<S> {
     fn render_outputs(&mut self) -> Result<(), RenderError> {
         let frames = self.frames;
         for (output, buffer) in self.outputs.iter().zip(&mut self.output_buffers) {
-            if output.gain == 0.0 {
+            let steady = output.level.steady();
+            if steady == Some(0.0) {
                 continue;
             }
             let Some(mapping) = output.mapping else {
@@ -701,8 +839,9 @@ impl<S: Sample> TypedProcessor<S> {
             let channels = buffer.format.channels as usize;
             let input = &self.mixes[output.mix].samples;
             for frame in 0..frames {
+                let gain = steady.unwrap_or_else(|| output.level.at(frame));
                 for channel in 0..channels {
-                    let sample = S::from_f64(mapping.sample(input, frame, channel) * output.gain);
+                    let sample = S::from_f64(mapping.sample(input, frame, channel) * gain);
                     if !sample.widen().is_finite() {
                         return Err(RenderError::NonFiniteResult);
                     }

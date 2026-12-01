@@ -10,7 +10,7 @@ import { desktopFetcher } from './transport.ts'
 import { closeInterface } from './lifecycle.ts'
 import { inDesktopShell, nativeInvoke, runtimeAction, shellAction, shellStatus } from './bridge.ts'
 import type { SessionSummary } from './bridge.ts'
-import { connectionLabel, disconnected } from './runtime.ts'
+import { availabilityFacts, connectionLabel, disconnected } from './runtime.ts'
 
 const api = new Api(inDesktopShell ? desktopFetcher(nativeInvoke) : undefined)
 const paired = ref<PairedTarget[]>([])
@@ -123,7 +123,7 @@ onUnmounted(() => { mounted = false; generation++; clearTimeout(timer); for (con
       <span class="desktop-target">{{ target?.displayName ?? 'Local service' }} · {{ target?.connected ? 'connected' : 'disconnected' }}</span>
       <button id="compact-window" :disabled="!inDesktopShell" :aria-pressed="compact" @click="action('set_compact')">{{ compact ? 'Full window' : 'Compact window' }}</button>
       <button id="open-profiles" @click="consoleView?.navigate('Profiles')">Profiles · stored intent</button>
-      <button disabled title="No live audio backend is available">Audio mute unavailable</button>
+      <button disabled title="This window does not control audio">Audio mute unavailable</button>
       <button id="close-window" :disabled="!inDesktopShell" @click="action('hide_mixer')">Close window</button>
       <button id="quit-ui" :disabled="!inDesktopShell" @click="action('quit_ui')">Quit UI</button>
     </header>
@@ -141,7 +141,7 @@ onUnmounted(() => { mounted = false; generation++; clearTimeout(timer); for (con
       <div id="runtime-detail">
         <p v-if="connection.error">{{ connection.error }}</p>
         <p v-if="connection.event">IPC v1 · {{ connection.instance }} · {{ connection.event.event }} sequence {{ connection.event.sequence }} · {{ connection.event.lifecycle }} · read-only</p>
-        <p v-if="connection.phase === 'connected'">backendAvailable: false · audioRevision: null · appliedRevision: null · desiredRevision: null. No live audio or device control.</p>
+        <p v-if="connection.event?.event === 'snapshot'">Snapshot at connect: {{ availabilityFacts(connection.event.availability) }}. Reconnect to refresh. This panel does not control audio or devices.</p>
       </div>
       <form @submit.prevent="changeConnection">
         <label for="runtime-instance">Local lifecycle instance</label>
