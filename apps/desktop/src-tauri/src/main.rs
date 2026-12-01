@@ -269,7 +269,7 @@ fn create_tray(app: &tauri::App) -> tauri::Result<()> {
     let mute = MenuItem::with_id(
         app,
         "mute",
-        "Audio mute unavailable (no live backend)",
+        "Audio mute unavailable (this window does not control audio)",
         false,
         None::<&str>,
     )?;
