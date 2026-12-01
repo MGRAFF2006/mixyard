@@ -446,14 +446,33 @@ Worker → runtime:
 - `{"reply":N,"ok":true,"revision":R,"frame":F}` for `apply`/`control`, sent
   only after the audio thread processed its first cycle with the change
   (for `control`: `mx_host_control_applied_v1` reached the batch's sequence).
-  If that does not happen within 2 s: `{"reply":N,"ok":false,"code":"apply-timeout"}`.
+  `F` is the engine frame of the first block with the change: always 0 for
+  `apply` (a new host starts at frame 0), the block's `first_frame` for
+  `control`. If that does not happen within 2 s of the worker dequeuing the
+  op: `{"reply":N,"ok":false,"code":"apply-timeout"}`. The worker then keeps
+  running; it does not withdraw the pending host or control batch
+  (`mx_host_control_v1` has no cancel) and expects the runtime to kill and
+  restart it.
 - `{"reply":N,"ok":true,"failed":[{"key":K,"code":C}]}` for `links`
   (`failed` lists keys whose link could not be created, with code
   `missing`, `binding-mismatch`, `unsupported-layout` or `error`; may be
   empty).
 - `{"reply":N,"ok":true}` for `stop`.
 - `{"reply":N,"ok":true,"levels":[{"key":K,"peak":P,"rms":R}]}`.
-- `{"reply":N,"ok":false,"code":C,"message":M}`.
+- `{"reply":N,"ok":false,"code":C,"message":M}` with `C` one of:
+  `malformed-request` (unparsable line, unknown field, line over 2 MiB;
+  `reply` is null when no id could be read), `unknown-op`, `plan-invalid`
+  (bad PLAN field, a key or node name listed twice, an endpoint without an
+  engine port of its direction, a host source that is not f32-le at the
+  graph rate, a virtual-sink source that is not stereo FL/FR, a changed
+  `clockId`, missing `"missingInput":"silence"`), `host-rejected`
+  (`mx_host_create` refused `PLAN.host`), `apply-failed` (PipeWire refused
+  a node or link), `apply-timeout`, `control-invalid` (worker check or
+  engine `MX_INVALID`), `control-policy` (engine `MX_POLICY`),
+  `engine-inactive` (revoked host), `not-applied` (`control` before any
+  `apply`), `busy` (more than 256 queued ops or 16 `links` in flight).
+  `fatal` codes: `no-session`, `buggy-libpipewire`, `unsupported-rate`,
+  `engine-failed`, `filter-failed`, `out-of-memory`.
 - `{"event":"endpoint","key":K,"state":S,"reason":R}` (`reason` optional),
   `{"event":"foreign-link","key":K,"side":"input"|"output","removals":N,"silenced":B}`
   (`side`: the link ended at a Mixyard input or started at a Mixyard output;
@@ -473,7 +492,19 @@ Worker → runtime:
   still revokes the host.
 - Chunk sizes are clamped to `maxsize - offset` and to the cycle's frames.
   Buffers follow the session's `quantum-limit` (8192 frames by default); the
-  worker sizes for the limit it reads at startup.
+  worker sizes for the limit it reads at startup. Its own PipeWire context
+  takes the server's `quantum-limit` (read through a short first
+  connection), because `pw_filter` sizes its DSP port buffers from its own
+  context's limit, not the server's: with the client default of 8192, a
+  cycle above 8192 frames could never arrive complete.
+- A cycle longer than `PLAN.host.maxFrames` (a `quantum-limit` above the
+  engine cap) runs as consecutive engine blocks of at most `maxFrames`
+  frames, at most 8 per cycle: each block advances `sequence` and
+  `first_frame`, its `captured_ns` is the cycle start plus the block offset,
+  its deadline the end of the cycle, and its output lands at that offset in
+  the port buffers. Longer cycles are written as silence.
+- Non-finite samples from an app are replaced by 0 before the engine sees
+  them (the engine would revoke the host on them).
 - The worker owns the engine stamps: one generation per host, one fixed
   `clock_id` per worker, monotonic sequence and frame position per cycle, the
   host's config revision, and `captured_ns`/`now_ns`/`deadline_ns` from the
