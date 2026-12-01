@@ -460,8 +460,10 @@ Worker → runtime:
 - `{"reply":N,"ok":true}` for `stop`.
 - `{"reply":N,"ok":true,"levels":[{"key":K,"peak":P,"rms":R}]}`.
 - `{"reply":N,"ok":false,"code":C,"message":M}` with `C` one of:
-  `malformed-request` (unparsable line, unknown field, line over 2 MiB;
-  `reply` is null when no id could be read), `unknown-op`, `plan-invalid`
+  `malformed-request` (unparsable line, unknown field, line over 2 MiB, a
+  key listed twice in one `links`, an integer that is not an exact
+  unsigned 64-bit value; `reply` is null when no id could be read),
+  `unknown-op`, `plan-invalid`
   (bad PLAN field, a key or node name listed twice, an endpoint without an
   engine port of its direction, a host source that is not f32-le at the
   graph rate, a virtual-sink source that is not stereo FL/FR, a changed

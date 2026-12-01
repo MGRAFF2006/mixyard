@@ -38,7 +38,7 @@
 #define MAX_LINKS 8192
 #define MAX_VNODES (2 * MXW_MAX_ENDPOINTS)
 #define MAX_OLINKS (4 * MXW_MAX_ENDPOINTS * MXW_MAX_CHANNELS)
-#define MAX_SUSPECTS 512
+#define MAX_SUSPECTS 4096
 #define MAX_QUEUE 256
 #define MAX_LINKS_WAITS 16
 #define MAX_DEVICE_PAIRS 16
@@ -121,6 +121,7 @@ struct efilter {
     _Atomic uint64_t skipped_inputs; /* older queued input buffers recycled unread */
     _Atomic uint32_t rate;
     _Atomic int layout_bad;
+    bool failed;            /* control thread: entered the error state */
     uint64_t next_position; /* data thread */
     bool have_position;     /* data thread */
 };
@@ -722,6 +723,7 @@ static void on_filter_state(void *data, enum pw_filter_state old, enum pw_filter
     if (state == PW_FILTER_STATE_ERROR) {
         fprintf(stderr, "filter error: %s\n", error ? error : "?");
         if (f == W.filter) fatal("filter-failed", error ? error : "filter error");
+        if (f == W.new_filter) f->failed = true;
     }
     if (f->node_id == SPA_ID_INVALID) f->node_id = pw_filter_get_node_id(f->filter);
 }
@@ -899,10 +901,23 @@ static void olink_release(struct olink *l) {
     memset(l, 0, sizeof *l);
 }
 
+/* During an apply a key can have two nodes: the running one (keep=false,
+ * released at commit) and its replacement (keep=true). Prefer the kept one. */
 static struct vnode *vnode_find(const char *key) {
+    struct vnode *any = NULL;
+    for (size_t i = 0; i < MAX_VNODES; i++) {
+        struct vnode *v = &W.vnodes[i];
+        if (!v->used || strcmp(v->key, key) != 0) continue;
+        if (v->keep) return v;
+        if (!any) any = v;
+    }
+    return any;
+}
+
+static bool any_vnode_with_key(const char *key) {
     for (size_t i = 0; i < MAX_VNODES; i++)
-        if (W.vnodes[i].used && strcmp(W.vnodes[i].key, key) == 0) return &W.vnodes[i];
-    return NULL;
+        if (W.vnodes[i].used && strcmp(W.vnodes[i].key, key) == 0) return true;
+    return false;
 }
 
 static struct vnode *vnode_create(const struct mxw_virtual *e, bool sink, const struct mxw_port_spec *spec) {
@@ -1107,8 +1122,7 @@ static void links_fail(struct links_wait *w, const char *key, const char *code);
 /* Second guard (contract, "Voiding happens before apply"): against the plan
  * on filter f, a capture must be a source that is not a virtual sink and a
  * playback an output that is not a virtual mic; other entries are dropped
- * (and reported when `w` is given). The plan's virtual nodes are the kept
- * ones (an apply marks its own before linking). */
+ * (and reported when `w` is given). */
 static void devset_check(struct devset *d, const struct efilter *f, struct links_wait *w) {
     for (int pass = 0; pass < 2; pass++) {
         bool capture = pass == 0;
@@ -1116,8 +1130,9 @@ static void devset_check(struct devset *d, const struct efilter *f, struct links
         size_t *n = capture ? &d->n_captures : &d->n_playbacks;
         for (size_t i = 0; i < *n;) {
             const char *key = list[i].key;
-            const struct vnode *v = vnode_find(key);
-            bool ok = f && !(v && v->keep) &&
+            /* fail closed: a key that is virtual in the running or the
+             * pending plan never gets a real-device link */
+            bool ok = f && !any_vnode_with_key(key) &&
                       spec_index(capture ? f->in_specs : f->out_specs, capture ? f->n_in : f->n_out, key) >= 0;
             if (ok) { i++; continue; }
             if (w) links_fail(w, key, "error");
@@ -1201,8 +1216,10 @@ static void rollback_apply(void) {
         /* Take the graph back unless the data thread already adopted it. */
         struct graph *g = atomic_exchange(&W.filter->pending, NULL);
         if (g) graph_free(g);
-        /* else the data thread adopted it this instant: it stays; the
-         * runtime restarts the worker after apply-timeout anyway */
+        /* else the data thread adopted it this instant: the new host keeps
+         * running (the runtime restarts the worker after apply-timeout) and
+         * the old one, already retired, is no longer used */
+        else graph_free(atomic_exchange(&W.filter->retired, NULL));
     }
     W.new_graph = NULL;
 }
@@ -1245,6 +1262,14 @@ static void apply_done(void) {
     const struct devset *d = &W.links_set;
     static char states[2 * MXW_MAX_ENDPOINTS][24];
     device_links(W.filter, d, false, W.cmd_seq, states);
+    for (size_t i = 0; i < MAX_OLINKS; i++) {
+        const struct olink *l = &W.olinks[i];
+        if (!l->used || !l->device || !(l->failed || l->gone)) continue;
+        for (size_t k = 0; k < d->n_captures + d->n_playbacks; k++) {
+            const char *key = k < d->n_captures ? d->captures[k].key : d->playbacks[k - d->n_captures].key;
+            if (strcmp(key, l->key) == 0) snprintf(states[k], 24, "%s", l->failed ? "error" : "missing");
+        }
+    }
     for (size_t i = 0; i < d->n_captures; i++) event_endpoint(d->captures[i].key, states[i]);
     for (size_t i = 0; i < d->n_playbacks; i++) event_endpoint(d->playbacks[i].key, states[d->n_captures + i]);
     struct mxb b;
@@ -1372,7 +1397,8 @@ static void start_apply(void) {
                 v->keep = true;
                 continue;
             }
-            if (v) vnode_release(v);
+            /* the replaced node stays until commit (keep=false releases it
+             * there; a rollback keeps it) */
             v = vnode_create(e, sink, spec);
             if (!v) { fail_apply("apply-failed", "could not create virtual node"); return; }
             v->keep = true;
@@ -1391,6 +1417,7 @@ static void step_apply_ports(void) {
     }
     struct efilter *f = apply_filter();
     bool failed = false;
+    if (W.new_filter && W.new_filter->failed) { fail_apply("apply-failed", "the new filter failed"); return; }
     if (!filter_ports_known(f) || !virtual_links(f, false, &failed)) {
         if (now_ms() > W.op_deadline) {
             fprintf(stderr, "apply wait: filter node %u ports %s;", f ? f->node_id : SPA_ID_INVALID,
@@ -1408,10 +1435,12 @@ static void step_apply_ports(void) {
     if (failed) { fail_apply("apply-failed", "could not create links"); return; }
     static char states[2 * MXW_MAX_ENDPOINTS][24];
     /* the current links set persists across applies and moves to a new
-     * filter, minus entries the new plan no longer allows */
-    devset_check(&W.links_set, f, NULL);
-    prune_device_links(&W.links_set);
-    device_links(f, &W.links_set, true, W.cmd_seq, states);
+     * filter, minus entries the new plan does not allow; the set itself is
+     * only pruned at commit, so a failed apply keeps it */
+    static struct devset allowed;
+    allowed = W.links_set;
+    devset_check(&allowed, f, NULL);
+    device_links(f, &allowed, true, W.cmd_seq, states);
     if (!W.new_filter) atomic_store(&W.filter->pending, W.new_graph);
     W.stage = APPLY_WAIT_CYCLE;
 }
@@ -1421,8 +1450,10 @@ static void step_apply_cycle(void) {
     for (size_t i = 0; i < MAX_OLINKS; i++) {
         struct olink *l = &W.olinks[i];
         if (!l->used || l->op_seq != W.cmd_seq) continue;
-        if (l->failed || (l->gone && !l->device)) { fail_apply("apply-failed", "link creation failed"); return; }
-        if (l->id == SPA_ID_INVALID && !l->gone) links_ready = false;
+        /* a real device's link failing is that key's problem (reported in
+         * its endpoint event), not the apply's */
+        if (!l->device && (l->failed || l->gone)) { fail_apply("apply-failed", "link creation failed"); return; }
+        if (l->id == SPA_ID_INVALID && !l->gone && !l->failed) links_ready = false;
     }
     if (links_ready && atomic_load(&W.new_graph->cycles) > 0) {
         apply_commit();
@@ -1693,7 +1724,11 @@ static void on_stdin(void *data, int fd, uint32_t mask) {
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && errno == EAGAIN) break;
         if (n <= 0) {
+            /* stdin closed: the runtime is gone, so nobody reads replies to
+             * queued ops; drop them and stop */
             W.eof = true;
+            for (size_t i = 0; i < W.n_queue; i++) free(W.queue[i].line);
+            W.n_queue = 0;
             pw_loop_update_io(W.loop, W.stdin_src, 0);
             break;
         }
@@ -1867,7 +1902,11 @@ static void check_suspects(void) {
 static void police_all(void) {
     int seq = pw_core_sync(W.core, PW_ID_CORE, 0);
     for (size_t i = 0; i < W.n_links && W.n_suspects < MAX_SUSPECTS; i++) {
-        if (!policed_link(&W.links[i])) continue;
+        if (!policed_link(&W.links[i]) || owns_link(W.links[i].id)) continue;
+        bool queued = false;
+        for (size_t k = 0; k < W.n_suspects; k++)
+            if (W.suspects[k].link_id == W.links[i].id) queued = true;
+        if (queued) continue;
         W.suspects[W.n_suspects].link_id = W.links[i].id;
         W.suspects[W.n_suspects].seq = seq;
         W.n_suspects++;
@@ -1927,7 +1966,12 @@ static void on_tick(void *data, uint64_t expirations) {
     case LEVELS_WAIT: step_levels(); break;
     case CONTROL_WAIT: step_control(); break;
     case APPLY_WAIT_SYNC:
-        if (now_ms() > W.op_deadline) fail_apply("apply-timeout", "PipeWire did not confirm the changes");
+        if (now_ms() > W.op_deadline) {
+            /* committed: the new state stays (never roll back after commit);
+             * the runtime kills and restarts the worker on any timeout */
+            reply_error(true, W.cmd->id, "apply-timeout", "PipeWire did not confirm the changes within 2 s");
+            finish_op();
+        }
         break;
     case STOP_WAIT_SYNC:
         if (now_ms() > W.stage_deadline) stop_done(); /* our objects die with the connection anyway */

@@ -255,7 +255,23 @@ const char *mxw_parse_command(const char *line, size_t len, struct mxw_command *
             (code = parse_devices(mxj_get(v, "playbacks"), "output:", p->playbacks, &p->n_playbacks, msg, cap))) {
             if (!msg[0]) setmsg(msg, cap, "captures and playbacks must be arrays");
             code = "malformed-request";
+            goto out;
         }
+        /* one real device per key: two entries would feed one engine port */
+        for (size_t i = 0; i < p->n_captures; i++)
+            for (size_t j = i + 1; j < p->n_captures; j++)
+                if (strcmp(p->captures[i].key, p->captures[j].key) == 0) {
+                    setmsg(msg, cap, "capture key %s listed twice", p->captures[i].key);
+                    code = "malformed-request";
+                    goto out;
+                }
+        for (size_t i = 0; i < p->n_playbacks; i++)
+            for (size_t j = i + 1; j < p->n_playbacks; j++)
+                if (strcmp(p->playbacks[i].key, p->playbacks[j].key) == 0) {
+                    setmsg(msg, cap, "playback key %s listed twice", p->playbacks[i].key);
+                    code = "malformed-request";
+                    goto out;
+                }
     } else if (strcmp(op->string, "levels") == 0 || strcmp(op->string, "stop") == 0) {
         static const char *const keys[] = { "op", "id", NULL };
         cmd->op = op->string[0] == 'l' ? MXW_OP_LEVELS : MXW_OP_STOP;

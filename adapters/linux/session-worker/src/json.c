@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "json.h"
 
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -233,6 +234,14 @@ static void parse_number(struct parser *p, struct mxj_value *v) {
     v->number = strtod(buf, NULL);
     if (!isfinite(v->number)) { fail(p, "number out of range"); return; }
     v->is_integer = integer;
+    if (integer && buf[0] != '-') {
+        errno = 0;
+        unsigned long long u = strtoull(buf, NULL, 10);
+        if (errno == 0) {
+            v->has_u64 = true;
+            v->u64 = u;
+        }
+    }
 }
 
 static bool literal(struct parser *p, const char *word) {
@@ -370,9 +379,8 @@ bool mxj_only_keys(const struct mxj_value *v, const char *const *allowed, const 
 }
 
 bool mxj_get_u64(const struct mxj_value *v, uint64_t *out) {
-    if (!v || v->type != MXJ_NUMBER || !v->is_integer) return false;
-    if (v->number < 0 || v->number > 9007199254740992.0) return false;
-    *out = (uint64_t)v->number;
+    if (!v || v->type != MXJ_NUMBER || !v->has_u64) return false;
+    *out = v->u64;
     return true;
 }
 

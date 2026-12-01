@@ -25,7 +25,7 @@ has `object.linger = false`, so a crash removes them along with its connection.
 | File | What |
 | --- | --- |
 | `src/json.c` | Strict RFC 8259 reader (duplicate keys, bad UTF-8, lone surrogates, trailing data and depth > 64 are rejected). Each value keeps its raw span, so `PLAN.host` reaches `mx_host_create` byte for byte. |
-| `src/protocol.c` | Parses ops and `PLAN` (unknown fields fail closed), checks a plan against the engine's port specs, tracks gain/mute values, and clamps R2 chunks. Pure code. |
+| `src/protocol.c` | Parses ops and `PLAN` (unknown fields fail closed), checks a plan against the engine's port specs, splits long cycles into engine blocks, and clamps R2 chunks. Pure code. |
 | `src/worker.c` | PipeWire side: registry cache, filter generations, virtual nodes, links, link policing, and the real-time hand-over. |
 | `tests/unit.c` | Unit tests for the pure parts. |
 | `tests/wctl.py`, `tests/worker-case.sh` | Driver for the CI cases in `verification/linux-preview/cases/worker-*.sh`, which run on the headless harness. |
@@ -48,21 +48,22 @@ only touches the `graph` it took over and never allocates, locks or logs.
   builds a new filter with the new host as its first graph and links it. Once
   that filter has processed a cycle, `pw_filter_destroy` removes the old one,
   after which `on_process` no longer runs for it. Virtual nodes with an
-  unchanged key, name and layout survive, so apps stay connected. Outputs are
-  silent for the few cycles the new links need.
+  unchanged key, name, description and layout survive, so apps stay
+  connected. A replaced node is released only at commit, so a failed apply
+  keeps it. Outputs are silent for the few cycles the new links need.
 - **`control`.** The worker passes `{sends,mixes,outputs}` to
   `mx_host_control_v1` on the running host. It replies once
   `mx_host_control_applied_v1` reports the batch's sequence, with
-  `frame` = that block's engine `first_frame`. If that takes more than 2 s it
-  replies `apply-timeout` and publishes a batch restoring the last
-  acknowledged values of the same entries. The engine adopts the newest
-  batch, so the timed-out values never take effect. Values start from
-  `PLAN.host.config` and track acknowledged controls.
-- **`apply-timeout` on `apply`.** The pending host is taken back from
-  `pending` and destroyed. New virtual nodes, links and a new filter are
-  removed, and the previous host keeps running. If the data thread had
-  already adopted the host at the same instant, the worker cannot honour
-  "keep the previous one" and exits with `fatal apply-timeout`.
+  `frame` = that block's engine `first_frame`.
+- **`apply-timeout`.** The 2 s budget of `apply` and `control` starts when the
+  op is dequeued. When it runs out, the worker replies `apply-timeout` and
+  keeps running. The runtime kills and restarts it on any timeout (contract).
+  - A `control` batch is not withdrawn; the engine has no cancel.
+  - An `apply` that has not committed yet is rolled back as far as possible:
+    the pending host is taken back, and new nodes, links and filter are
+    removed. If the data thread adopted the host at that instant, the new
+    host stays.
+  - After commit, nothing is rolled back.
 - **`links`.** Handled on receipt, ahead of queued ops and also while an
   `apply` waits. It replaces the real-device set, which starts empty, persists
   across applies and moves to a rebuilt filter. Every `links` and every
@@ -76,17 +77,18 @@ The worker owns every `mx_stamp` field:
 | Field | Value |
 | --- | --- |
 | `generation`, `revision`, `clock_id` | `PLAN.host.generation`, `PLAN.host.config.revision`, `PLAN.host.clockId`. The first apply fixes `clockId` for the worker's lifetime; a different one is `plan-invalid`. `control` changes none of them. |
-| `sequence`, `first_frame` | 0 for a new host, then +1 and +frames for every successfully processed cycle. |
-| `captured_ns`, and `now_ns` for `mx_host_process` | `spa_io_position.clock.nsec`: the graph clock time at which this cycle started. |
+| `sequence`, `first_frame` | 0 for a new host, then +1 and +frames for every successfully processed engine block. |
+| `captured_ns`, and `now_ns` for `mx_host_process` | `spa_io_position.clock.nsec` (the graph clock at the cycle start) plus the block's offset. |
 | `deadline_ns` | `clock.nsec + clock.duration * 1e9 / clock.rate.denom`, the cycle start plus one cycle. |
 
 Capture times never go backwards: when the graph clock does (seen on 1.0.5
 with 16384-frame cycles, where the next cycle started before the previous
 second block's capture time), the capture time is held at the last one given
 to the engine, and the deadline is never before it. All sources of a cycle
-share one stamp. A cycle whose duration exceeds
-`PLAN.host.maxFrames`, or whose rate is 0, is written as silence and never
-reaches the engine.
+share one stamp per block. A cycle longer than `PLAN.host.maxFrames` runs
+as consecutive engine blocks (at most 8), each advancing `sequence` and
+`first_frame`. A longer cycle, or one whose rate is 0, is written as silence
+and never reaches the engine.
 
 ## Real-time input rules (R2)
 

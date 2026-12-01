@@ -110,6 +110,16 @@ static void test_links_parse(void) {
     CHECK(cmd->op == MXW_OP_LINKS && cmd->id == 11 && cmd->plan.n_captures == 0 && cmd->plan.n_playbacks == 1);
     CHECK(cmd->plan.playbacks[0].serial == 77);
     CHECK(strcmp(parse("{\"op\":\"links\",\"id\":11,\"captures\":[]}", &has_id, msg), "malformed-request") == 0);
+    /* one device per key: two would both feed one engine source */
+    CHECK(strcmp(parse("{\"op\":\"links\",\"id\":11,\"captures\":[{\"key\":\"source:m\",\"nodeSerial\":1,"
+                       "\"nodeName\":\"x\"},{\"key\":\"source:m\",\"nodeSerial\":2,\"nodeName\":\"y\"}],"
+                       "\"playbacks\":[]}", &has_id, msg), "malformed-request") == 0);
+    /* ids and serials are exact 64-bit integers: no rounding through double */
+    CHECK(parse("{\"op\":\"stop\",\"id\":9007199254740993}", &has_id, msg) == NULL && cmd->id == 9007199254740993ull);
+    CHECK(parse("{\"op\":\"stop\",\"id\":18446744073709551615}", &has_id, msg) == NULL &&
+          cmd->id == 18446744073709551615ull);
+    CHECK(strcmp(parse("{\"op\":\"stop\",\"id\":18446744073709551616}", &has_id, msg), "malformed-request") == 0);
+    CHECK(strcmp(parse("{\"op\":\"stop\",\"id\":1.0}", &has_id, msg), "malformed-request") == 0);
     CHECK(strcmp(parse("{\"op\":\"links\",\"id\":11,\"captures\":[],\"playbacks\":[{\"key\":\"source:x\","
                        "\"nodeSerial\":1,\"nodeName\":\"n\"}]}", &has_id, msg), "malformed-request") == 0);
 }

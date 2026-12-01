@@ -19,6 +19,8 @@ struct mxj_value {
     bool boolean;
     double number;
     bool is_integer;        /* number written without fraction/exponent */
+    bool has_u64;           /* non-negative integer that fits uint64_t exactly */
+    uint64_t u64;
     char *string;           /* decoded, NUL-terminated (may contain no NUL: rejected) */
     size_t string_len;
     char *key;              /* member name when this value is an object member */
@@ -35,7 +37,7 @@ void mxj_free(struct mxj_value *v);
 const struct mxj_value *mxj_get(const struct mxj_value *v, const char *key);
 /* True when every member name of object v is in the NULL-terminated list. */
 bool mxj_only_keys(const struct mxj_value *v, const char *const *allowed, const char **unknown);
-/* Exact non-negative integer up to 2^53. */
+/* Exact non-negative integer (parsed from the text, not via double). */
 bool mxj_get_u64(const struct mxj_value *v, uint64_t *out);
 
 /* Growable output buffer. On allocation failure the buffer is marked failed
