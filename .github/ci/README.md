@@ -38,6 +38,9 @@ explicitly select stable or 1.99.0 through RUSTUP_TOOLCHAIN. Setup actions retai
 their original versions and inputs. Installations and tool caches are shared;
 this is state isolation, not a security sandbox. Public apt dependencies and
 Cargo-installed tools can remain installed between lanes.
+Before any lane, `disable_apt_source.py` disables only the runner image's unused
+ondrej/php PPA, whose changed release Label makes every `apt-get update` fail;
+signature and release-info checks for all other sources are unchanged.
 
 Every composite invocation has its original job deadline. The aggregate job
 has a 360-minute ceiling, conservatively respecting the documented six-hour CI

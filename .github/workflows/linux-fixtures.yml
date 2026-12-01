@@ -36,6 +36,9 @@ jobs:
       run: python3 .github/ci/lane_boundary.py snapshot
     - name: Test CI selection and dependency boundaries
       run: python3 -B -m unittest discover -s .github/ci -p 'test_*.py' -v
+    - name: Disable the runner image's unused, deprecated ondrej/php apt source
+      shell: bash
+      run: sudo python3 -B .github/ci/disable_apt_source.py /
     - name: Select Linux lanes conservatively
       id: select
       run: python3 .github/ci/select_linux_fixtures.py
