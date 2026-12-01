@@ -843,22 +843,27 @@ fn unlinkable_device_and_fought_foreign_link_are_reported() {
     );
 }
 
-#[test]
-fn grants_wait_for_the_applied_config() {
-    let f = Fixture::new("timeout-apply-after=1");
-    let mut s = f.session();
-    apply(&f, &mut s, f.config(&f.speakers));
-    // A newly accepted config that is not acknowledged yet: no grant.
+fn apply_next(f: &Fixture, s: &mut Session) -> u64 {
     let mut config = f.config(&f.speakers);
     config.sends.pop();
     let (store_revision, revision) = f.draft(config);
     let digest = sensitive_digest(&f.store.read().unwrap().draft.unwrap());
     run(
-        &mut s,
+        s,
         "audio-apply",
         json!({"storeRevision": store_revision, "reviewedSensitivePaths": digest}),
     )
     .unwrap();
+    revision
+}
+
+#[test]
+fn grants_wait_for_the_applied_config() {
+    let f = Fixture::new("reject-apply-after=1");
+    let mut s = f.session();
+    let first = apply(&f, &mut s, f.config(&f.speakers));
+    // A newly accepted config that is not acknowledged yet: no grant.
+    let revision = apply_next(&f, &mut s);
     assert_eq!(
         code(run(
             &mut s,
@@ -867,15 +872,14 @@ fn grants_wait_for_the_applied_config() {
         )),
         "apply-pending"
     );
-    // The worker reports apply-timeout: appliedRevision stays, endpoints are `error`,
-    // there is no retry, and grants stay refused.
-    let status = settle(&mut s, "apply-timeout", |s| {
-        s["endpointCounts"]["error"] != 0
-    });
+    // The worker rejects it: appliedRevision stays at what runs, endpoints are
+    // `error`, nothing is retried, and grants, arms and faders stay locked.
+    let status = settle(&mut s, "rejection", |s| s["endpointCounts"]["error"] != 0);
+    assert_eq!(status["appliedRevision"], first);
     assert_ne!(status["appliedRevision"], revision);
     assert_eq!(status["audioApplied"], false);
     let full = run(&mut s, "audio-status", json!({})).unwrap();
-    assert_eq!(full["endpoints"][1]["reason"], "apply-timeout");
+    assert_eq!(full["endpoints"][1]["reason"], "engine-rejected");
     assert_eq!(
         code(run(
             &mut s,
@@ -884,10 +888,6 @@ fn grants_wait_for_the_applied_config() {
         )),
         "apply-pending"
     );
-    std::thread::sleep(Duration::from_millis(100));
-    s.poll();
-    assert_eq!(f.ops().iter().filter(|o| o["op"] == "apply").count(), 2);
-    // Faders are locked too until a later audio-apply succeeds.
     let store_revision = f.store.read().unwrap().store_revision;
     assert_eq!(
         code(run(
@@ -897,6 +897,9 @@ fn grants_wait_for_the_applied_config() {
         )),
         "apply-pending"
     );
+    std::thread::sleep(Duration::from_millis(100));
+    s.poll();
+    assert_eq!(f.ops().iter().filter(|o| o["op"] == "apply").count(), 2);
     // Revoke and disarm are always allowed.
     assert_eq!(
         run(
@@ -907,6 +910,96 @@ fn grants_wait_for_the_applied_config() {
         .unwrap()["armed"],
         false
     );
+}
+
+#[test]
+fn worker_apply_timeout_kills_and_reapplies_the_accepted_config() {
+    let f = Fixture::new("timeout-apply-after=1");
+    let mut s = f.session();
+    apply(&f, &mut s, f.config(&f.speakers));
+    run(
+        &mut s,
+        "mic-consent",
+        json!({"sourceId": "mic", "grant": true}),
+    )
+    .unwrap();
+    let revision = apply_next(&f, &mut s);
+    // The timeout ends the worker; the restart re-applies the accepted revision
+    // without consent, outside the crash budget, and the gate clears.
+    let up = settle(&mut s, "restart re-apply", |s| {
+        applied(s) && s["appliedRevision"] == revision
+    });
+    assert_eq!(up["micCaptureActive"], false);
+    assert_eq!(up["endpointCounts"]["needsConsent"], 1);
+    assert!(s.restarts.is_empty());
+    assert_eq!(s.kills.len(), 1);
+    let store_revision = f.store.read().unwrap().store_revision;
+    assert!(run(
+        &mut s,
+        "audio-set",
+        json!({"storeRevision": store_revision, "mixes": [{"mix": "mon", "gain": 0.5}]})
+    )
+    .is_ok());
+}
+
+#[test]
+fn removals_jump_ahead_of_queued_mutations() {
+    let f = Fixture::new("");
+    let mut s = f.session();
+    apply(&f, &mut s, f.config(&f.speakers));
+    run(
+        &mut s,
+        "mic-consent",
+        json!({"sourceId": "mic", "grant": true}),
+    )
+    .unwrap();
+    // In flight: an arm. Queued: an apply, then a revoke that jumps ahead of it.
+    let arm = match s.request(
+        "arm-output",
+        Some(&json!({"outputId": "speakers", "armed": true})),
+    ) {
+        Response::Later(t) => t,
+        Response::Now(o) => panic!("{o:?}"),
+    };
+    let mut config = f.config(&f.speakers);
+    config.sends.pop();
+    let (store_revision, _) = f.draft(config);
+    let digest = sensitive_digest(&f.store.read().unwrap().draft.unwrap());
+    let queued_apply = match s.request(
+        "audio-apply",
+        Some(&json!({"storeRevision": store_revision, "reviewedSensitivePaths": digest})),
+    ) {
+        Response::Later(t) => t,
+        Response::Now(o) => panic!("{o:?}"),
+    };
+    let revoke = match s.request(
+        "mic-consent",
+        Some(&json!({"sourceId": "mic", "grant": false})),
+    ) {
+        Response::Later(t) => t,
+        Response::Now(o) => panic!("{o:?}"),
+    };
+    let mut order = Vec::new();
+    let start = Instant::now();
+    while order.len() < 3 || !s.settled() {
+        s.poll();
+        for (name, t) in [("arm", arm), ("apply", queued_apply), ("revoke", revoke)] {
+            if s.take(t).is_some() {
+                order.push(name);
+            }
+        }
+        assert!(start.elapsed() < WAIT);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(order[0], "arm");
+    // The worker saw: the arm's links, the revoke's links, then the apply.
+    let ops = f.ops();
+    let tail: Vec<_> = ops[ops.len() - 3..].iter().collect();
+    assert_eq!(tail[0]["op"], "links");
+    assert_eq!(tail[0]["playbacks"][0]["key"], "output:speakers");
+    assert_eq!(tail[1]["op"], "links");
+    assert_eq!(tail[1]["captures"], json!([]));
+    assert_eq!(tail[2]["op"], "apply");
 }
 
 #[test]

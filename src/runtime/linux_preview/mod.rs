@@ -40,6 +40,8 @@ const MAX_RESTARTS: usize = 3;
 const MAX_STORE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_LEVELS: usize = 4096;
 const RATES: [u32; 2] = [44_100, 48_000];
+/// The engine host's block cap.
+const MAX_FRAMES: usize = 8192;
 
 /// Trusted launch configuration from the `mixyard-runtime serve` command line.
 #[derive(Clone, Debug, Default)]
@@ -194,6 +196,7 @@ struct Queued {
     command: String,
     args: Option<Value>,
     deadline: Instant,
+    removal: bool,
 }
 
 struct Resolving {
@@ -210,6 +213,8 @@ pub struct Session {
     /// Why no worker is running (ignored while one runs).
     reason: &'static str,
     restarts: VecDeque<Instant>,
+    /// Deadline kills in the last 60 s (their own budget).
+    kills: VecDeque<Instant>,
     restart_at: Option<Instant>,
     /// The accepted config (`desiredRevision`); kept by `audio-stop`.
     desired: Option<Config>,
@@ -373,6 +378,7 @@ impl Session {
             worker: None,
             reason: "idle",
             restarts: VecDeque::new(),
+            kills: VecDeque::new(),
             restart_at: None,
             desired: None,
             applied: None,
@@ -587,15 +593,29 @@ impl Session {
     /// Mutations run one at a time, each to completion (worker reply, timeout or
     /// kill); later ones wait in order within the IPC request budget.
     pub fn request(&mut self, command: &str, raw: Option<&Value>) -> Response {
-        if MUTATIONS.contains(&command) && (self.busy() || !self.queue.is_empty()) {
+        // Revoke, disarm and stop only remove links: they go ahead of queued
+        // mutations, never ahead of the one in flight.
+        let removal = command == "audio-stop"
+            || (command == "mic-consent"
+                && raw.and_then(|a| a.get("grant")) == Some(&Value::Bool(false)))
+            || (command == "arm-output"
+                && raw.and_then(|a| a.get("armed")) == Some(&Value::Bool(false)));
+        if MUTATIONS.contains(&command) && (self.busy() || (!removal && !self.queue.is_empty())) {
             let ticket = self.next_ticket;
             self.next_ticket += 1;
-            self.queue.push_back(Queued {
+            let queued = Queued {
                 ticket,
                 command: command.into(),
                 args: raw.cloned(),
                 deadline: Instant::now() + REQUEST_DEADLINE,
-            });
+                removal,
+            };
+            if removal {
+                let at = self.queue.iter().take_while(|q| q.removal).count();
+                self.queue.insert(at, queued);
+            } else {
+                self.queue.push_back(queued);
+            }
             return Response::Later(ticket);
         }
         self.execute(command, raw)
@@ -723,10 +743,14 @@ impl Session {
                 "reviewedSensitivePaths does not match the draft's sensitivePaths; preview and review again",
             ));
         }
-        session_plan::check(&draft).map_err(|e| fail(e.code, e.message))?;
+        session_plan::check(&draft).map_err(|e| match e.code {
+            "duplicate-endpoint" | "unsupported-rate" => fail(e.code, e.message),
+            code => fail("unsupported-config", format!("{code}: {}", e.message)),
+        })?;
         if self.worker.is_none() && self.restart_at.is_none() {
             // Also the explicit retry after `failed` or a fatal reason.
             self.restarts.clear();
+            self.kills.clear();
             self.spawn(false, now)
                 .map_err(|e| fail("backend-unavailable", e))?;
         }
@@ -844,6 +868,7 @@ impl Session {
         self.resolve_wanted = false;
         self.restart_at = None;
         self.restarts.clear();
+        self.kills.clear();
         self.links_seq += 1;
         self.reason = "stopped";
         let Some(running) = &mut self.worker else {
@@ -1054,7 +1079,6 @@ impl Session {
             running.worker.kill();
         }
         self.applied = None;
-        self.apply_failed = None;
         self.consent.clear();
         self.armed.clear();
         self.overrides.clear();
@@ -1067,6 +1091,19 @@ impl Session {
         match down {
             Down::Fatal(reason) => self.reason = reason,
             Down::Deliberate => {
+                // Deadline kills have their own budget: 3 within 60 s → `failed`.
+                while self
+                    .kills
+                    .front()
+                    .is_some_and(|t| now.duration_since(*t) > RESTART_WINDOW)
+                {
+                    self.kills.pop_front();
+                }
+                if self.kills.len() >= MAX_RESTARTS {
+                    self.reason = "failed";
+                    return;
+                }
+                self.kills.push_back(now);
                 self.reason = "restarting";
                 self.restart_at = Some(now);
             }
@@ -1253,6 +1290,9 @@ impl Session {
                     }
                 }
             }
+            Reply::Failed { code, .. } if code == "apply-timeout" => {
+                self.down(now, "the worker reported apply-timeout", Down::Deliberate);
+            }
             Reply::Failed { code, message } => {
                 // Fail closed: a removal the worker could not confirm ends the worker.
                 if self.waiters.iter().any(
@@ -1306,8 +1346,14 @@ impl Session {
                 running.control_supported = false;
                 running.sent_seq = 0;
             }
+            (_, Reply::Failed { code, .. }) if code == "apply-timeout" => {
+                // Every worker timeout ends the worker; the restart re-applies the accepted
+                // config, so there is never a second host to reason about.
+                self.apply_failed = Some(code);
+                self.down(now, "the worker reported apply-timeout", Down::Deliberate);
+            }
             (OpKind::Apply | OpKind::Control, Reply::Failed { code, message }) => {
-                // appliedRevision stays; endpoints show `error`; no automatic retry.
+                // A rejection: appliedRevision stays; endpoints show `error`; no retry.
                 eprintln!(
                     "mixyard-runtime: the worker did not apply {:?} (seq {}): {code}: {message}",
                     op.kind, op.seq
@@ -1570,10 +1616,11 @@ impl Session {
                     running.generation += 1;
                     let graph = Graph {
                         rate_hz: state.rate,
+                        // The worker runs larger cycles in sub-blocks of at most 8192 frames.
                         max_frames: running
                             .ready
                             .as_ref()
-                            .map_or(8192, |r| r.quantum_limit as usize),
+                            .map_or(MAX_FRAMES, |r| (r.quantum_limit as usize).min(MAX_FRAMES)),
                     };
                     match session_plan::build(config, &graph, running.generation) {
                         Ok(plan) => (
