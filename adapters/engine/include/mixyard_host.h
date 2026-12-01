@@ -105,16 +105,19 @@ void mx_host_revoke(mx_host*);
  * MX_INVALID (arguments, JSON, unknown/duplicate id, empty), MX_POLICY (range
  * or headroom), MX_INACTIVE (revoked host). Error text as in create.
  * The graph owner adopts the newest batch at its next process call; batches
- * published in between are superseded. Every changed coefficient ramps
- * linearly over MAX(1, rate / 200) frames (5 ms at the host rate) from its
- * current value and then holds exactly the target: mute ends in exact 0.0 and
- * unmute ends exactly on the stored gain. Edges in one batch share one ramp,
- * so mix headroom holds on every frame. No lock/allocation/I/O on process. */
+ * published in between are superseded. On adoption every coefficient that
+ * changes or is still ramping restarts one shared linear ramp from its current
+ * value, and reaches its target exactly MAX(1, rate / 200) frames (5 ms at the
+ * host rate) after the last adopted batch. Mute ends in exact 0.0; unmute ends
+ * exactly on the stored gain. The shared ramp keeps mix headroom on every
+ * frame. No lock/allocation/I/O on process. A call racing a revoke may return
+ * MX_OK for a batch that is never applied; wait for the applied sequence. */
 int mx_host_control_v1(mx_host*, const uint8_t* json, size_t length, uint64_t* sequence,
                        char* error, size_t error_capacity);
-/* Any thread, never concurrently with destroy. Newest control sequence that a successful process call used and
- * the engine first_frame of that block; 0/0 before any. A worker acknowledges
- * sequence S as applied once *sequence >= S. MX_INVALID for null arguments. */
+/* Any thread, never concurrently with destroy. Newest control sequence that
+ * a successful process call used and the engine first_frame of that block;
+ * 0/0 before any. A worker acknowledges sequence S as applied once
+ * *sequence >= S. MX_INVALID for null arguments. */
 int mx_host_control_applied_v1(const mx_host*, uint64_t* sequence, uint64_t* first_frame);
 #ifdef __cplusplus
 }

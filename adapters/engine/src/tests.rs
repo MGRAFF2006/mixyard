@@ -1022,10 +1022,23 @@ fn applied_sequence_reports_the_newest_snapshot_the_audio_thread_used() {
     assert_eq!(control(&host, send("shared", "call", 0.7, false)).1, 3);
     assert_eq!(feed.block(FRAMES, both), MX_OK);
     assert_eq!(applied(&host), (3, 3 * FRAMES as u64));
-    // A block that fails never reports its snapshot; a revoked host refuses control.
+    // A block that adopts a snapshot and then fails never reports it; a
+    // revoked host refuses control. The wrong encoding fails after adoption.
     assert_eq!(control(&host, send("shared", "call", 0.6, false)).1, 4);
-    feed.sequence += 1;
-    assert_eq!(feed.block(FRAMES, both), MX_STALE);
+    let s = feed.stamp();
+    let mut input: [MxInput; 3] = std::array::from_fn(|_| MxInput {
+        bytes: shared.as_ptr(),
+        byte_count: shared.len(),
+        encoding: 2,
+        sample_rate_hz: 48_000,
+        channels: 2,
+        stamp: s,
+    });
+    input[2].encoding = 1;
+    assert_eq!(
+        unsafe { mx_host_process(host.0, s.captured_ns, s, FRAMES, input.as_ptr(), 3) },
+        MX_FORMAT
+    );
     assert_eq!(applied(&host), (3, 3 * FRAMES as u64));
     assert_eq!(
         control(&host, send("shared", "call", 0.5, false)).0,
@@ -1104,7 +1117,10 @@ fn concurrent_control_never_tears_output_or_allocates_on_the_audio_thread() {
             feed.block(FRAMES, [Some(source), Some(source), Some(source)]),
             MX_OK
         );
-        for index in 0..2 {
+        // Every published batch keeps record's sends summing to <= 1, so a
+        // torn or mixed snapshot (e.g. shared 0.5 from one batch with return
+        // 1.0 from another) would exceed record's bound of 0.9 * 0.5.
+        for (index, bound) in [(0, 0.9), (1, 0.45)] {
             let mut p = ptr::null();
             let mut count = 0;
             assert_eq!(
@@ -1113,8 +1129,8 @@ fn concurrent_control_never_tears_output_or_allocates_on_the_audio_thread() {
             );
             for sample in unsafe { slice::from_raw_parts(p, count) } {
                 assert!(
-                    sample.is_finite() && sample.abs() <= 0.9 + 1e-12,
-                    "{sample}"
+                    sample.is_finite() && sample.abs() <= bound + 1e-12,
+                    "{index}: {sample}"
                 );
             }
         }

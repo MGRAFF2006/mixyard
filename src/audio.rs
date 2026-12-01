@@ -534,7 +534,8 @@ impl<S: Sample> TypedProcessor<S> {
     /// current gain to `gain` over `ramp_frames` frames (0 = immediately) and
     /// then holds exactly `gain`. Retarget every edge that changes together
     /// with the same `ramp_frames` to keep them on one ramp phase.
-    /// No allocation, locks or I/O.
+    /// Call before `render*`: a call between `render*` and `apply_mix_*`
+    /// closes that block's post-mix stage. No allocation, locks or I/O.
     pub fn set_send_gain(
         &mut self,
         send: usize,
@@ -547,6 +548,7 @@ impl<S: Sample> TypedProcessor<S> {
         if !gain.is_finite() || gain < 0.0 {
             return Err(GainError::Value);
         }
+        self.mix_stage_open = false;
         self.settle_levels();
         self.sends[send].level.retarget(gain, ramp_frames);
         Ok(())
@@ -566,6 +568,7 @@ impl<S: Sample> TypedProcessor<S> {
         if !gain.is_finite() || gain < 0.0 {
             return Err(GainError::Value);
         }
+        self.mix_stage_open = false;
         self.settle_levels();
         self.outputs[output].level.retarget(gain, ramp_frames);
         Ok(())

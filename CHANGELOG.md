@@ -43,6 +43,9 @@ branch provides today.
   local runtime and show a labelled demo ([desktop](apps/desktop/README.md)).
 - Platform adapter groundwork for Linux (PipeWire), Windows and macOS, with
   synthetic and fixture-based verification ([native integration](docs/native-integration.md)).
+- **Engine live controls.** The native engine host changes gains and mutes on a
+  running graph with 5 ms ramps and can treat a missing input as one silent
+  cycle (`missingInput: "silence"`) ([engine host](adapters/engine/README.md)).
 
 ### Known limitations
 

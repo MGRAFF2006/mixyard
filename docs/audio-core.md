@@ -118,7 +118,16 @@ planner's send coefficient. Each output applies its own gain/mute after the mix.
 Summation and channel folding use Float64. Float32 processing rounds to Float32
 at the mix and output boundaries; Float64 processing retains Float64 there. No
 limiter, clipping, gain fitting or normalization is performed. With normalized input, planner headroom provides the conservative peak
-bound; finite input above full scale is not silently altered. A single-source,
+bound; finite input above full scale is not silently altered.
+
+`send_edges`, `set_send_gain` and `set_output_gain` retarget compiled edge
+coefficients on a live processor. The next render ramps linearly from the last
+rendered gain to the target over the given frames and then holds it exactly.
+Failed renders do not advance a ramp. Call them before `render*`; a call
+between `render*` and `apply_mix_*` closes that block's post-mix stage. The
+setters only reject non-finite or negative gains: policy (range, headroom) is
+the caller's, and the native host checks it with the planner
+([engine README](../adapters/engine/README.md)). A single-source,
 same-layout unity path preserves the selected floating-point bits, including
 signed zero/subnormals. Averaging avoids intermediate overflow for maximum-finite
 Float64 inputs. Other gains, folds and sums incur normal Float64 arithmetic

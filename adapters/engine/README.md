@@ -89,11 +89,14 @@ can be accepted where either change alone would not. The control side computes
 every compiled send/output coefficient exactly as the planner does (send level
 times mix master) and publishes the complete snapshot through a lock-free triple
 buffer. The graph owner adopts the newest snapshot at the start of its next
-block: every changed coefficient ramps linearly from its current value over
-`max(1, rate / 200)` frames (5 ms; 240 at 48 kHz) and then holds the target
-exactly, so a settled live level is bit-identical to a fresh admission of the
-same config. All changed edges restart on one shared ramp, so every frame is a
-convex combination of two policy-valid states and mix headroom holds throughout.
+block. Every coefficient that changes or is still ramping restarts one shared
+linear ramp from its current value and holds its target exactly from
+`max(1, rate / 200)` frames (5 ms; 240 at 48 kHz) after the last adopted batch,
+so a settled live level is bit-identical to a fresh admission of the same
+config. Because all moving edges share the ramp, every frame is a convex
+combination of two policy-valid states and mix headroom holds throughout. A
+control call racing a revoke may return `MX_OK` for a batch that is never
+applied, so acknowledge only from the applied sequence.
 `mx_host_control_applied_v1` reports the newest sequence a successful process
 call used, plus that block's engine first frame, through a seqlock. A worker
 acknowledges a change only after that. The C handle keeps graph-owner state in

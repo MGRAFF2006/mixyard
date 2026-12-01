@@ -519,3 +519,99 @@ fn storage_budget_accounts_for_accumulators_and_independent_output_copies() {
     limits.max_buffer_samples = usize::MAX;
     assert!(Processor::compile(&config, &inventory, 48_000, limits).is_err());
 }
+
+/// Live retargeting of compiled edge gains: one linear ramp per retarget,
+/// exact landing, no advance for failed blocks, continuity mid-ramp, and the
+/// post-mix stage re-rendering outputs with the same block gains.
+#[test]
+fn live_gain_ramps_land_exactly_skip_failed_blocks_and_stay_continuous() {
+    let (config, inventory) = example();
+    let compile = || Processor::compile(&config, &inventory, 48_000, limits()).unwrap();
+    let mut p = compile();
+    let mic = source(&p, "mic");
+    let call = p.plan().mixes.iter().position(|m| m.id == "call").unwrap();
+    let send = p.send_edges().position(|edge| edge == (mic, call)).unwrap();
+    let out = p
+        .plan()
+        .outputs
+        .iter()
+        .position(|o| o.id == "call-input")
+        .unwrap();
+    let dc = [0.5f32; 8];
+    let mut inputs = vec![None; p.plan().sources.len()];
+    inputs[mic] = pcm(1, &dc);
+    let left = |p: &Processor| -> Vec<f32> {
+        output(p, "call-input").iter().step_by(2).copied().collect()
+    };
+
+    let sends = p.send_edges().len();
+    assert_eq!(
+        p.set_send_gain(sends, 0.5, 16),
+        Err(mixyard::audio::GainError::Index)
+    );
+    assert_eq!(
+        p.set_send_gain(send, f64::NAN, 16),
+        Err(mixyard::audio::GainError::Value)
+    );
+    assert_eq!(
+        p.set_output_gain(out, -1.0, 16),
+        Err(mixyard::audio::GainError::Value)
+    );
+
+    // Ramp 1.0 -> 0.0 over 16 frames: monotonic, exact zero from frame 15.
+    p.set_send_gain(send, 0.0, 16).unwrap();
+    let mut ramp = Vec::new();
+    for _ in 0..3 {
+        p.render(8, &inputs).unwrap();
+        ramp.extend(left(&p));
+    }
+    assert!(ramp[0] < 0.5 && ramp[7] > 0.0);
+    assert!(ramp.windows(2).all(|w| w[1] <= w[0]));
+    assert!(ramp[15..].iter().all(|v| v.to_bits() == 0));
+
+    // A failed block does not advance the ramp.
+    let (mut a, mut b) = (compile(), compile());
+    for p in [&mut a, &mut b] {
+        p.set_send_gain(send, 0.0, 16).unwrap();
+        p.render(8, &inputs).unwrap();
+    }
+    assert_eq!(a.render(33, &inputs), Err(RenderError::FrameCount));
+    a.render(8, &inputs).unwrap();
+    b.render(8, &inputs).unwrap();
+    assert_eq!(left(&a), left(&b));
+
+    // Retarget mid-ramp: continue from the last rendered gain.
+    let mut p = compile();
+    p.set_send_gain(send, 0.0, 16).unwrap();
+    p.render(8, &inputs).unwrap();
+    let last = *left(&p).last().unwrap();
+    p.set_send_gain(send, 1.0, 16).unwrap();
+    p.render(8, &inputs).unwrap();
+    let next = left(&p);
+    assert!(
+        next[0] >= last && next[0] <= last + (0.5 - last) / 8.0,
+        "{last} -> {}",
+        next[0]
+    );
+    p.render(8, &inputs).unwrap();
+    p.render(8, &inputs).unwrap();
+    assert_eq!(left(&p), [0.5; 8], "lands exactly on the target");
+
+    // Output ramps: the post-mix stage re-renders with the same block gains.
+    let mut p = compile();
+    p.set_output_gain(out, 0.25, 16).unwrap();
+    p.render(8, &inputs).unwrap();
+    let rendered = output(&p, "call-input").to_vec();
+    assert!(rendered[0] < 0.5 && rendered[14] > 0.125);
+    let none = vec![None; p.plan().mixes.len()];
+    p.apply_mix_results(&none).unwrap();
+    assert_eq!(output(&p, "call-input"), rendered);
+    p.render(8, &inputs).unwrap();
+    p.render(8, &inputs).unwrap();
+    assert_eq!(output(&p, "call-input"), [0.125; 16]);
+
+    // A retarget between render and the post-mix stage closes that stage.
+    p.render(8, &inputs).unwrap();
+    p.set_output_gain(out, 1.0, 16).unwrap();
+    assert_eq!(p.apply_mix_results(&none), Err(RenderError::MixStageClosed));
+}
