@@ -43,6 +43,11 @@ branch provides today.
   local runtime and show a labelled demo ([desktop](apps/desktop/README.md)).
 - Platform adapter groundwork for Linux (PipeWire), Windows and macOS, with
   synthetic and fixture-based verification ([native integration](docs/native-integration.md)).
+- **Typed runtime status.** `mixyard status` and the events snapshot report
+  `backendReason`, `audioApplied`, `endpointCounts`, `micCaptureActive` and
+  `foreignLinkRemovals`; the typed client rejects contradictory status. The
+  IPC commands `apply` and `mute` now return `unsupported-command`
+  ([runtime](docs/runtime.md)).
 
 ### Known limitations
 
