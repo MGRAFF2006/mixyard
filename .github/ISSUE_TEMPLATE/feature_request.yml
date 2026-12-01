@@ -1,0 +1,26 @@
+name: Feature request
+description: Suggest a capability or improvement.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check the [roadmap](https://github.com/MGRAFF2006/mixyard/blob/main/docs/ROADMAP.md)
+        first; many routing and native-audio features are already planned.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe your audio setup and the problem, not only the solution.
+      placeholder: I record a call and want my microphone in the recording but not in the call return…
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help?
+  - type: input
+    id: platforms
+    attributes:
+      label: Platforms you care about
+      placeholder: Linux (PipeWire), Windows 11, macOS 15, Android…

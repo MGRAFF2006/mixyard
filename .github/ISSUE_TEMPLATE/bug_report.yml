@@ -1,0 +1,60 @@
+name: Bug report
+description: Something that exists today behaves incorrectly.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Live native audio routing is not implemented yet
+        (see the README); please do not file "no sound comes out" as a bug.
+        Report security problems privately via SECURITY.md instead.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - CLI (mixyard)
+        - Web console / mixyard-web
+        - Runtime (mixyard-runtime)
+        - Offline DSP / processing workbench
+        - Desktop prototype (apps/desktop)
+        - Network transport
+        - Platform adapter (Linux / Windows / macOS)
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Include the exact command or UI steps, and the full output or error.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Release version, or `git rev-parse HEAD` for a source checkout.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS and version, CPU architecture, Rust/Node versions if built from source.
+      placeholder: Debian 13 x86_64, rustc 1.99.0, Node 24.13
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Config or inventory files (remove private device names if needed), screenshots, logs.
