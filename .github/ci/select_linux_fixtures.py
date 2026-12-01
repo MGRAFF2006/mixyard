@@ -54,6 +54,10 @@ def inert(path):
 
 # Unknown names under tests/. A pattern matching one of these (tests/**, tests/*,
 # tests/*.rs, ...) claims every test path, so it cannot vouch for a specific one.
+# This probe only decides when an unknown tests/ path falls back to all lanes.
+# It is a heuristic and not the safety mechanism: skipping a lane is safe only
+# because every lane's own patterns cover each tests/ file it uses (see
+# test_select_linux_fixtures.TestMapping).
 UNMAPPED_TEST_PROBES = ('tests/zz-unmapped-probe.rs', 'tests/zz-unmapped-probe/mod.rs')
 
 

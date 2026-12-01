@@ -191,6 +191,19 @@ class TestMapping(unittest.TestCase):
                         self.assertTrue(self.matches(lane, directory + '/zz-unmapped-probe.rs'),
                                         (lane, support))
 
+    def test_non_cargo_readers_of_test_files_are_mapped(self):
+        # The cargo-command audit above cannot see these readers, so pin them explicitly.
+        # verification/desktop-native/evidence.py hashes tests/runtime*.rs into its evidence.
+        self.assertIn("repo.glob('tests/runtime*.rs')",
+                      (REPO / 'verification/desktop-native/evidence.py').read_text())
+        for path in sorted((REPO / 'tests').glob('runtime*.rs')):
+            self.assertTrue(self.matches('desktop-native-shell', path.relative_to(REPO).as_posix()), path)
+        # tests/runtime_native_inventory.rs reads this helper source at run time.
+        self.assertIn('tests/runtime_support/native_helper.rs',
+                      (REPO / 'tests/runtime_native_inventory.rs').read_text())
+        self.assertIn('runtime-lifecycle',
+                      selection.select(['tests/runtime_support/native_helper.rs'], CONFIG))
+
     def test_every_existing_test_file_narrows(self):
         for path in sorted((REPO / 'tests').rglob('*')):
             if path.is_file():
