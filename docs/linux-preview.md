@@ -241,11 +241,12 @@ worker restart and a runtime restart.
   arm only while `appliedRevision == desiredRevision`; otherwise it returns
   `apply-pending` and sends nothing. Clients may retry `apply-pending`.
 - **After an `apply-timeout`** (of an `apply` or a `control`) the worker
-  abandons the pending host or control batch and keeps running what it
-  ran before; the runtime keeps `appliedRevision` at that revision. Until
-  a later `audio-apply` succeeds, grants, arms and `audio-set` return
-  `apply-pending`; `audio-apply`, `audio-stop`, revoke and disarm stay
-  available. A `control` always targets the host the worker is running.
+  replies, keeps running and withdraws nothing (`mx_host_control_v1` has no
+  cancel). The runtime kills and restarts it, then re-applies the accepted
+  config with consent and arming cleared; `appliedRevision` stays at the
+  last acknowledged revision until that apply is acknowledged. Until an
+  apply succeeds, grants, arms and `audio-set` return `apply-pending`;
+  `audio-apply`, `audio-stop`, revoke and disarm stay available.
 - Consent and arming are bound to the device, not to what flows: a config
   that changes which mix an armed output plays, or where a consented mic is
   routed, keeps them. That risk is carried by the sensitive-path review of
