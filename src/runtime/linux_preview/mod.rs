@@ -176,6 +176,21 @@ struct Waiter {
     wait: Wait,
 }
 
+const MUTATIONS: [&str; 5] = [
+    "audio-apply",
+    "audio-set",
+    "audio-stop",
+    "mic-consent",
+    "arm-output",
+];
+
+struct Queued {
+    ticket: u64,
+    command: String,
+    args: Option<Value>,
+    deadline: Instant,
+}
+
 struct Resolving {
     job: Box<dyn Resolve>,
     keys: Vec<String>,
@@ -209,6 +224,10 @@ pub struct Session {
     /// Increments whenever consent or arming changes.
     links_seq: u64,
     waiters: Vec<Waiter>,
+    /// Mutations waiting for the running one to complete.
+    queue: VecDeque<Queued>,
+    /// The ticket a queued mutation answers on, while it executes.
+    reserved: Option<u64>,
     done: BTreeMap<u64, Outcome>,
     next_ticket: u64,
     xruns: u64,
@@ -362,6 +381,8 @@ impl Session {
             state_seq: 1,
             links_seq: 1,
             waiters: Vec::new(),
+            queue: VecDeque::new(),
+            reserved: None,
             done: BTreeMap::new(),
             next_ticket: 1,
             xruns: 0,
@@ -540,7 +561,69 @@ impl Session {
 
     // ---- requests -----------------------------------------------------------------
 
+    /// Mutations run one at a time, each to completion (worker reply, timeout or
+    /// kill); later ones wait in order within the IPC request budget.
     pub fn request(&mut self, command: &str, raw: Option<&Value>) -> Response {
+        if MUTATIONS.contains(&command) && (self.busy() || !self.queue.is_empty()) {
+            let ticket = self.next_ticket;
+            self.next_ticket += 1;
+            self.queue.push_back(Queued {
+                ticket,
+                command: command.into(),
+                args: raw.cloned(),
+                deadline: Instant::now() + REQUEST_DEADLINE,
+            });
+            return Response::Later(ticket);
+        }
+        self.execute(command, raw)
+    }
+
+    /// A mutation is still running: its worker op, resolution or link change is open.
+    fn busy(&self) -> bool {
+        if self.resolving.is_some()
+            || self.resolve_wanted
+            || self.waiters.iter().any(|w| !matches!(w.wait, Wait::Levels))
+        {
+            return true;
+        }
+        self.worker.as_ref().is_some_and(|w| {
+            w.stop_sent.is_some()
+                || (w.ready.is_some()
+                    && (w
+                        .inflight
+                        .as_ref()
+                        .is_some_and(|op| op.kind != OpKind::Levels)
+                        || (self.desired.is_some() && w.sent_seq != self.state_seq)
+                        || !w.links.is_empty()
+                        || w.links_sent_seq != self.links_seq))
+        })
+    }
+
+    fn run_queue(&mut self, now: Instant) {
+        while !self.busy() {
+            let Some(queued) = self.queue.pop_front() else {
+                return;
+            };
+            self.reserved = Some(queued.ticket);
+            let response = self.execute(&queued.command, queued.args.as_ref());
+            self.reserved = None;
+            if let Response::Now(outcome) = response {
+                self.done.insert(queued.ticket, outcome);
+            }
+        }
+        for queued in std::mem::take(&mut self.queue) {
+            if now >= queued.deadline {
+                self.done.insert(
+                    queued.ticket,
+                    Err(fail("busy", "another audio change is still running; retry")),
+                );
+            } else {
+                self.queue.push_back(queued);
+            }
+        }
+    }
+
+    fn execute(&mut self, command: &str, raw: Option<&Value>) -> Response {
         let now = Instant::now();
         let result = match command {
             "audio-apply" => args(raw).and_then(|a| self.apply(a, now)),
@@ -564,8 +647,10 @@ impl Session {
     }
 
     fn wait(&mut self, deadline: Instant, wait: Wait) -> u64 {
-        let ticket = self.next_ticket;
-        self.next_ticket += 1;
+        let ticket = self.reserved.take().unwrap_or_else(|| {
+            self.next_ticket += 1;
+            self.next_ticket - 1
+        });
         self.waiters.push(Waiter {
             ticket,
             deadline,
@@ -699,7 +784,7 @@ impl Session {
         next.validate().map_err(|e| fail("malformed-request", e))?;
         let snapshot = store
             .edit(args.store_revision, Edit::Draft(next))
-            .map_err(|e| match &*e.code {
+            .map_err(|e| match e.code {
                 "store-conflict" => Error {
                     code: "stale-revision",
                     message: e.message.clone(),
@@ -824,14 +909,9 @@ impl Session {
         if !self.available() {
             return Some(fail("backend-unavailable", "audio is not running"));
         }
-        let outstanding = self.worker.as_ref().is_some_and(|w| {
-            w.inflight
-                .as_ref()
-                .is_some_and(|op| op.kind != OpKind::Levels)
-                || w.sent_seq != self.state_seq
-        });
+        // Mutations are serialized, so nothing of ours is outstanding here.
         let current = self.applied == self.desired.as_ref().map(|c| c.revision);
-        if outstanding || !current || self.apply_failed.is_some() {
+        if !current || self.apply_failed.is_some() {
             return Some(fail(
                 "apply-pending",
                 "the accepted config is not applied yet; retry after it is",
@@ -1009,6 +1089,7 @@ impl Session {
         self.send_links(now);
         self.send_next(now);
         self.expire(now);
+        self.run_queue(now);
     }
 
     fn read_worker(&mut self, now: Instant) {
@@ -1068,7 +1149,7 @@ impl Session {
                     "unsupported-rate" => "unsupported-rate",
                     _ => "failed",
                 };
-                return self.down(now, &format!("{code}: {message}"), Down::Fatal(reason));
+                self.down(now, &format!("{code}: {message}"), Down::Fatal(reason));
             }
             Message::Rate { rate } => {
                 if !RATES.contains(&rate) {

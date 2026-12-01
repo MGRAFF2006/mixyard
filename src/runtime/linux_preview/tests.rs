@@ -887,3 +887,57 @@ fn unconfirmed_grant_kills_the_worker_and_is_not_given() {
     assert_eq!(up["endpointCounts"]["needsConsent"], 1);
     assert!(s.restarts.is_empty());
 }
+
+#[test]
+fn audio_mutations_run_one_at_a_time() {
+    let f = Fixture::new("");
+    let mut s = f.session();
+    apply(&f, &mut s, f.config(&f.speakers));
+    // An arm is resolving/linking; a retargeting apply queued behind it runs only
+    // after the arm completed, so the old device's link is voided before the apply.
+    let arm = match s.request(
+        "arm-output",
+        Some(&json!({"outputId": "speakers", "armed": true})),
+    ) {
+        Response::Later(ticket) => ticket,
+        Response::Now(outcome) => panic!("arm answered at once: {outcome:?}"),
+    };
+    let other = format!("{}-c", f.speakers);
+    SERIALS.lock().unwrap().insert(other.clone(), 7777);
+    let (store_revision, _) = f.draft(f.config(&other));
+    let digest = sensitive_digest(&f.store.read().unwrap().draft.unwrap());
+    let queued = match s.request(
+        "audio-apply",
+        Some(&json!({"storeRevision": store_revision, "reviewedSensitivePaths": digest})),
+    ) {
+        Response::Later(ticket) => ticket,
+        Response::Now(outcome) => panic!("apply was not queued: {outcome:?}"),
+    };
+    let start = Instant::now();
+    let (mut armed, mut accepted) = (None, None);
+    while armed.is_none() || accepted.is_none() {
+        s.poll();
+        if let Some(o) = s.take(arm) {
+            assert!(accepted.is_none(), "the apply ran before the arm completed");
+            armed = Some(o);
+        }
+        if let Some(o) = s.take(queued) {
+            accepted = Some(o);
+        }
+        assert!(start.elapsed() < WAIT);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(armed.unwrap().unwrap()["armed"], true);
+    assert!(accepted.unwrap().is_ok());
+    let status = settle(&mut s, "retarget applied", |s| {
+        applied(s) && s["endpointCounts"]["disarmed"] == 1
+    });
+    assert_eq!(status["micCaptureActive"], false);
+    // The voiding links went out before the retargeting apply.
+    let ops = f.ops();
+    let last_apply = ops.iter().rposition(|o| o["op"] == "apply").unwrap();
+    let last_links = ops.iter().rposition(|o| o["op"] == "links").unwrap();
+    assert!(last_links < last_apply);
+    assert_eq!(ops[last_links]["playbacks"], json!([]));
+    assert!(ops.iter().all(|o| !o.to_string().contains("7777")));
+}
