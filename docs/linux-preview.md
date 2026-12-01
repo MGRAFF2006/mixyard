@@ -157,6 +157,22 @@ full-graph discovery inventory refuses them. `Capture` must be
 skipped, and two matches are `ambiguous`. Discovery also skips owned nodes
 (any media class, including the filter) instead of failing on them.
 
+Resolve rules in detail (`src/runtime/linux_preview/session.rs`):
+
+- A UID without the `pipewire:node.name:` prefix names no PipeWire node and
+  resolves to `missing`; it is not an error.
+- A node with the right name and another media class is not eligible, so the
+  endpoint is `missing`. Ambiguity counts eligible nodes only: a source and a
+  sink sharing one name each bind to their own class.
+- `object.serial` is accepted as a JSON integer or a decimal string (pw-dump
+  differs between releases). If the single eligible node has no serial or a
+  non-integer one, the whole resolve fails instead of guessing.
+- The snapshot is bounded like inventory: at most 4 MiB and 8192 objects,
+  duplicate keys rejected; oversized input is rejected, never truncated.
+  Within it, unknown fields and malformed or unrelated objects are ignored.
+  A node whose `node.name` inventory could not report (over 4096 bytes,
+  control characters, not a string or integer) can never match.
+
 The worker links only if the node with that serial still has that name and
 media class; otherwise it reports `binding-mismatch` and links nothing.
 When a bound node disappears the worker reports the endpoint `missing`; the
