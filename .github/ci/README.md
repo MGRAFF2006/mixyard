@@ -9,6 +9,19 @@ history, unknown paths, shared sources, manifests and CI changes. Unmapped
 Markdown at the root, under `docs/` or directly in `.github/`, and issue/PR
 templates select no lane; lane-mapped docs still select their lane.
 
+A root `tests/` path selects only the lanes that match it, provided some lane
+names it with a pattern narrower than a catch-all (`tests/**`, `tests/*`,
+`tests/*.rs`). Lanes that format, lint or run every test target (`cargo fmt`,
+`--all-targets`, an unfiltered `cargo test`) carry `tests/**`, so any test
+change still selects them; lanes running `--test` subsets name those targets
+and their `#[path]`/`include_*` support directories. A new or unmapped test or
+support path matches only catch-alls and runs every lane. Prefix families such
+as `tests/runtime*.rs` deliberately claim new files of that name; the all-test
+lanes still compile and run them. `TestMapping` in `test_select_linux_fixtures.py`
+parses the lane actions and fails when a lane uses a test file it does not
+match. `src/` stays all-lane: the root library, bins and `#[path]`-included
+sources reach nearly every Rust lane under several feature and target sets.
+
 Individual workflow dispatch entrypoints retain their original jobs. Mixed
 matrices select only native rows on automatic events and their original rows
 on dispatch. Qualification's automatic native consumers and the macOS input artifact live

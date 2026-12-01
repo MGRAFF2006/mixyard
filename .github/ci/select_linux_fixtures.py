@@ -52,6 +52,23 @@ def inert(path):
         tuple(d + '/' for d in TEMPLATE_DIRECTORIES))
 
 
+# Unknown names under tests/. A pattern matching one of these (tests/**, tests/*,
+# tests/*.rs, ...) claims every test path, so it cannot vouch for a specific one.
+UNMAPPED_TEST_PROBES = ('tests/zz-unmapped-probe.rs', 'tests/zz-unmapped-probe/mod.rs')
+
+
+def mapped_test(path, config):
+    """True when some lane names this tests/ path with a pattern narrower than a catch-all.
+
+    Lanes that format, lint or run every test target carry tests/** and are
+    therefore selected by any tests/ path; lanes using a subset name theirs.
+    A path only catch-alls reach (a new test target or support file) runs all lanes.
+    """
+    return any(fnmatch.fnmatchcase(path, pattern)
+               and not any(fnmatch.fnmatchcase(probe, pattern) for probe in UNMAPPED_TEST_PROBES)
+               for patterns in config.values() for pattern in patterns)
+
+
 def select(paths, config):
     if paths is None or not paths:
         return set(config)
@@ -64,7 +81,8 @@ def select(paths, config):
         # A docs-only path selects nothing; one a lane maps still selects that lane.
         if not matches and inert(path):
             continue
-        if (path.startswith(('.github/', 'src/', 'tests/', 'examples/', 'scripts/'))
+        if (path.startswith(('.github/', 'src/', 'examples/', 'scripts/'))
+                or (path.startswith('tests/') and not mapped_test(path, config))
                 or '/' not in path
                 or Path(path).suffix in ('.toml', '.lock', '.yaml', '.yml')
                 or Path(path).name in ('package.json', 'tsconfig.json')
