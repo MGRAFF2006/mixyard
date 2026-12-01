@@ -31,6 +31,30 @@ jobs:
     - uses: actions/checkout@v5
       with:
         fetch-depth: 0
+    - name: Install sccache to share Rust compilation across lanes
+      shell: bash
+      run: |
+        set -euo pipefail
+        # Local disk cache only: lanes reuse identical rustc invocations within this
+        # job. Keys cover the compiler binary, arguments, features and environment.
+        version=v0.19.0
+        name="sccache-$version-x86_64-unknown-linux-musl"
+        sha256=aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd
+        dir="$RUNNER_TEMP/sccache-bin"
+        mkdir -p "$dir"
+        curl --fail --silent --show-error --location --retry 3 --output "$dir/$name.tar.gz" \
+          "https://github.com/mozilla/sccache/releases/download/$version/$name.tar.gz"
+        echo "$sha256  $dir/$name.tar.gz" | sha256sum --check --strict -
+        tar -xzf "$dir/$name.tar.gz" -C "$dir" --strip-components=1 "$name/sccache"
+        rm -- "$dir/$name.tar.gz"
+        "$dir/sccache" --version
+        {
+          echo "RUSTC_WRAPPER=$dir/sccache"
+          echo "SCCACHE_DIR=$RUNNER_TEMP/sccache"
+          echo "SCCACHE_CACHE_SIZE=30G"
+          echo "SCCACHE_IDLE_TIMEOUT=0"
+          echo "CARGO_INCREMENTAL=0"
+        } >> "$GITHUB_ENV"
     - name: Save pristine runner environment
       shell: bash
       run: python3 .github/ci/lane_boundary.py snapshot
@@ -1129,6 +1153,12 @@ jobs:
         set -euo pipefail
         python3 .github/ci/lane_boundary.py restore
         rm -rf -- "${{ runner.temp }}/linux-lanes/windows-worker-portable"
+    - name: Report sccache statistics
+      if: ${{ always() }}
+      shell: bash
+      run: |
+        "$RUSTC_WRAPPER" --show-stats || true
+        "$RUSTC_WRAPPER" --stop-server >/dev/null 2>&1 || true
     - name: Require every applicable selected lane
       if: ${{ !cancelled() }}
       env:
