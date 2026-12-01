@@ -89,6 +89,13 @@ configuration intent, not fresh native permission/consent. Loading, undoing or
 saving a draft only reports this review requirement; it does not authorize or
 perform sensitive activation.
 
+Preview also returns `sensitivePathsDigest`: `sha256:` plus the lowercase hex
+SHA-256 of the compact `serde_json` bytes of the `sensitivePaths` array
+(`profiles::sensitive_paths_digest`). The Linux preview's `audio-apply` must
+echo the digest of the preview the user reviewed as `reviewedSensitivePaths`;
+the runtime recomputes it from the current draft and rejects a mismatch with
+`review-required`.
+
 ## Default location and filesystem contract
 
 Without `--store`, resolve the per-user directory without machine-specific paths:

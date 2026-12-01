@@ -21,6 +21,9 @@ branch provides today.
 - **Local profiles and drafts.** `mixyard profiles` stores named routing
   profiles and a revisioned draft with undo, conflict detection and preview
   ([profiles](docs/profiles.md)).
+- Profile previews include `sensitivePathsDigest`, a SHA-256 digest of the
+  reviewed microphone and recording paths that the Linux preview's
+  `audio-apply` will require ([profiles](docs/profiles.md)).
 - **Local web console** (`mixyard-web`, `scripts/run-web.sh`). Loopback-only
   Vue interface to edit and persist routing drafts, manage profiles and run
   authoritative inspection ([web console](apps/web/README.md),

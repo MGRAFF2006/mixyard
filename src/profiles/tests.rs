@@ -569,3 +569,40 @@ fn undo_does_not_reauthorize_core_media_resume_history() {
     assert!(data.get("rememberedPlayingSessionIds").is_none());
     assert!(data.get("rememberedPlayingContext").is_none());
 }
+
+#[test]
+fn sensitive_paths_digest_is_stable_and_tracks_the_candidate_paths() {
+    let fixture = Fixture::new();
+    let snapshot = fixture.store().read().unwrap();
+    let result = preview(&snapshot, &config(), &inventory()).unwrap();
+    let paths = sensitive_paths(&config());
+    assert!(!paths.is_empty());
+    let digest = sensitive_paths_digest(&paths);
+    assert_eq!(digest, sensitive_paths_digest(&sensitive_paths(&config())));
+    assert_eq!(result.sensitive_paths_digest, digest);
+    let hex = digest.strip_prefix("sha256:").unwrap();
+    assert_eq!(hex.len(), 64);
+    assert!(hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
+    assert_eq!(
+        serde_json::to_value(&result).unwrap()["sensitivePathsDigest"],
+        digest.as_str()
+    );
+    // Retargeting one recording output changes one path and the digest.
+    let mut changed = config();
+    let output = changed
+        .outputs
+        .iter_mut()
+        .find(|o| matches!(o.target, Target::VirtualInput { .. }))
+        .unwrap();
+    output.target = Target::VirtualInput {
+        endpoint_id: "another-virtual-input".into(),
+    };
+    assert_ne!(sensitive_paths_digest(&sensitive_paths(&changed)), digest);
+    // The digest is over the compact serde_json bytes of the array.
+    use sha2::{Digest, Sha256};
+    let expected: String = Sha256::digest(serde_json::to_vec(&paths).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(digest, format!("sha256:{expected}"));
+}

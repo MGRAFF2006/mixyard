@@ -49,6 +49,7 @@ pub mod dsp;
 pub mod latency;
 #[cfg(feature = "desktop")]
 pub mod profiles;
+pub mod session_plan;
 #[cfg(feature = "desktop")]
 mod store_fs;
 

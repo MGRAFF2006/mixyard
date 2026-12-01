@@ -16,7 +16,7 @@ publish = false
 [features]
 default = ["desktop"]
 # Desktop IPC/services and local stores are opt-in for mobile core consumers.
-desktop = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:tokio", "dep:getrandom", "dep:sha2", "dep:libc", "dep:windows-sys"]
+desktop = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:tokio", "dep:getrandom", "dep:libc", "dep:windows-sys"]
 
 [[bin]]
 name = "mixyard"
@@ -52,7 +52,8 @@ hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 http-body-util = { version = "0.1", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync"], optional = true }
 getrandom = { version = "0.4", optional = true }
-sha2 = { version = "0.10", optional = true }
+# Core (not desktop-gated): session plan node names hash non-plain ids.
+sha2 = "0.10"
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }

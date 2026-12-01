@@ -463,6 +463,17 @@ pub fn sensitive_paths(config: &Config) -> Vec<SensitivePath> {
     }
     paths.into_iter().collect()
 }
+/// Review digest: "sha256:" + lowercase hex SHA-256 of the JSON serialization
+/// of `paths` (as returned by `sensitive_paths`, already sorted). `audio-apply`
+/// must echo the digest of the reviewed preview as `reviewedSensitivePaths`;
+/// the runtime recomputes it on the current draft and rejects a mismatch.
+pub fn sensitive_paths_digest(paths: &[SensitivePath]) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(paths).expect("sensitive paths serialize to JSON");
+    let hash = Sha256::digest(bytes);
+    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+    format!("sha256:{hex}")
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -471,6 +482,8 @@ pub struct Preview {
     pub affected_sensitive_paths_before: Vec<SensitivePath>,
     pub affected_sensitive_paths_after: Vec<SensitivePath>,
     pub sensitive_paths: Vec<SensitivePath>,
+    /// `sensitive_paths_digest(&sensitive_paths)`.
+    pub sensitive_paths_digest: String,
     pub unavailable_identities: Value,
     pub plan: Plan,
 }
@@ -578,6 +591,7 @@ pub fn preview(
             .filter(&affected)
             .collect(),
         changes,
+        sensitive_paths_digest: sensitive_paths_digest(&paths),
         sensitive_paths: paths,
         unavailable_identities: serde_json::json!({"sources": unavailable_sources, "outputs": unavailable_outputs}),
         plan: routing,
