@@ -5,7 +5,8 @@
 # usage: run-case.sh <build-dir> <out-dir> <case>
 #   case: default      default quantum, default buffer sizes
 #         q128         clock.force-quantum=128, default buffer sizes
-#         q128-limit   quantum-limit=128 (tiny packed buffers like PR #90), forced 128
+#         q128-limit   quantum-limit=128 on server and clients (tiny buffers), forced 128
+#         q128-buffers forced 128; spike ports announce 512-byte buffers + header meta (PR #90 shape)
 #         null-missing default quantum, missing inputs passed to the engine as NULL/0
 set -u
 BUILD=$(cd "$1" && pwd); OUT=$2; CASE=$3
@@ -25,7 +26,11 @@ case $CASE in
   q128) QUANTUM=128 ;;
   q128-limit)
     QUANTUM=128
-    cat > "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/50-spike-limit.conf" <<'EOF'
+    # Server and every client context: pw_filter sizes its port buffers from its
+    # own context's quantum-limit, and 1.0.5/1.4.2 otherwise negotiate 32 KiB.
+    for conf in pipewire client client-rt; do
+      mkdir -p "$XDG_CONFIG_HOME/pipewire/$conf.conf.d"
+      cat > "$XDG_CONFIG_HOME/pipewire/$conf.conf.d/50-spike-limit.conf" <<'EOF'
 context.properties = {
     default.clock.quantum = 128
     default.clock.min-quantum = 128
@@ -33,7 +38,9 @@ context.properties = {
     default.clock.quantum-limit = 128
 }
 EOF
+    done
     ;;
+  q128-buffers) QUANTUM=128; export SPIKE_BUFFER_BYTES=512 ;;
   null-missing) export SPIKE_NULL_MISSING=1 ;;
   *) echo "unknown case $CASE"; exit 2 ;;
 esac

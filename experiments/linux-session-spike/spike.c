@@ -4,7 +4,9 @@
  * Inputs are dequeued manually so every chunk descriptor can be checked
  * (size/offset/stride/flags/data). Outputs use pw_filter_get_dsp_buffer.
  * SPIKE_NULL_MISSING=1 passes a missing input to the engine as NULL/0 (the ABI's
- * "source lost" form) instead of silence, to observe engine strictness (R2). */
+ * "source lost" form) instead of silence, to observe engine strictness (R2).
+ * SPIKE_BUFFER_BYTES=N makes every port announce N-byte buffers plus a header
+ * meta, like PR #90 did (tiny packed buffers: the #4884 trigger shape). */
 #include <errno.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -15,6 +17,8 @@
 #include <pipewire/pipewire.h>
 #include <pipewire/filter.h>
 #include <spa/buffer/buffer.h>
+#include <spa/buffer/meta.h>
+#include <spa/param/audio/format-utils.h>
 #include "mixyard_host.h"
 
 #define MAXF 8192
@@ -26,7 +30,8 @@ static mx_host *_Atomic current, *_Atomic pending, *_Atomic retired;
 /* RT-written counters, read by the timer thread */
 static _Atomic uint64_t blocks, errors, last_error, first_error, first_error_block, last_n, min_n,
     max_n, oversize, swaps, in_missing, in_nodata, in_size_bad, in_offset_bad, in_stride_bad,
-    in_corrupted, in_empty, in_ok, last_bad_size, last_bad_offset, out_null, out_short;
+    in_corrupted, in_empty, in_ok, last_bad_size, last_bad_offset, out_null, out_short,
+    in_maxsize_min, in_maxsize_max;
 static uint64_t seq, frame, generation_rt; /* RT-owned */
 static float scratch[2][MAXF * 2];
 static int null_missing;
@@ -91,6 +96,8 @@ static int read_input(struct port *p, float *dst, uint32_t n) {
     uint32_t off = d->chunk->offset, size = d->chunk->size, maxsize = d->maxsize;
     int32_t stride = d->chunk->stride;
     int bad = 0;
+    if (atomic_load(&in_maxsize_min) == 0 || maxsize < atomic_load(&in_maxsize_min)) atomic_store(&in_maxsize_min, maxsize);
+    count_max(&in_maxsize_max, maxsize);
     if (!d->data) { atomic_fetch_add(&in_nodata, 1); bad = 1; }
     if (d->chunk->flags & SPA_CHUNK_FLAG_CORRUPTED) { atomic_fetch_add(&in_corrupted, 1); bad = 1; }
 #ifdef SPA_CHUNK_FLAG_EMPTY
@@ -192,11 +199,13 @@ static void report(const char *tag) {
     fprintf(stderr,
             "%s blocks=%lu errors=%lu first_error=%lu@%lu last_error=%lu n=%lu min_n=%lu max_n=%lu "
             "oversize=%lu swaps=%lu in_ok=%lu in_missing=%lu in_nodata=%lu in_size_bad=%lu(last=%lu) "
-            "in_offset_bad=%lu(last=%lu) in_stride_bad=%lu in_corrupted=%lu in_empty=%lu out_null=%lu out_short=%lu\n",
+            "in_offset_bad=%lu(last=%lu) in_stride_bad=%lu in_corrupted=%lu in_empty=%lu out_null=%lu out_short=%lu "
+            "in_maxsize=%lu..%lu\n",
             tag, G(blocks), G(errors), G(first_error), G(first_error_block), G(last_error), G(last_n),
             G(min_n), G(max_n), G(oversize), G(swaps), G(in_ok), G(in_missing), G(in_nodata),
             G(in_size_bad), G(last_bad_size), G(in_offset_bad), G(last_bad_offset), G(in_stride_bad),
-            G(in_corrupted), G(in_empty), G(out_null), G(out_short));
+            G(in_corrupted), G(in_empty), G(out_null), G(out_short),
+            G(in_maxsize_min), G(in_maxsize_max));
 #undef G
 }
 
@@ -239,13 +248,30 @@ int main(int argc, char **argv) {
         &filter_events, NULL);
     const char *in_names[4] = { "in_a_FL", "in_a_FR", "in_b_FL", "in_b_FR" };
     const char *out_names[4] = { "out_1_FL", "out_1_FR", "out_2_FL", "out_2_FR" };
+    int buffer_bytes = getenv("SPIKE_BUFFER_BYTES") ? atoi(getenv("SPIKE_BUFFER_BYTES")) : 0;
+    uint8_t storage[1024];
+    struct spa_pod_builder pb = SPA_POD_BUILDER_INIT(storage, sizeof(storage));
+    const struct spa_pod *params[2];
+    uint32_t n_params = 0;
+    if (buffer_bytes > 0) {
+        params[0] = spa_pod_builder_add_object(&pb, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers,
+            SPA_PARAM_BUFFERS_buffers, SPA_POD_CHOICE_RANGE_Int(4, 2, 8),
+            SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(1),
+            SPA_PARAM_BUFFERS_size, SPA_POD_Int(buffer_bytes),
+            SPA_PARAM_BUFFERS_stride, SPA_POD_Int(sizeof(float)));
+        params[1] = spa_pod_builder_add_object(&pb, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta,
+            SPA_PARAM_META_type, SPA_POD_Id(SPA_META_Header),
+            SPA_PARAM_META_size, SPA_POD_Int(sizeof(struct spa_meta_header)));
+        n_params = 2;
+    }
+    fprintf(stderr, "buffer_bytes=%d\n", buffer_bytes);
     for (int i = 0; i < 4; i++) {
         in_ports[i] = pw_filter_add_port(filter, PW_DIRECTION_INPUT, PW_FILTER_PORT_FLAG_MAP_BUFFERS,
             sizeof(struct port), pw_properties_new(PW_KEY_FORMAT_DSP, "32 bit float mono audio",
-            PW_KEY_PORT_NAME, in_names[i], NULL), NULL, 0);
+            PW_KEY_PORT_NAME, in_names[i], NULL), n_params ? params : NULL, n_params);
         out_ports[i] = pw_filter_add_port(filter, PW_DIRECTION_OUTPUT, PW_FILTER_PORT_FLAG_MAP_BUFFERS,
             sizeof(struct port), pw_properties_new(PW_KEY_FORMAT_DSP, "32 bit float mono audio",
-            PW_KEY_PORT_NAME, out_names[i], NULL), NULL, 0);
+            PW_KEY_PORT_NAME, out_names[i], NULL), n_params ? params : NULL, n_params);
         if (!in_ports[i] || !out_ports[i]) { fprintf(stderr, "add_port failed\n"); return 1; }
     }
     if (pw_filter_connect(filter, PW_FILTER_FLAG_RT_PROCESS, NULL, 0) < 0) { fprintf(stderr, "connect failed\n"); return 1; }
