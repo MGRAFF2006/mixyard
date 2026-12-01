@@ -90,6 +90,11 @@ reaches the engine.
 
 ## Real-time input rules (R2)
 
+Each cycle the worker takes a port's newest queued input buffer and
+recycles older ones. A synchronous DSP port normally holds one. A backlog
+left from cycles the filter did not process would otherwise keep that one
+channel behind for good. Skipped buffers are logged to stderr.
+
 For each source, every channel port must deliver a complete chunk:
 `offset ≤ maxsize`, at least the cycle's frames within `maxsize - offset`, and
 neither `EMPTY` nor `CORRUPTED`. Oversized chunks are clamped to the cycle. If

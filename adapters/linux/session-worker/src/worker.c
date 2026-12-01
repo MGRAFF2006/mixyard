@@ -118,6 +118,7 @@ struct efilter {
     _Atomic int in_silenced[MXW_MAX_PORT_SPECS];  /* foreign-link guard */
     _Atomic int out_silenced[MXW_MAX_PORT_SPECS];
     _Atomic uint64_t xruns;
+    _Atomic uint64_t skipped_inputs; /* older queued input buffers recycled unread */
     _Atomic uint32_t rate;
     _Atomic int layout_bad;
     uint64_t next_position; /* data thread */
@@ -256,6 +257,7 @@ struct worker {
     struct guard guards[2 * MXW_MAX_PORT_SPECS];
     size_t n_guards;
     uint64_t xrun_base; /* xruns of filters already destroyed */
+    uint64_t logged_skips;
     uint64_t reported_xruns, last_xrun_report;
     uint32_t reported_rate;
 };
@@ -490,9 +492,26 @@ static size_t port_count(uint32_t node_id, bool out, bool monitor) {
 
 /* ------------------------------------------------------------ data thread -- */
 
+/* Newest input buffer of a port; older queued ones are recycled. Normally a
+ * synchronous DSP port holds one, but if more queued up (cycles the filter
+ * did not process, e.g. during startup) taking only the oldest would leave
+ * that port, and only that channel, behind for good (seen on 1.4.11 as a
+ * permanent 2-quantum skew between FL and FR). */
+static struct pw_buffer *newest_input(struct port_data *port) {
+    struct pw_buffer *b = NULL, *next;
+    while ((next = pw_filter_dequeue_buffer(port)) != NULL) {
+        if (b) {
+            pw_filter_queue_buffer(port, b);
+            atomic_fetch_add_explicit(&port->f->skipped_inputs, 1, memory_order_relaxed);
+        }
+        b = next;
+    }
+    return b;
+}
+
 /* Returns true when the port delivered a complete chunk for this cycle. */
 static bool read_port(struct port_data *port, float *dst, uint32_t stride, uint32_t frames) {
-    struct pw_buffer *b = pw_filter_dequeue_buffer(port);
+    struct pw_buffer *b = newest_input(port);
     if (!b) return false;
     struct spa_data *d = &b->buffer->datas[0];
     uint32_t flags = d->chunk->flags;
@@ -557,7 +576,7 @@ static void silence_outputs(struct efilter *f, uint32_t frames) {
 static void drain_inputs(struct efilter *f) {
     for (size_t s = 0; s < f->n_in; s++)
         for (uint32_t c = 0; c < f->in_specs[s].channels; c++) {
-            struct pw_buffer *b = pw_filter_dequeue_buffer(f->in_ports[s][c]);
+            struct pw_buffer *b = newest_input(f->in_ports[s][c]);
             if (b) pw_filter_queue_buffer(f->in_ports[s][c], b);
         }
 }
@@ -1865,6 +1884,11 @@ static void check_filter_health(void) {
         char m[64];
         snprintf(m, sizeof m, "engine process failed (%d)", atomic_load(&g->failed));
         fatal("engine-failed", m);
+    }
+    uint64_t skips = atomic_load_explicit(&f->skipped_inputs, memory_order_relaxed);
+    if (skips != W.logged_skips) {
+        fprintf(stderr, "input backlog: %llu older input buffer(s) skipped so far\n", (unsigned long long)skips);
+        W.logged_skips = skips;
     }
     uint64_t x = W.xrun_base + atomic_load_explicit(&f->xruns, memory_order_relaxed);
     uint64_t now = now_ms();
