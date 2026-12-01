@@ -161,18 +161,21 @@ This holds from the moment the filter exists. Policing is reactive: the
 worker destroys a foreign link as soon as the registry announces it, so a
 few cycles may pass through first. A *port group* is all ports of one
 endpoint key on one node: a filter input (source key), a filter output
-(output key), a virtual microphone's input, or a virtual sink's input.
+(output key), a virtual microphone's input, a virtual microphone's output,
+or a virtual sink's input.
 When the worker has removed a foreign link at the same port group 3 times
 within 10 s (a patchbay fighting Mixyard), it latches silencing for that
 key until no foreign link has existed there for 1 s:
 
-- filter output: the output's ports are written as silence, which also
-  silences its virtual microphone;
+- filter output, or a virtual microphone's output (links to an
+  `Audio/Sink`): the filter output's ports for that key are written as
+  silence, which also silences its virtual microphone;
 - filter input, or a feedback link into a virtual sink: that source is
   processed as missing input (silence);
 - virtual microphone input: the microphone is a server-side node, so the
   worker cannot silence foreign audio mixed into it; such links are only
-  removed on sight, and the endpoint reports the error.
+  removed on sight, the endpoint reports the error, and the filter output
+  for that key is not silenced.
 
 The latch is keyed by endpoint key and survives a filter rebuild. The
 affected endpoint reports state `error` with `reason: "foreign-link"`.
@@ -221,11 +224,19 @@ worker restart and a runtime restart.
   retargets the output (via `audio-apply` after a draft, profile load or
   undo), a new serial or a different device voids it; editing the draft
   alone does not.
+- **One audio mutation at a time.** The runtime serializes `audio-apply`,
+  `audio-set`, `mic-consent`, `arm-output` and `audio-stop`: each one runs
+  to completion (worker reply, timeout or kill) before the next starts, so
+  voiding is always evaluated against settled consent and arming state.
 - **Grants only on the applied config.** The runtime accepts a grant or an
-  arm only while no `apply` is outstanding and `appliedRevision ==
-  desiredRevision`; otherwise it returns `apply-pending` and sends nothing.
-  After an `apply-timeout` no grant or arm is possible until an `apply`
-  succeeds.
+  arm only while `appliedRevision == desiredRevision`; otherwise it returns
+  `apply-pending` and sends nothing. After an `apply-timeout` (of an
+  `apply` or a `control`) no grant or arm is possible until a later
+  `apply` or `control` succeeds. Clients may retry `apply-pending`.
+- Consent and arming are bound to the device, not to what flows: a config
+  that changes which mix an armed output plays, or where a consented mic is
+  routed, keeps them. That risk is carried by the sensitive-path review of
+  `audio-apply`.
   Without valid arming no link to a real sink exists; the mix still runs.
   Disarming removes the link before the reply.
 - Grant, revoke, arm and disarm all use the worker's `links` op. The worker
@@ -270,7 +281,7 @@ worker restart and a runtime restart.
 | `backendAvailable` | The worker is running, connected to the session and passed the probe. |
 | `backendReason` | When not available: `idle`, `starting`, `stopped`, `restarting`, `failed`, `buggy-libpipewire`, `unsupported-rate`, `no-session`, `not-available-in-preview`. |
 | `desiredRevision` | Config revision the runtime **accepted** for apply. |
-| `appliedRevision` | Config revision the worker acknowledged as processed by the audio thread; null when not running. |
+| `appliedRevision` | Config revision the worker acknowledged as processed by the audio thread, through an `apply` or a `control` reply; null when not running. |
 | `audioApplied` | Running, `appliedRevision == desiredRevision`, and no endpoint is `binding-mismatch`, `ambiguous`, `unsupported-layout` or `error`. Endpoints that are intentionally silent (`needs-consent`, `disarmed`) or `missing` do not make it false; they are listed per endpoint. |
 | `endpointCounts` | Counts per endpoint state (fits the 8 KiB frame). |
 | `micCaptureActive` | A capture link from a real mic exists. |
@@ -367,9 +378,9 @@ Requests gain an optional `args` object. New commands:
 | `arm-output` | `outputId`, `armed` | arming state after links changed |
 | `audio-levels` | — | per-output `{key, peak, rms}` since the last call (≤ 1 MiB) |
 
-Errors: `backend-unavailable`, `stale-revision`, `review-required`, `apply-pending`,
-`needs-consent`, `binding-mismatch`, `worker-failed`, `no-draft`,
-`unknown-endpoint`, `duplicate-endpoint`, `unsupported-rate`,
+Errors: `backend-unavailable`, `stale-revision`, `review-required`,
+`apply-pending`, `needs-consent`, `binding-mismatch`, `worker-failed`,
+`no-draft`, `unknown-endpoint`, `duplicate-endpoint`, `unsupported-rate`,
 `malformed-request`.
 
 ### Worker protocol v1 (W1 ⇄ W3)
@@ -423,7 +434,9 @@ Worker → runtime:
   (for `control`: `mx_host_control_applied_v1` reached the batch's sequence).
   If that does not happen within 2 s: `{"reply":N,"ok":false,"code":"apply-timeout"}`.
 - `{"reply":N,"ok":true,"failed":[{"key":K,"code":C}]}` for `links`
-  (`failed` lists keys whose link could not be created; may be empty).
+  (`failed` lists keys whose link could not be created, with code
+  `missing`, `binding-mismatch`, `unsupported-layout` or `error`; may be
+  empty).
 - `{"reply":N,"ok":true}` for `stop`.
 - `{"reply":N,"ok":true,"levels":[{"key":K,"peak":P,"rms":R}]}`.
 - `{"reply":N,"ok":false,"code":C,"message":M}`.
@@ -490,10 +503,12 @@ Worker → runtime:
    retargeted; foreign links from a filter output or a virtual mic to a real
    sink, into the filter or a virtual mic, and Mixyard-to-Mixyard feedback
    links are destroyed on sight, and one removed 3 times within 10 s at a
-   filter port or virtual sink silences that key (virtual-mic inputs are
-   removed on sight only); a new config that retargets an armed output or
+   filter port, a virtual-mic output or a virtual sink silences that key
+   (virtual-mic inputs are removed on sight only); a new config that retargets an armed output or
    changes a consented source removes the old link before the apply; a grant
    or arm while an apply is pending or timed out returns `apply-pending`;
+   an `audio-apply` sent while an arm is in flight leaves no link to the
+   old device;
    `audio-set` on a draft with routing changes returns `review-required`;
    while non-Mixyard hardware exists, no Mixyard node becomes the default sink
    or source.
