@@ -18,8 +18,9 @@ and their `#[path]`/`include_*` support directories. A new or unmapped test or
 support path matches only catch-alls and runs every lane. Prefix families such
 as `tests/runtime*.rs` deliberately claim new files of that name; the all-test
 lanes still compile and run them. `TestMapping` in `test_select_linux_fixtures.py`
-parses the lane actions and fails when a lane uses a test file it does not
-match. `src/` stays all-lane: the root library, bins and `#[path]`-included
+parses the lanes' cargo commands (plus two pinned non-cargo readers) and fails
+when a lane uses a test target or support file it does not match. Mapping a new
+test file is optional; until then it runs every lane. `src/` stays all-lane: the root library, bins and `#[path]`-included
 sources reach nearly every Rust lane under several feature and target sets.
 
 Individual workflow dispatch entrypoints retain their original jobs. Mixed

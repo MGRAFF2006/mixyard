@@ -204,13 +204,15 @@ class TestMapping(unittest.TestCase):
         self.assertIn('runtime-lifecycle',
                       selection.select(['tests/runtime_support/native_helper.rs'], CONFIG))
 
-    def test_every_existing_test_file_narrows(self):
+    def test_every_existing_test_file_narrows_or_runs_every_lane(self):
+        # A new test file need not be mapped: unmapped paths fall back to all lanes,
+        # so adding one never fails CI here; mapping it later only saves runner time.
         for path in sorted((REPO / 'tests').rglob('*')):
             if path.is_file():
                 relative = path.relative_to(REPO).as_posix()
                 with self.subTest(path=relative):
-                    self.assertTrue(selection.mapped_test(relative, CONFIG))
-                    self.assertNotEqual(selection.select([relative], CONFIG), set(CONFIG))
+                    selected = selection.select([relative], CONFIG)
+                    self.assertEqual(selection.mapped_test(relative, CONFIG), selected != set(CONFIG))
 
     def test_specific_test_files_select_their_users_and_all_test_lanes(self):
         every_test = {'automation-automation', 'automation-settings-settings', 'context-observers',
