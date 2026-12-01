@@ -17,11 +17,16 @@
 //! - `object.serial` may be a JSON number or a decimal string (pw-dump differs
 //!   across releases). An eligible, unambiguous node whose serial is anything
 //!   else fails the whole resolve: the dump format is not what we understand.
+//! - A `bluez5.loopback` placeholder or a node in error state is never
+//!   eligible: linking a placeholder can switch a headset profile
+//!   (adapters/linux/README.md). A want that only matches one is `Missing`.
 //! - Only eligible device nodes matter. App streams with any role,
 //!   `bluez5.loopback` nodes, nodes in error state, nodes without a media
 //!   class or with an unusable name are ignored, never an error, even though
 //!   full-graph inventory discovery refuses some of them.
-use super::super::discovery::{self, identity, is, owned, MAX_DUMP, MAX_OBJECTS};
+use super::super::discovery::{
+    self, identity, is, ordinary_media_role, owned, MAX_DUMP, MAX_OBJECTS,
+};
 use super::super::inventory::{Options, MAX_ENTRIES, MAX_ID_BYTES};
 use super::super::inventory_json::Unique;
 use serde_json::{Map, Value};
@@ -55,7 +60,8 @@ pub enum Bound {
     /// Exactly one eligible node. The worker links only if the node with this
     /// serial still has this name and class.
     Ready { node_serial: u64, node_name: String },
-    /// No eligible node with that name (absent, wrong class or Mixyard-owned).
+    /// No eligible node with that name (absent, wrong class, Mixyard-owned,
+    /// a `bluez5.loopback` placeholder or in error state).
     Missing,
     /// Several eligible nodes share the name; binding refuses to guess.
     Ambiguous,
@@ -65,6 +71,9 @@ pub enum Bound {
 /// kills and reaps the `pw-dump` child.
 pub trait Resolve {
     /// `Ok(None)` while pending, then `Ok(Some(results))` in `wants` order.
+    /// `Err` means the resolve failed as a whole (capture failed, snapshot
+    /// over its bounds, or a wanted node's serial unusable; see [`resolve`]).
+    /// Treat it as "binding unknown", never as every endpoint missing.
     fn poll(&mut self) -> Result<Option<Vec<Bound>>>;
 }
 
@@ -115,6 +124,8 @@ struct Node<'a> {
     class: Option<&'a str>,
     serial: Option<u64>,
     owned: bool,
+    /// `bluez5.loopback` placeholder or error state: never linked.
+    unlinkable: bool,
     props: &'a Map<String, Value>,
 }
 
@@ -142,8 +153,13 @@ fn nodes(dump: &Value) -> Result<Vec<Node<'_>>> {
         let Some(Ok(name)) = props.get("node.name").map(identity) else {
             continue;
         };
+        // Any loopback value but false counts as a placeholder (fail safe).
+        let placeholder = props
+            .get("bluez5.loopback")
+            .is_some_and(|v| *v != Value::Bool(false) && *v != "false");
         nodes.push(Node {
             owned: owned(props),
+            unlinkable: placeholder || object["info"]["state"] == "error",
             class: props.get("media.class").and_then(Value::as_str),
             serial: props.get("object.serial").and_then(serial),
             name,
@@ -175,6 +191,13 @@ fn parse(dump: &[u8]) -> Result<Value> {
 }
 
 /// Pure binding: one snapshot, results in `wants` order.
+///
+/// `Err` fails the whole resolve, not one endpoint: the snapshot is not JSON,
+/// exceeds its bounds, or the single eligible node for some want has a
+/// missing or non-integer `object.serial`. `Bound` has no per-endpoint error,
+/// and a real pw-dump always emits a serial, so 0.1 accepts that one broken
+/// wanted node blocks the others. Callers report a failed resolve, never
+/// "all missing".
 pub fn resolve(dump: &[u8], wants: &[(Kind, String)]) -> Result<Vec<Bound>> {
     check_wants(wants)?;
     let dump = parse(dump)?;
@@ -185,9 +208,9 @@ pub fn resolve(dump: &[u8], wants: &[(Kind, String)]) -> Result<Vec<Bound>> {
             let Some(name) = uid.strip_prefix(DEVICE_UID_PREFIX) else {
                 return Ok(Bound::Missing);
             };
-            let mut eligible = nodes
-                .iter()
-                .filter(|n| !n.owned && n.name == name && n.class == Some(kind.media_class()));
+            let mut eligible = nodes.iter().filter(|n| {
+                !n.owned && !n.unlinkable && n.name == name && n.class == Some(kind.media_class())
+            });
             match (eligible.next(), eligible.next()) {
                 (None, _) => Ok(Bound::Missing),
                 (Some(_), Some(_)) => Ok(Bound::Ambiguous),
@@ -208,13 +231,20 @@ pub fn resolve(dump: &[u8], wants: &[(Kind, String)]) -> Result<Vec<Bound>> {
 /// the Mixyard sink created for that source. Returns `(stream serial, sink
 /// node.name)` for every playback stream (`Stream/Output/Audio`, not
 /// Mixyard-owned) whose exact `application.id` matches, in snapshot order.
+/// Only streams with an ordinary media role (the inventory allowlist) move:
+/// a call (`Communication`, unknown or absent role) from the same app is
+/// never pushed into a mix, since it needs a call-return group.
 /// Matching uses `application.id` only, the identity the inventory reports;
 /// `application.process.binary` is a different namespace and is not used.
-/// A move is returned only when the target is a present Mixyard-owned
-/// `Audio/Sink` with that unique name, and an `applicationId` listed with
+/// A move is returned only when the target is a present `Audio/Sink` with
+/// that unique name whose `mixyard.owner` is this runtime's `instance`, and an `applicationId` listed with
 /// two different sinks moves nothing. Streams already targeting the sink by
 /// name or serial are skipped. Nothing is executed here.
-pub fn app_stream_moves(dump: &[u8], apps: &[(String, String)]) -> Result<Vec<(u64, String)>> {
+pub fn app_stream_moves(
+    dump: &[u8],
+    instance: &str,
+    apps: &[(String, String)],
+) -> Result<Vec<(u64, String)>> {
     if apps.len() > MAX_ENTRIES
         || apps
             .iter()
@@ -227,9 +257,11 @@ pub fn app_stream_moves(dump: &[u8], apps: &[(String, String)]) -> Result<Vec<(u
     // applicationId -> target sink, or None when listed with conflicting sinks.
     let mut targets: BTreeMap<&str, Option<(&str, u64)>> = BTreeMap::new();
     for (app, sink) in apps {
-        let mut sinks = nodes
-            .iter()
-            .filter(|n| n.owned && n.name == *sink && n.class == Some("Audio/Sink"));
+        let mut sinks = nodes.iter().filter(|n| {
+            n.props.get("mixyard.owner").and_then(Value::as_str) == Some(instance)
+                && n.name == *sink
+                && n.class == Some("Audio/Sink")
+        });
         let target = match (sinks.next(), sinks.next()) {
             (Some(node), None) => node.serial.map(|serial| (sink.as_str(), serial)),
             _ => None,
@@ -240,10 +272,9 @@ pub fn app_stream_moves(dump: &[u8], apps: &[(String, String)]) -> Result<Vec<(u
         }
     }
     let mut moves = Vec::new();
-    for node in nodes
-        .iter()
-        .filter(|n| !n.owned && n.class == Some("Stream/Output/Audio"))
-    {
+    for node in nodes.iter().filter(|n| {
+        !n.owned && n.class == Some("Stream/Output/Audio") && ordinary_media_role(n.props)
+    }) {
         let (Some(serial), Some(app)) = (node.serial, node.props.get("application.id")) else {
             continue;
         };
@@ -566,6 +597,8 @@ mod tests {
             json!({"id":207,"type":"PipeWire:Interface:Node","info":{"props":{
                 "node.name":3.5,"media.class":"Audio/Sink"}}}),
             json!({"id":208,"type":"PipeWire:Interface:Node","info":{"props":"oops"}}),
+            json!({"id":210,"type":"PipeWire:Interface:Node","info":{"state":"running","props":{
+                "node.name":"badserial","media.class":"Audio/Source","object.serial":"nope"}}}),
             json!({"id":209,"type":"PipeWire:Interface:Port","info":{"props":{"node.id":999}}}),
             json!(1),
             json!(null),
@@ -573,7 +606,7 @@ mod tests {
         let wants = [
             (Kind::Capture, uid(MIC)),
             (Kind::Playback, uid(SPEAKERS)),
-            (Kind::Capture, uid("broken")), // its only eligible node has a bad serial
+            (Kind::Capture, uid("badserial")), // its only eligible node has a bad serial
         ];
         assert_eq!(
             resolve(&bytes(&g), &wants[..2]).unwrap(),
@@ -593,6 +626,16 @@ mod tests {
             resolve(&bytes(&g), &wants),
             Err("session-snapshot-invalid-object-serial")
         );
+        // Error-state and loopback nodes are not eligible, so their bad
+        // serials cannot fail a resolve either.
+        let wants = [
+            (Kind::Capture, uid("broken")),
+            (Kind::Playback, uid("bluez_output.loop")),
+        ];
+        assert_eq!(
+            resolve(&bytes(&g), &wants).unwrap(),
+            vec![Bound::Missing, Bound::Missing]
+        );
         // Unusable names never match, not even an identical want.
         let wants = [
             (Kind::Capture, uid("bad\nname")),
@@ -601,6 +644,47 @@ mod tests {
         assert_eq!(
             resolve(&bytes(&g), &wants).unwrap(),
             vec![Bound::Missing, Bound::Missing]
+        );
+    }
+
+    #[test]
+    fn loopback_placeholders_and_error_nodes_are_never_bound() {
+        // Linking a bluez5.loopback placeholder can switch a headset profile
+        // (adapters/linux/README.md); an error-state node cannot carry audio.
+        for (key, value) in [
+            ("bluez5.loopback", json!(true)),
+            ("bluez5.loopback", json!("true")),
+            ("bluez5.loopback", json!("unexpected")),
+        ] {
+            let mut g = session();
+            g[3]["info"]["props"][key] = value.clone();
+            assert_eq!(
+                resolve(&bytes(&g), &[(Kind::Playback, uid(SPEAKERS))]).unwrap(),
+                vec![Bound::Missing],
+                "{value}"
+            );
+        }
+        let mut g = session();
+        g[2]["info"]["state"] = json!("error");
+        assert_eq!(
+            resolve(&bytes(&g), &[(Kind::Capture, uid(MIC))]).unwrap(),
+            vec![Bound::Missing]
+        );
+        // Explicitly not a loopback still binds, and a placeholder next to
+        // the real device neither binds nor makes it ambiguous.
+        let mut g = session();
+        g[3]["info"]["props"]["bluez5.loopback"] = json!(false);
+        let mut placeholder = node(90, json!(9000), SPEAKERS, "Audio/Sink");
+        placeholder["info"]["props"]["bluez5.loopback"] = json!(true);
+        let mut failed = node(91, json!(9100), SPEAKERS, "Audio/Sink");
+        failed["info"]["state"] = json!("error");
+        g.as_array_mut().unwrap().extend([placeholder, failed]);
+        assert_eq!(
+            resolve(&bytes(&g), &[(Kind::Playback, uid(SPEAKERS))]).unwrap(),
+            vec![Bound::Ready {
+                node_serial: 2911,
+                node_name: SPEAKERS.into()
+            }]
         );
     }
 
@@ -620,7 +704,8 @@ mod tests {
     fn stream(id: u64, serial: u64, app: &str) -> Value {
         json!({"id":id,"type":"PipeWire:Interface:Node","info":{"props":{
             "node.name":format!("{app}-stream"),"media.class":"Stream/Output/Audio",
-            "application.id":app,"application.process.binary":"bin","object.serial":serial}}})
+            "application.id":app,"application.process.binary":"bin","media.role":"Music",
+            "object.serial":serial}}})
     }
 
     #[test]
@@ -644,18 +729,22 @@ mod tests {
         ]);
         let apps = vec![("org.example.Player".to_string(), sink.to_string())];
         assert_eq!(
-            app_stream_moves(&bytes(&g), &apps).unwrap(),
+            app_stream_moves(&bytes(&g), "default", &apps).unwrap(),
             vec![(1010, sink.to_string())]
         );
         // Binary names are not identity.
         let apps = vec![("bin".to_string(), sink.to_string())];
-        assert!(app_stream_moves(&bytes(&g), &apps).unwrap().is_empty());
+        assert!(app_stream_moves(&bytes(&g), "default", &apps)
+            .unwrap()
+            .is_empty());
         // Target absent, or a non-owned sink with that name: no move.
         let apps = vec![(
             "org.example.Player".to_string(),
             "mixyard.default.sink.other".to_string(),
         )];
-        assert!(app_stream_moves(&bytes(&g), &apps).unwrap().is_empty());
+        assert!(app_stream_moves(&bytes(&g), "default", &apps)
+            .unwrap()
+            .is_empty());
         let mut g2 = g.clone();
         g2[0]["info"]["props"]
             .as_object_mut()
@@ -663,7 +752,9 @@ mod tests {
             .remove("mixyard.owner");
         g2[0]["info"]["props"]["node.name"] = json!("fake.sink");
         let apps = vec![("org.example.Player".to_string(), "fake.sink".to_string())];
-        assert!(app_stream_moves(&bytes(&g2), &apps).unwrap().is_empty());
+        assert!(app_stream_moves(&bytes(&g2), "default", &apps)
+            .unwrap()
+            .is_empty());
         // One applicationId listed with two sinks moves nothing.
         let mut other = node(110, json!(1100), "mixyard.default.sink.chat", "Audio/Sink");
         other["info"]["props"]["mixyard.owner"] = json!("default");
@@ -676,6 +767,107 @@ mod tests {
                 "mixyard.default.sink.chat".to_string(),
             ),
         ];
-        assert!(app_stream_moves(&bytes(&g3), &apps).unwrap().is_empty());
+        assert!(app_stream_moves(&bytes(&g3), "default", &apps)
+            .unwrap()
+            .is_empty());
+        // Only this instance's sinks are targets: another instance's sink, or
+        // a mixyard.-named sink without the owner property, moves nothing.
+        let apps = vec![("org.example.Player".to_string(), sink.to_string())];
+        assert!(app_stream_moves(&bytes(&g), "other", &apps)
+            .unwrap()
+            .is_empty());
+        let mut g4 = g.clone();
+        g4[0]["info"]["props"]
+            .as_object_mut()
+            .unwrap()
+            .remove("mixyard.owner");
+        assert!(app_stream_moves(&bytes(&g4), "default", &apps)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn start_resolve_reads_the_bounded_pw_dump_child_and_fails_closed() {
+        // The process path shares discovery's pw-dump job: pending until the
+        // helper exits cleanly, then results; failures and stalls are Err.
+        use std::{
+            fs,
+            os::unix::fs::PermissionsExt,
+            thread,
+            time::{Duration, Instant},
+        };
+        let directory =
+            std::env::temp_dir().join(format!("mixyard-session-resolve-{}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let (helper, dump) = (directory.join("pw-dump"), directory.join("dump.json"));
+        fs::write(&dump, bytes(&session())).unwrap();
+        let script = |body: &str| {
+            fs::write(&helper, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+        };
+        let options = Options {
+            fixture_helper: Some(helper.clone()),
+        };
+        let wants = vec![(Kind::Capture, uid(MIC)), (Kind::Playback, uid("gone"))];
+        let run = || {
+            let mut job = start_resolve_with(&options, wants.clone()).unwrap();
+            loop {
+                match job.poll() {
+                    Ok(None) => thread::sleep(Duration::from_millis(5)),
+                    result => return result,
+                }
+            }
+        };
+        script(&format!("cat '{}'", dump.display()));
+        assert_eq!(
+            run().unwrap().unwrap(),
+            vec![
+                Bound::Ready {
+                    node_serial: 52,
+                    node_name: MIC.into()
+                },
+                Bound::Missing
+            ]
+        );
+        for body in [
+            "exit 1",
+            "echo warning >&2",
+            "printf '['",
+            "sleep 30 & wait",
+        ] {
+            script(body);
+            let start = Instant::now();
+            assert!(run().is_err(), "{body}");
+            assert!(start.elapsed() < Duration::from_secs(2), "{body}");
+        }
+        assert!(
+            start_resolve_with(&options, vec![(Kind::Capture, uid(MIC)); MAX_WANTS + 1]).is_err()
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn call_streams_are_never_moved_into_a_mix() {
+        // A browser routed as an `app` source may also carry a call; the call
+        // needs a call-return group, so only ordinary media roles move.
+        let sink = "mixyard.default.sink.music";
+        let mut owned = node(100, json!(1000), sink, "Audio/Sink");
+        owned["info"]["props"]["mixyard.owner"] = json!("default");
+        let app = "org.example.Browser";
+        let mut call = stream(101, 1010, app);
+        call["info"]["props"]["media.role"] = json!("Communication");
+        let mut unknown = stream(102, 1020, app);
+        unknown["info"]["props"]["media.role"] = json!("Phone");
+        let mut absent = stream(103, 1030, app);
+        absent["info"]["props"]
+            .as_object_mut()
+            .unwrap()
+            .remove("media.role");
+        let g = json!([owned, call, unknown, absent, stream(104, 1040, app)]);
+        let apps = vec![(app.to_string(), sink.to_string())];
+        assert_eq!(
+            app_stream_moves(&bytes(&g), "default", &apps).unwrap(),
+            vec![(1040, sink.to_string())]
+        );
     }
 }

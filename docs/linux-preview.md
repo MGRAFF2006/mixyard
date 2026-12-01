@@ -164,9 +164,16 @@ Resolve rules in detail (`src/runtime/linux_preview/session.rs`):
 - A node with the right name and another media class is not eligible, so the
   endpoint is `missing`. Ambiguity counts eligible nodes only: a source and a
   sink sharing one name each bind to their own class.
+- A `bluez5.loopback` placeholder or a node in error state is never
+  eligible (linking a placeholder can switch a headset profile), so a want
+  that only matches one is `missing`.
 - `object.serial` is accepted as a JSON integer or a decimal string (pw-dump
   differs between releases). If the single eligible node has no serial or a
-  non-integer one, the whole resolve fails instead of guessing.
+  non-integer one, the whole resolve fails instead of guessing; the runtime
+  reports a failed resolve, not every endpoint missing.
+- The optional `target.object` helper moves only playback streams with an
+  ordinary media role (the inventory allowlist), never calls, and only into
+  a sink whose `mixyard.owner` is this runtime instance.
 - The snapshot is bounded like inventory: at most 4 MiB and 8192 objects,
   duplicate keys rejected; oversized input is rejected, never truncated.
   Within it, unknown fields and malformed or unrelated objects are ignored.

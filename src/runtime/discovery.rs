@@ -195,6 +195,22 @@ pub(super) fn owned(p: &Map<String, Value>) -> bool {
         .is_some_and(|name| name.starts_with("mixyard."))
         || p.contains_key("mixyard.owner")
 }
+/// A playback stream whose `media.role` is ordinary media. Communication,
+/// unknown and absent roles need a trusted call-return group, so neither
+/// inventory nor stream moves treat them as plain `app` audio.
+pub(super) fn ordinary_media_role(p: &Map<String, Value>) -> bool {
+    p.get("media.role").is_some_and(|v| {
+        v == "Music"
+            || v == "Movie"
+            || v == "Game"
+            || v == "Notification"
+            || v == "Production"
+            || v == "Accessibility"
+            || v == "Animation"
+            || v == "Event"
+            || v == "Test"
+    })
+}
 pub(super) fn is(v: &Value, kind: &str) -> bool {
     v["type"]
         .as_str()
@@ -436,17 +452,7 @@ fn decode(bytes: &[u8], evidence: Evidence) -> Result<Inventory> {
             let selector = if class == "Audio/Source" {
                 Selector::Mic { device_uid: uid }
             } else {
-                if !p.get("media.role").is_some_and(|v| {
-                    v == "Music"
-                        || v == "Movie"
-                        || v == "Game"
-                        || v == "Notification"
-                        || v == "Production"
-                        || v == "Accessibility"
-                        || v == "Animation"
-                        || v == "Event"
-                        || v == "Test"
-                }) {
+                if !ordinary_media_role(p) {
                     return Err("discovery-stream-role-needs-trusted-call-return-group");
                 }
                 Selector::App {
