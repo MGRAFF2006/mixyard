@@ -744,7 +744,8 @@ impl<S: Sample> TypedProcessor<S> {
             self.clear_storage();
         }
         self.mix_stage_open = result.is_ok();
-        self.levels_pending = true;
+        // Only rendered frames advance gain ramps.
+        self.levels_pending = result.is_ok();
         result
     }
 

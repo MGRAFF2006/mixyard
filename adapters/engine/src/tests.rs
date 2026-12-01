@@ -1265,3 +1265,49 @@ fn silence_mode_keeps_invalid_input_and_authority_terminal() {
     value["missingInput"] = json!("drop");
     rejected(value);
 }
+
+#[test]
+fn silence_mode_resumes_a_source_whose_stamps_trail_the_engine() {
+    // Source capture times may trail the engine's by more than one block
+    // (here 120 us against 50 us blocks); a silent gap must not turn the
+    // next real buffer into a time regression.
+    const LAG: u64 = 120_000;
+    let host = silence_mode();
+    let shared = dc(FRAMES, 0.8);
+    let mut feed = Feed::new(&host);
+    for present in [true, true, true, false, false, true, true, false, true] {
+        let s = feed.stamp();
+        let missing = MxInput {
+            bytes: ptr::null(),
+            byte_count: 0,
+            encoding: 0,
+            sample_rate_hz: 0,
+            channels: 0,
+            stamp: MxStamp::default(),
+        };
+        let mut input = [missing; 3];
+        if present {
+            input[2] = MxInput {
+                bytes: shared.as_ptr(),
+                byte_count: shared.len(),
+                encoding: 2,
+                sample_rate_hz: 48_000,
+                channels: 2,
+                stamp: MxStamp {
+                    captured_ns: s.captured_ns.saturating_sub(LAG),
+                    ..s
+                },
+            };
+        }
+        assert_eq!(
+            unsafe { mx_host_process(host.0, s.captured_ns, s, FRAMES, input.as_ptr(), 3) },
+            MX_OK,
+            "sequence {}",
+            s.sequence
+        );
+        feed.sequence += 1;
+        feed.frame += FRAMES as u64;
+        let expected = if present { 0.8 } else { 0.0 };
+        assert_eq!(output(&host, 0), vec![expected; FRAMES * 2]);
+    }
+}

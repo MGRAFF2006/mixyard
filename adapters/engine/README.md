@@ -50,14 +50,16 @@ available through explicit budgets and the original offline DSP API, without
 quality reduction. Creation/destruction and graph replacement stay off callbacks.
 
 Each process call has one exclusive graph owner. Apart from the live control
-functions below, the context is neither a SPSC nor a thread-safe service. Native capture/render threads need their own
-proper bounded handoff; external control records cancellation then the graph
-owner calls revoke, or first quiesces processing. Do not alias input PCM with
-host/output storage. Borrowed output pointers expire at the next process,
-revoke or destroy. Expected process, output, failure and revoke paths perform no
-heap operations, locks or I/O. Destruction frees storage only after native users
-quiesce. In the default `"terminal"` missing-input mode, missing selected sources
-become fresh silence and terminally close that source; resuming requires fresh host/generation admission, not stale PCM replay.
+functions below, the context is neither a SPSC nor a thread-safe service.
+Native capture/render threads need their own proper bounded handoff; external
+control records cancellation then the graph owner calls revoke, or first
+quiesces processing. Do not alias input PCM with host/output storage. Borrowed
+output pointers expire at the next process, revoke or destroy. Expected process,
+output, failure and revoke paths perform no heap operations, locks or I/O.
+Destruction frees storage only after native users quiesce. In the default
+`"terminal"` missing-input mode, missing selected sources become fresh silence
+and terminally close that source; resuming requires fresh host/generation
+admission, not stale PCM replay.
 When a selected source is lost, derived mix/output effect histories are discarded
 before current authorized sources are processed, so a lost source cannot reappear
 later through a delay/FIR tail. This does not reactivate the source or grant new
@@ -71,7 +73,9 @@ graphs where an input routinely has no buffer for a few cycles, for example
 during PipeWire link setup: NULL/0 is silence for that cycle only. Zeros pass
 through the source's own clock and DSP path under the engine stamp, the source
 stays admitted and the next present buffer resumes it without new admission.
-Its own DSP tail decays naturally. Invalid input stays terminal in both modes:
+A silent cycle keeps the source's last capture time, so a source whose stamps
+trail the engine's is still accepted when it returns. Its own DSP tail decays
+naturally. Invalid input stays terminal in both modes:
 NULL with a length, wrong byte count/encoding/rate/channels, non-finite samples,
 stale or expired stamps, or data for an unresolved slot. Adapters must turn
 EMPTY, short or corrupt chunks into NULL/0 themselves.

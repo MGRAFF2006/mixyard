@@ -112,7 +112,7 @@ void mx_host_revoke(mx_host*);
  * so mix headroom holds on every frame. No lock/allocation/I/O on process. */
 int mx_host_control_v1(mx_host*, const uint8_t* json, size_t length, uint64_t* sequence,
                        char* error, size_t error_capacity);
-/* Any thread. Newest control sequence that a successful process call used and
+/* Any thread, never concurrently with destroy. Newest control sequence that a successful process call used and
  * the engine first_frame of that block; 0/0 before any. A worker acknowledges
  * sequence S as applied once *sequence >= S. MX_INVALID for null arguments. */
 int mx_host_control_applied_v1(const mx_host*, uint64_t* sequence, uint64_t* first_frame);

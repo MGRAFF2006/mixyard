@@ -231,6 +231,9 @@ struct Source {
     clock: clock::RateAdapter<f64>,
     effect: Option<Effect>,
     lost: bool,
+    /// Capture time of the last cycle pushed into `clock`; a silent cycle
+    /// reuses it so a lagging source's next real stamp is still accepted.
+    last_capture: u64,
 }
 struct Output {
     queue: worker::Queue<f64>,
@@ -572,6 +575,7 @@ impl Graph {
                 clock,
                 effect,
                 lost: false,
+                last_capture: 0,
             }));
         }
         let mut mix_effects = Vec::new();
@@ -786,10 +790,16 @@ impl Graph {
             let count = frames * spec.channels.len();
             let source_stamp = if missing {
                 // MissingInput::Silence: this cycle is silence under the
-                // engine's own stamp, through the same clock/effect path, so
-                // the source continues next cycle without new admission.
+                // engine's sequence, frame and deadline, through the same
+                // clock/effect path, so the source continues next cycle
+                // without new admission. The capture time stays the source's
+                // last one: never later than now, and never ahead of a source
+                // whose stamps trail the engine's.
                 source.decoded[..count].fill(0.0);
-                stamp
+                MxStamp {
+                    captured_ns: source.last_capture,
+                    ..stamp
+                }
             } else {
                 if input.encoding != spec.encoding.code()
                     || input.sample_rate_hz != spec.sample_rate_hz
@@ -824,6 +834,7 @@ impl Graph {
                 .clock
                 .push(now, source_stamp.clock(), frames, &source.decoded[..count])
                 .map_err(|_| MX_STALE)?;
+            source.last_capture = source_stamp.captured_ns;
             source
                 .clock
                 .render(
