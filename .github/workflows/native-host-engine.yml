@@ -8,6 +8,8 @@ name: Canonical native host ABI
     - adapters/engine/**
     - src/audio.rs
     - src/dsp/live.rs
+    - src/session_plan.rs
+    - src/session_plan/**
     - tests/audio_host.rs
     - .github/workflows/native-host-engine.yml
   pull_request:
@@ -15,6 +17,8 @@ name: Canonical native host ABI
     - adapters/engine/**
     - src/audio.rs
     - src/dsp/live.rs
+    - src/session_plan.rs
+    - src/session_plan/**
     - tests/audio_host.rs
     - .github/workflows/native-host-engine.yml
 permissions:
