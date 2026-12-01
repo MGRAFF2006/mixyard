@@ -66,8 +66,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some(path) => path,
         None => profiles::default_directory()?,
     };
-    let activation = activation::Service::start(&profile_path, instance.clone());
     let store = profiles::Store::new(&profile_path)?;
+    // Fail before serving instead of answering every request with HTTP 500.
+    store.check_location()?;
+    let activation = activation::Service::start(&profile_path, instance.clone());
     let assets = assets::Assets::load(&assets)?;
     let mut random = [0u8; 32];
     getrandom::fill(&mut random).map_err(|e| io::Error::other(e.to_string()))?;

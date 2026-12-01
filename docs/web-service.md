@@ -20,6 +20,9 @@ instance `default`, port `8384`, and `apps/web/dist` relative to the working
 directory. `--port 0` requests an available port. Startup prints the actual URL,
 for example `Mixyard web: http://127.0.0.1:8384`. Use that exact URL; `localhost`
 and alternate Host values are rejected. No listen-address option exists.
+`--store` must name a dedicated private directory (Unix mode 0700) or a path
+that does not exist yet; Mixyard then creates it privately. A shared or foreign
+directory stops startup with the reason and, for permissions, a `chmod` hint.
 
 The service uses Hyper for HTTP/1 parsing and framing, Tokio for bounded socket
 work, and the operating system random source for a 256-bit process-lifetime

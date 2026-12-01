@@ -46,8 +46,16 @@ pub(crate) fn check_directory(directory: &Path, names: &[&str]) -> Result<bool, 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o077 != 0 {
-            return Err(unsafe_path(directory));
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(Error::new(
+                "unsafe-store-path",
+                format!(
+                    "{path}: store directory is accessible by other users (mode {mode:o}). Make it private with `chmod 700 {path}`, or use a directory that does not exist yet; Mixyard creates it privately",
+                    path = directory.display()
+                ),
+                4,
+            ));
         }
     }
     for entry in

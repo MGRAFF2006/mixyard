@@ -982,3 +982,31 @@ fn connection_saturation_is_bounded_and_cached_assets_do_not_follow_later_change
     }
     drop(held);
 }
+
+#[cfg(unix)]
+#[test]
+fn shared_store_directory_fails_at_startup_with_chmod_hint() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new();
+    let store = fixture.root.join("store");
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o775)).unwrap();
+    let output = fixture.command().output().unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty(), "no URL may be printed");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unsafe-store-path"), "{stderr}");
+    assert!(
+        stderr.contains("accessible by other users (mode 775)"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("chmod 700 {}", store.display())),
+        "{stderr}"
+    );
+
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    let service = fixture.start();
+    let read = service.post("/api/profiles/read", json!({}));
+    assert_eq!(read.status, 200);
+}
