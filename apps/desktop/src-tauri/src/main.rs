@@ -352,7 +352,7 @@ fn main() {
                 ),
             )));
             let port = std::env::var("MIXYARD_WEB_PORT")
-                .unwrap_or_else(|_| "8384".into())
+                .unwrap_or_else(|_| "6499".into())
                 .parse::<u16>()?;
             app.manage(Arc::new(
                 control_http::LocalConsole::new(port).map_err(std::io::Error::other)?,

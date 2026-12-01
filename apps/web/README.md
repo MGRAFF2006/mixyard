@@ -11,7 +11,7 @@ pnpm --dir apps/web build
 cargo run --bin mixyard-web -- --assets apps/web/dist
 ```
 
-Open `http://127.0.0.1:8384`. The service chooses the profile directory and runtime
+Open `http://127.0.0.1:6499`. The service chooses the profile directory and runtime
 instance; use its `--store`, `--instance` and `--port` flags for isolated setups.
 The root `scripts/run-web.sh` launcher performs the install/build/run sequence.
 Vite development (`pnpm --dir apps/web dev`) is frontend-only on 127.0.0.1:5174;

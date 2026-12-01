@@ -10,7 +10,7 @@ stored-intent guards. Management targets are separate from audio destinations.
 
 Build/launch the independent `mixyard-web` service separately, using the built web
 or desktop assets, then run `pnpm tauri dev` or the packaged desktop executable.
-The default native transport connects only to `127.0.0.1:8384`. To use another
+The default native transport connects only to `127.0.0.1:6499`. To use another
 explicit local service port, set `MIXYARD_WEB_PORT` to a nonzero numeric port before
 starting the desktop. The app never starts or stops a runtime or service.
 Browser-only Vite preview requires its own same-origin API; it does not substitute
