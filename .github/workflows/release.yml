@@ -1,0 +1,241 @@
+name: Release
+# Tag pushes (v<Cargo.toml version>) build every archive and create a DRAFT
+# GitHub release for manual review. Manual dispatch and pull requests that edit
+# this file run the same build as a dry run and only upload workflow artifacts.
+'on':
+  push:
+    tags:
+    - v*
+  workflow_dispatch: null
+  pull_request:
+    paths:
+    - .github/workflows/release.yml
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  # Never cancel a tag run half way through creating its draft release.
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+jobs:
+  prepare:
+    name: Version and web console
+    # Hosted runners keep release inputs off the shared Boat build hosts.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: dtolnay/rust-toolchain@stable
+    - name: Resolve release version
+      id: version
+      env:
+        HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      run: |
+        set -euo pipefail
+        version="$(cargo metadata --no-deps --locked --format-version 1 \
+          | jq -r '.packages[] | select(.name == "mixyard") | .version')"
+        if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version v$version"
+            exit 1
+          fi
+          release_version="$version"
+        else
+          release_version="$version-dev.${HEAD_SHA::7}"
+        fi
+        echo "version=$release_version" >> "$GITHUB_OUTPUT"
+        echo "Release version: \`$release_version\`" >> "$GITHUB_STEP_SUMMARY"
+    - uses: pnpm/action-setup@v6
+      with:
+        version: 11.10.0
+        run_install: false
+    # No dependency cache: release inputs come from the lockfile only.
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 24.13.1
+    - name: Build web console
+      run: |
+        pnpm --dir apps/web install --frozen-lockfile
+        pnpm --dir apps/web build
+    - name: Package standalone web console
+      env:
+        VERSION: ${{ steps.version.outputs.version }}
+      run: |
+        set -euo pipefail
+        name="mixyard-web-console-$VERSION"
+        mkdir -p "dist/$name"
+        cp -R apps/web/dist/. "dist/$name/"
+        tar -C dist -czf "dist/$name.tar.gz" "$name"
+    - uses: actions/upload-artifact@v6
+      with:
+        name: web-dist
+        path: apps/web/dist/
+        if-no-files-found: error
+        retention-days: 7
+    - uses: actions/upload-artifact@v6
+      with:
+        name: dist-web-console
+        path: dist/*.tar.gz
+        if-no-files-found: error
+        retention-days: 7
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        # Ubuntu 22.04 (glibc 2.35) so the Linux binaries also run on older
+        # distributions than the Boat CI hosts.
+        - target: x86_64-unknown-linux-gnu
+          os: ubuntu-22.04
+          exe: ''
+        - target: x86_64-pc-windows-msvc
+          os: windows-latest
+          exe: .exe
+        - target: aarch64-apple-darwin
+          os: macos-latest
+          exe: ''
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TARGET: ${{ matrix.target }}
+      EXE: ${{ matrix.exe }}
+      CARGO_INCREMENTAL: 0
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: ${{ matrix.target }}
+    - uses: actions/download-artifact@v7
+      with:
+        name: web-dist
+        path: web-dist
+    - name: Build binaries
+      run: cargo build --release --locked --bins --target "$TARGET"
+    - name: Package archive
+      run: |
+        set -euo pipefail
+        name="mixyard-$VERSION-$TARGET"
+        stage="dist/$name"
+        mkdir -p "$stage"
+        bins="$(cargo metadata --no-deps --locked --format-version 1 \
+          | jq -r '.packages[] | select(.name == "mixyard") | .targets[] | select(.kind | index("bin")) | .name')"
+        for bin in $bins; do
+          cp "target/$TARGET/release/$bin$EXE" "$stage/"
+        done
+        cp -R web-dist "$stage/web"
+        cp README.md LICENSE "$stage/"
+        if [[ -f CHANGELOG.md ]]; then
+          cp CHANGELOG.md "$stage/"
+        fi
+        cd dist
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          7z a -tzip "$name.zip" "$name" > /dev/null
+        else
+          COPYFILE_DISABLE=1 tar -czf "$name.tar.gz" "$name"
+        fi
+        ls -l "$name" "$name".*
+    - name: Smoke test packaged binaries
+      run: |
+        set -euo pipefail
+        cd "dist/mixyard-$VERSION-$TARGET"
+        "./mixyard$EXE" validate ../../examples/config.json
+        "./mixyard-web$EXE" --assets web --port 18384 --store "$RUNNER_TEMP/smoke-store" \
+          > "$RUNNER_TEMP/mixyard-web.log" 2>&1 &
+        server=$!
+        served=false
+        for _ in $(seq 1 50); do
+          if curl -fsS http://127.0.0.1:18384/ -o "$RUNNER_TEMP/index.html"; then
+            served=true
+            break
+          fi
+          sleep 0.2
+        done
+        kill "$server" || true
+        cat "$RUNNER_TEMP/mixyard-web.log"
+        [[ "$served" == true ]]
+        grep -q '<title>Mixyard' "$RUNNER_TEMP/index.html"
+    - uses: actions/upload-artifact@v6
+      with:
+        name: dist-${{ matrix.target }}
+        path: |
+          dist/*.tar.gz
+          dist/*.zip
+        if-no-files-found: error
+        retention-days: 7
+
+  checksums:
+    name: Collect archives and checksums
+    needs: [prepare, build]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+    - uses: actions/download-artifact@v7
+      with:
+        pattern: dist-*
+        merge-multiple: true
+        path: release
+    - name: Generate SHA256SUMS
+      working-directory: release
+      run: |
+        set -euo pipefail
+        sha256sum -- * > SHA256SUMS
+        cat SHA256SUMS
+        { echo '```'; cat SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+    - uses: actions/upload-artifact@v6
+      with:
+        name: mixyard-${{ needs.prepare.outputs.version }}-release
+        path: release/
+        if-no-files-found: error
+        retention-days: 7
+
+  release:
+    name: Create draft GitHub release
+    if: github.ref_type == 'tag'
+    needs: [prepare, checksums]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/download-artifact@v7
+      with:
+        name: mixyard-${{ needs.prepare.outputs.version }}-release
+        path: release
+    - name: Create draft release
+      working-directory: release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ github.ref_name }}
+        VERSION: ${{ needs.prepare.outputs.version }}
+      run: |
+        set -euo pipefail
+        sha256sum -c SHA256SUMS
+        cat > "$RUNNER_TEMP/notes.md" <<EOF
+        Mixyard $VERSION is an early headless preview.
+
+        **Included**
+        - \`mixyard\`: configuration validation, routing plans and explanations, local profiles and drafts.
+        - \`mixyard-web\`: loopback-only web console for editing routing drafts, profiles and offline DSP previews. Run it from the extracted folder with \`./mixyard-web --assets web\` and open the printed URL.
+        - \`mixyard-runtime\`, \`mixyard-context\`, \`mixyard-automation\`: headless lifecycle runtime, read-only device discovery, passive context observation and stored-profile automation.
+
+        **Not working yet**
+        - No live native audio routing. The runtime reports the audio backend as unavailable; gain and mute edits change saved intent, not live audio.
+        - No desktop app, installers or mobile apps.
+        - Binaries are unsigned and not notarized, so macOS Gatekeeper and Windows SmartScreen will warn.
+
+        Verify downloads against \`SHA256SUMS\`. Changes are listed in [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md).
+        EOF
+        gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+          --title "Mixyard $TAG" --notes-file "$RUNNER_TEMP/notes.md" -- *
