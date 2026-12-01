@@ -146,22 +146,35 @@ event, any other link that
   (feedback), or
 - starts at a Mixyard virtual microphone and ends at an `Audio/Sink` node
   (that would play a mix to a real sink without arming; recorders are
-  streams and are not affected).
+  streams and are not affected). This deliberately covers every
+  `Audio/Sink`, including user null sinks, effect sinks and other Mixyard
+  instances. A loopback *stream* a user sets up from a virtual mic to a
+  sink is user routing outside arming.
 
-The allowed set is exactly the links the worker created for its current
-state; it is re-evaluated on every change, so a pre-existing link between
-otherwise allowed endpoints does not survive a revoke or disarm.
+Within these policed categories the allowed set is exactly the links the
+worker created for its current state; it is re-evaluated on every change,
+so a pre-existing link between otherwise allowed endpoints does not survive
+a revoke or disarm. Links outside the categories (apps into virtual sinks,
+recorders from virtual mics) are never touched.
 
 This holds from the moment the filter exists. Policing is reactive: the
 worker destroys a foreign link as soon as the registry announces it, so a
-few cycles may pass through first. If a foreign link at the same output is
-re-created 3 times within 10 s (a patchbay fighting Mixyard), the worker
-writes silence to that output's ports until no foreign link has existed
-there for 1 s, and the output endpoint reports `error` with reason
-`foreign-link`. Status counts foreign-link removals so clients can say
-that another tool is re-linking Mixyard. Links from non-Mixyard nodes into a virtual sink are how apps reach
-Mixyard and are not policed. Mixyard never uses a virtual microphone or a
-filter output as a source.
+few cycles may pass through first. When the worker has removed a foreign
+link at the same port group 3 times within 10 s (a patchbay fighting
+Mixyard), it silences that group until no foreign link has existed there
+for 1 s:
+
+- at a filter output or virtual microphone: the output's ports are written
+  as silence, which also silences its virtual microphone;
+- at a filter input: that source is processed as missing input (silence).
+
+The affected endpoint reports state `error` with `reason: "foreign-link"`.
+A tool that re-links less often than that is still removed on sight each
+time but never triggers silencing. Status `foreignLinkRemovals` counts
+removals since the worker started, so clients can say that another tool is
+re-linking Mixyard. Links from non-Mixyard nodes into a virtual sink are
+how apps reach Mixyard and are not policed. Mixyard never uses a virtual
+microphone or a filter output as a source.
 
 ### Binding (W4)
 
@@ -201,12 +214,29 @@ worker restart and a runtime restart.
   draft, profile load or undo), a new serial or a different device voids it.
   Without valid arming no link to a real sink exists; the mix still runs.
   Disarming removes the link before the reply.
-- Grant, revoke, arm and disarm all use the worker's `links` op, which the worker handles
-  before anything queued and acknowledges once the server confirmed the link
-  removal. If that acknowledgement (or a `stop`) does not arrive within
-  1.5 s, the runtime kills the worker (its links die with its connection),
-  then replies. That deliberate kill restarts the worker with consent and
-  arming cleared and does not count toward the crash budget.
+- Grant, revoke, arm and disarm all use the worker's `links` op. The worker
+  handles it before anything queued, also while an `apply` waits for its
+  audio acknowledgement, and replies once the server confirmed every
+  removal and creation. A link that cannot be created is reported per key
+  (`binding-mismatch`, `unsupported-layout` or `error`) in the reply; the
+  rest of the set still applies. If the reply to a `links` that removes
+  links (or to a `stop`) does not arrive within 1.5 s, the runtime kills the
+  worker (its links die with its connection), then replies. That deliberate
+  kill restarts the worker with consent and arming cleared and does not
+  count toward the crash budget. A `links` that only adds links and times
+  out is reported as an error without killing the worker.
+- **Voiding happens before apply.** Whenever accepting a new config voids a
+  grant or an arming (the output is retargeted, the source's selector or
+  device changes, or the key disappears), the runtime first sends the
+  reduced `links` and waits for its reply (or kills the worker) and only
+  then sends the `apply`. As a second guard the worker drops any
+  real-device link whose key is not a source or output of the applied
+  `PLAN.host`.
+- A mic source without valid consent reports `needs-consent`, and a device
+  output without valid arming reports `disarmed`, even if its device is
+  also missing, ambiguous or has an unsupported layout (that detail is in
+  `reason`). Only consented or armed endpoints can make `audioApplied`
+  false through binding problems.
 - **Apply review**: `audio-apply` carries `reviewedSensitivePaths`, which is
   `sha256:` + lowercase hex of SHA-256 over the compact `serde_json` bytes of
   `profiles::sensitive_paths(&draft)`. Preview exposes the same digest,
@@ -226,10 +256,12 @@ worker restart and a runtime restart.
 | `audioApplied` | Running, `appliedRevision == desiredRevision`, and no endpoint is `binding-mismatch`, `ambiguous`, `unsupported-layout` or `error`. Endpoints that are intentionally silent (`needs-consent`, `disarmed`) or `missing` do not make it false; they are listed per endpoint. |
 | `endpointCounts` | Counts per endpoint state (fits the 8 KiB frame). |
 | `micCaptureActive` | A capture link from a real mic exists. |
+| `foreignLinkRemovals` | Foreign links the worker removed since it started. |
 
 `audio-status` returns the full per-endpoint list (`ready`, `missing`,
 `needs-consent`, `disarmed`, `binding-mismatch`, `ambiguous`,
-`unsupported-layout`, `error`) plus consent and arming state, in a bounded
+`unsupported-layout`, `error`, each with an optional `reason` such as
+`foreign-link` or `apply-timeout`) plus consent and arming state, in a bounded
 frame of at most 1 MiB like inventory. The typed clients
 (`src/runtime/client.rs`, `apps/web`, `apps/desktop`) accept these fields and
 still reject contradictions such as `audioApplied: true` with a null
@@ -287,10 +319,11 @@ routing changes that need `audio-apply` with review first. A send, mix or
 output that does not exist is `unknown-endpoint`; `audio-set` never creates
 a send. When accepted, the runtime writes the draft once (read, modify,
 validate, write), records the new revision as accepted, and sends a
-`control` to the worker. When the worker is idle or stopped, `audio-set`
-writes the draft and accepts it without starting the worker. When nothing
-has been accepted yet (fresh runtime, or after a runtime restart),
-`audio-set` returns `review-required`. `storeRevision` is the profile
+`control` to the worker. When a config has been accepted but the worker
+is not running (`stopped`, `restarting` or `failed`), `audio-set` writes the
+draft and accepts it without starting the worker; the next start applies
+it. When nothing has been accepted yet (fresh runtime, or after a runtime
+restart), `audio-set` returns `review-required`. `storeRevision` is the profile
 store's revision; the accepted `configRevision` is the config's own
 revision from the same store (see [profiles](profiles.md)); they are
 separate counters.
@@ -342,13 +375,15 @@ Runtime → worker:
   survive, so connected apps stay connected.
 - `{"op":"control","id":N,"revision":R,"sends":[{"source":S,"mix":M,"gain":G,"mute":B}],"mixes":[{"mix":M,"gain":G,"mute":B}],"outputs":[{"output":O,"gain":G,"mute":B}]}`
   sets the listed values (absolute, only the changed entries) on the running
-  host without a rebuild, using config ids. The worker passes it to the
-  engine's `mx_host_control_v1`, which validates it all-or-nothing against
+  host without a rebuild, using config ids. The worker passes only the
+  `{"sends","mixes","outputs"}` object (without `op`, `id` and `revision`)
+  to the engine's `mx_host_control_v1`, which rejects unknown fields and which validates it all-or-nothing against
   the admitted plan (gain in [0, 1], headroom, output peak).
 - `{"op":"links","id":N,"captures":[{key,nodeSerial,nodeName}],"playbacks":[{key,nodeSerial,nodeName}]}`
-  replaces the set of real-device links. The reply comes
-  once removed links are confirmed gone by the server (core sync), not after
-  an audio cycle.
+  replaces the set of real-device links. It is handled immediately, even
+  while an `apply` waits for its audio acknowledgement. The reply comes once
+  the server confirmed every removal and creation (core sync), not after an
+  audio cycle.
 - `{"op":"levels","id":N}`
 - `{"op":"stop","id":N}` removes every owned node and link, replies, exits 0.
 
@@ -366,10 +401,13 @@ Worker → runtime:
   only after the audio thread processed its first cycle with the change
   (for `control`: `mx_host_control_applied_v1` reached the batch's sequence).
   If that does not happen within 2 s: `{"reply":N,"ok":false,"code":"apply-timeout"}`.
-- `{"reply":N,"ok":true}` for `links` and `stop`.
+- `{"reply":N,"ok":true,"failed":[{"key":K,"code":C}]}` for `links`
+  (`failed` lists keys whose link could not be created; may be empty).
+- `{"reply":N,"ok":true}` for `stop`.
 - `{"reply":N,"ok":true,"levels":[{"key":K,"peak":P,"rms":R}]}`.
 - `{"reply":N,"ok":false,"code":C,"message":M}`.
-- `{"event":"endpoint","key":K,"state":S}`, `{"event":"foreign-link",...}`,
+- `{"event":"endpoint","key":K,"state":S,"reason":R}` (`reason` optional),
+  `{"event":"foreign-link","key":K,"side":"input"|"output","removals":N,"silenced":B}`,
   `{"event":"rate","rate":HZ}`, `{"event":"xruns","count":C}`.
 
 ## Real-time rules (W1, W2)
@@ -428,7 +466,9 @@ Worker → runtime:
    creates a link to a real sink unarmed, including after the output is
    retargeted; foreign links from a filter output or a virtual mic to a real
    sink, into the filter or a virtual mic, and Mixyard-to-Mixyard feedback
-   links are destroyed on sight, and a re-created one silences that output;
+   links are destroyed on sight, and one removed 3 times within 10 s
+   silences that port group; a new config that retargets an armed output or
+   changes a consented source removes the old link before the apply;
    `audio-set` on a draft with routing changes returns `review-required`;
    while non-Mixyard hardware exists, no Mixyard node becomes the default sink
    or source.
