@@ -19,6 +19,22 @@ class Selection(unittest.TestCase):
             with self.subTest(paths=paths):
                 self.assertEqual(selection.select(paths, CONFIG), set(CONFIG))
 
+    def test_documentation_and_community_files_select_no_lane(self):
+        self.assertEqual(selection.select(['README.md', 'CONTRIBUTING.md', 'docs/STATUS.md',
+                                           'docs/guides/install.md', '.github/SECURITY.md',
+                                           '.github/PULL_REQUEST_TEMPLATE.md',
+                                           '.github/ISSUE_TEMPLATE/bug.yml',
+                                           '.github/ISSUE_TEMPLATE/config.yml'], CONFIG), set())
+        # Lane-mapped docs keep their lane; docs alongside code do not hide it.
+        self.assertEqual(selection.select(['docs/dsp.md', 'README.md'], CONFIG), {'dsp-dsp'})
+        self.assertEqual(selection.select(['README.md', 'src/lib.rs'], CONFIG), set(CONFIG))
+        # Non-markdown docs, CI docs and look-alike directories stay conservative.
+        for path in ('docs/plan.html', '.github/ci/README.md', '.github/workflows/README.md',
+                     '.github/dependabot.yml', '.github/ISSUE_TEMPLATES/x.yml', 'LICENSE',
+                     'adapters/linux/README.md'):
+            with self.subTest(path=path):
+                self.assertNotEqual(selection.select([path], CONFIG), set(), path)
+
     def test_lane_paths_and_overlapping_windows_paths(self):
         self.assertEqual(selection.select(['verification/native-linux/selfcheck.py'], CONFIG),
                          {'native-linux-evidence-fixture-safety', 'qualification-offline', 'qualification-core', 'qualification-linux'})

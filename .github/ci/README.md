@@ -5,7 +5,9 @@ runner. `linux-lanes.json` records the original workflow, job, matrix row and
 lane deadline. Each local composite contains explicit action invocations and
 commands; there is no runtime workflow interpreter. Path selection uses Git
 objects, includes both sides of renames, and falls back to all lanes for missing
-history, unknown paths, shared sources, manifests and CI changes.
+history, unknown paths, shared sources, manifests and CI changes. Unmapped
+Markdown at the root, under `docs/` or directly in `.github/`, and issue/PR
+templates select no lane; lane-mapped docs still select their lane.
 
 Individual workflow dispatch entrypoints retain their original jobs. Mixed
 matrices select only native rows on automatic events and their original rows
