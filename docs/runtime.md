@@ -193,10 +193,19 @@ IPC starts no audio: the first `audio-apply` starts the worker.
   crash budget, and a pending grant is reported as `worker-failed`.
 - Worker crashes restart with 1, 2 and 4 s backoff (at most 3 crashes in 60 s,
   then `failed`) and re-apply the accepted config from memory with consent and
-  arming cleared. A rejected or timed-out apply keeps `appliedRevision`, marks
-  endpoints `error` with the reason, and is not retried. `audio-stop` and
-  `shutdown` send `stop` and kill the worker if it has not confirmed within
-  1.5 s; it is not restarted.
+  arming cleared. A worker that misses a runtime deadline (no `apply`,
+  `control` or `levels` reply within 3 s, no `links` reply within 1.5 s, not
+  ready within 5 s) is killed and restarted at once, outside the crash budget.
+  A rejected or timed-out apply keeps `appliedRevision`, marks endpoints
+  `error` with the reason and is not retried; grants, arms and `audio-set`
+  return `apply-pending` until a later `audio-apply` succeeds. `audio-stop`
+  and `shutdown` send `stop` and kill the worker if it has not confirmed
+  within 3 s; it is not restarted.
+- Mutations (`audio-apply`, `audio-set`, `audio-stop`, `mic-consent`,
+  `arm-output`) and the runtime's own restarts and re-applies run one at a
+  time, each until its worker reply, timeout or kill. A request still queued
+  when its 2 s budget ends gets `busy`; nothing was sent, so it can be
+  retried.
 - `audio-status` and `audio-levels` replies may exceed 8 KiB and are bounded
   like inventory (1 MiB). `status` carries only counts per endpoint state.
 
