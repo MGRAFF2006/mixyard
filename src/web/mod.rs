@@ -24,6 +24,9 @@ use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
 const MAX_BODY: usize = 1024 * 1024;
 const MAX_RESPONSE: usize = 8 * 1024 * 1024;
 const CONNECTION_DEADLINE: Duration = Duration::from_secs(15);
+/// IANA-unassigned and not a known default of common local services
+/// (8384 collided with Syncthing's web GUI).
+const DEFAULT_PORT: u16 = 6499;
 type Reply = Response<Full<Bytes>>;
 
 struct State {
@@ -39,12 +42,12 @@ struct State {
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut store = None;
     let mut instance = "default".to_string();
-    let mut port = 8384;
+    let mut port = DEFAULT_PORT;
     let mut assets = PathBuf::from("apps/web/dist");
     let mut args = std::env::args().skip(1);
     while let Some(option) = args.next() {
         if option == "--help" || option == "-h" {
-            println!("Usage: mixyard-web [--store DIRECTORY] [--instance NAME] [--port PORT] [--assets DIRECTORY]\nLoopback draft editing, read-only diagnostics and explicitly reviewed stored-profile automation; native audio remains unavailable.");
+            println!("Usage: mixyard-web [--store DIRECTORY] [--instance NAME] [--port PORT] [--assets DIRECTORY]\nServes http://127.0.0.1:{DEFAULT_PORT} unless --port is given (0 picks a free port).\nLoopback draft editing, read-only diagnostics and explicitly reviewed stored-profile automation; native audio remains unavailable.");
             return Ok(());
         }
         if !["--store", "--instance", "--port", "--assets"].contains(&option.as_str()) {
@@ -56,7 +59,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         match option.as_str() {
             "--store" => store = Some(PathBuf::from(value)),
             "--instance" => instance = value,
-            "--port" => port = value.parse::<u16>()?,
+            "--port" => {
+                port = value.parse::<u16>().map_err(|_| {
+                    format!("Invalid --port value {value:?}; use a number from 0 to 65535 (0 picks a free port)")
+                })?
+            }
             "--assets" => assets = PathBuf::from(value),
             _ => unreachable!(),
         }
@@ -80,7 +87,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .enable_all()
         .build()?
         .block_on(async move {
-            let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+            let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
+                .await
+                .map_err(|error| bind_error(port, error))?;
             let authority = listener.local_addr()?.to_string();
             println!("Mixyard web: http://{authority}");
             io::stdout().flush()?;
@@ -125,6 +134,20 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok::<(), io::Error>(())
         })?;
     Ok(())
+}
+
+fn bind_error(port: u16, error: io::Error) -> io::Error {
+    let hint = match error.kind() {
+        io::ErrorKind::AddrInUse => format!(
+            "port {port} on 127.0.0.1 is already in use, possibly by another Mixyard web console or another local service"
+        ),
+        io::ErrorKind::PermissionDenied => format!("not permitted to listen on port {port} on 127.0.0.1"),
+        _ => format!("cannot listen on 127.0.0.1:{port} ({error})"),
+    };
+    io::Error::new(
+        error.kind(),
+        format!("{hint}. Start with --port PORT to choose another port, or --port 0 to use any free port; then open the printed URL."),
+    )
 }
 
 fn one_header<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {

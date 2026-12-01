@@ -2,7 +2,7 @@
 
 Implementation contract for the web-first milestone. The Rust `mixyard-web`
 binary serves the built `apps/web/dist` interface and JSON API on
-`127.0.0.1:8384` by default. It does not start/stop the lifecycle runtime, capture
+`127.0.0.1:6499` by default. It does not start/stop the lifecycle runtime, capture
 audio, alter routes, or apply profiles to audio. Non-loopback exposure is outside
 this milestone. The existing desktop remains available.
 
@@ -36,7 +36,7 @@ These delegate to the existing profile store, preserving its conflict/atomic
 write and recovery behavior. No new profile format or audio activation exists.
 The service accepts `--store`, `--instance`, `--port`, and `--assets` options;
 defaults use the existing profile default directory, default runtime instance,
-port 8384 and `apps/web/dist`. Port 0 is allowed for isolated verification and
+port 6499 and `apps/web/dist`. Port 0 is allowed for isolated verification and
 the bound address is printed. It must work without an already-running runtime.
 
 ## Interface acceptance

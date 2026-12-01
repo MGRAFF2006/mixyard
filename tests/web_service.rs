@@ -1010,3 +1010,28 @@ fn shared_store_directory_fails_at_startup_with_chmod_hint() {
     let read = service.post("/api/profiles/read", json!({}));
     assert_eq!(read.status, 200);
 }
+
+#[test]
+fn occupied_or_invalid_port_fails_with_actionable_message() {
+    let fixture = Fixture::new();
+    let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = occupied.local_addr().unwrap().port().to_string();
+    let output = fixture.command().args(["--port", &port]).output().unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty(), "no URL may be printed");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!("port {port} on 127.0.0.1 is already in use")),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("--port PORT") && stderr.contains("--port 0"),
+        "{stderr}"
+    );
+    drop(occupied);
+
+    let output = fixture.command().args(["--port", "web"]).output().unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Invalid --port value \"web\""), "{stderr}");
+}

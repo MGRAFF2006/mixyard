@@ -16,10 +16,12 @@ result, with `connected: false`, `snapshot: null`, and an explanatory error.
 
 Options are `--store DIRECTORY`, `--instance NAME`, `--port PORT`, and
 `--assets DIRECTORY`. Defaults are the existing core profile directory, runtime
-instance `default`, port `8384`, and `apps/web/dist` relative to the working
+instance `default`, port `6499`, and `apps/web/dist` relative to the working
 directory. `--port 0` requests an available port. Startup prints the actual URL,
-for example `Mixyard web: http://127.0.0.1:8384`. Use that exact URL; `localhost`
+for example `Mixyard web: http://127.0.0.1:6499`. Use that exact URL; `localhost`
 and alternate Host values are rejected. No listen-address option exists.
+If the port is already in use (for example by another console), startup exits
+with a message naming the port; choose another with `--port PORT` or `--port 0`.
 `--store` must name a dedicated private directory (Unix mode 0700) or a path
 that does not exist yet; Mixyard then creates it privately. A shared or foreign
 directory stops startup with the reason and, for permissions, a `chmod` hint.

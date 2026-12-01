@@ -1,83 +1,102 @@
 # Mixyard
 
-Free, open-source audio routing with custom mixes, multiple output devices, and independent per-route levels. Call, recording, and monitoring setups are starter presets.
+Mixyard is a free, open-source audio router for Linux, Windows and macOS. You
+take your inputs (microphones, applications, the other side of a call), build
+several independent mixes from them (one for the call, one for the recording,
+one for your headphones) and send each mix to its own outputs at its own levels.
+You set it up in a local web console or in plain JSON files. Paired devices are
+meant to send audio to each other over the network as well.
 
-## Status
+> [!WARNING]
+> **Early development: Mixyard cannot route live audio yet.** You can design,
+> validate and store routing setups and try audio processing offline, but no
+> sound is captured from or delivered to your real devices. The native audio
+> engine is the current focus ([#51](https://github.com/MGRAFF2006/mixyard/issues/51)).
 
-See the [current roadmap](docs/ROADMAP.md) for priorities, paired-device management,
-native desktop/tray work and Android/iOS roles. Planned features are distinct from
-implemented foundations and physical-device qualification.
+## What works today
 
-The development baseline now assembles the original seven reviewed components from [#9](https://github.com/MGRAFF2006/mixyard/pull/9) with reviewed headless runtime, routing diagnostics, local profiles and native desktop build/lifecycle slices. **The first complete source → mix → consumer/physical-output workflow remains blocked.**
+| Area | Today | Not yet |
+| --- | --- | --- |
+| Routing setups | Define sources, mixes, sends and outputs in JSON; validate them and plan them against a device inventory; explain why each route was or wasn't planned | Applying a plan to real audio devices |
+| Web console | Edit and save routing drafts, manage named profiles, inspect plans in the browser on your own machine | Controlling live audio; access from other machines |
+| Audio processing | Gain, EQ (biquads), delay, compressor, expander, FIR and channel matrices, previewed offline with real meters and latency measurement | Processing live audio |
+| Situations | Rules that pick a stored profile from observations such as which headphones are connected | Fully automatic switching from live system state on every platform |
+| Runtime | A background service with private local IPC and read-only device discovery on Linux (PipeWire), Windows and macOS | Capturing, mixing and playing audio |
+| Network | Authenticated, encrypted QUIC audio transport between paired peers, tested with synthetic audio | Pairing UI, device discovery, playback on real devices |
+| Desktop app | Tauri prototype that connects read-only to a running runtime | A packaged, finished desktop app and tray controls |
+| Mobile | Research and planning only | Android/iOS apps |
 
-The Rust CLI validates and plans, explains configured routing, stores desired profiles/drafts, and connects to an explicitly started lifecycle runtime. Runtime status reports `backendAvailable: false` with null desired/audio/applied revisions; audio mutation and native media dispatch are unavailable. Diagnostics describe projected intent/planning with unknown native state; profiles never apply audio and report `confirmedWorkingSetup: null`.
+The [roadmap](docs/ROADMAP.md) explains what comes next and in which order.
+[docs/STATUS.md](docs/STATUS.md) records the detailed evidence behind each claim.
 
-The desktop defaults to Not connected and can explicitly attach to an already-running owned local runtime through a read-only lifecycle bridge. Connected reports unavailable audio and null revisions; the optional fixture demo stays in memory. Its separate native shell has three-OS build gates and scoped Linux release-webview checks. Physical tray/Dock behavior, Windows/macOS GUI, assistive technology and broader performance qualification remain blocked. Linux external graph mutation is disabled; Windows/macOS virtual microphone injection is unimplemented and unqualified. IPC, storage and compilation do not prove audio quality or privacy.
-See [current evidence, compatibility and reviewed heads](docs/STATUS.md), the [reviewed plan](docs/PLAN.md), [interactive plan](docs/plan.html), and [native discovery contract](docs/backend-contract.md). Historical plan documents describe intended capabilities; STATUS records what this checkout actually provides.
+## Try it
 
-## Development
+No release has been published yet, so Mixyard currently runs from source. Nothing
+below opens audio devices or changes your system's audio settings.
 
-The local web console is the primary interface for the next milestone. From the
-repository root, with Rust, Node 24 and pnpm 11 installed:
+**Prerequisites:** [Rust](https://rustup.rs/) (stable), [Node.js](https://nodejs.org/) 24
+and [pnpm](https://pnpm.io/installation) 11.
 
 ```sh
+git clone https://github.com/MGRAFF2006/mixyard.git
+cd mixyard
 ./scripts/run-web.sh
 ```
 
-Open the printed `http://127.0.0.1:8384` URL. The console edits and persists routing
-drafts, manages named profiles, and runs authoritative dry-run inspection. It
-starts empty; importing config or loading the labelled simulated example is
-explicit. Gain/mute controls change saved intent, not live audio. The service
-works without a lifecycle runtime and never starts or stops one. Use
-`--store DIRECTORY`, `--port PORT` and `--instance NAME` to select local state.
-See [web console workflows and verification](apps/web/README.md) and the
-[local service contract](docs/web-service.md).
+The script installs and builds the web console, then starts the local service.
+Open the URL it prints (`Mixyard web: http://127.0.0.1:…`). The console starts
+empty: import a config or load the labelled simulated example. Options such as
+`--port PORT` and `--store DIRECTORY` are passed through, for example
+`./scripts/run-web.sh --port 9000`. See the [web console guide](apps/web/README.md).
 
-The **Processing** workspace edits Float64 DSP chains and runs explicit offline
-previews with real meters and measured block-budget warnings. Slow effects remain
-available. Channel shortcuts, per-effect lane selection and full matrices share
-one editable chain. An actual impulse-response probe measures onset/peak delay
-and proposes explicit per-channel compensation; re-measure after applying it.
-See [the workbench](docs/dsp-web.md), [DSP algorithms](docs/dsp.md) and
-[delay metering and alignment](docs/latency.md).
-Effects are not attached to live native audio yet.
+### Command line
 
-Run from the repository root. These checks do not open audio devices or change routes/defaults/services. Rust and Python 3.10+ are sufficient for the headless checks; the root package has no GUI dependencies.
+The `mixyard` CLI works on JSON files and needs no running service:
 
 ```sh
-cargo test --locked --package mixyard -j 2
-cargo build --locked --package mixyard -j 2
-cargo run --locked --package mixyard --bin mixyard -- validate examples/config.json
-cargo run --locked --package mixyard --bin mixyard -- plan examples/config.json examples/inventory.json
-cargo run --locked --package mixyard --bin mixyard -- plan-media examples/config.json examples/inventory.json examples/media-request.json
-cargo run --locked --package mixyard --bin mixyard -- inspect examples/config.json examples/inventory.json
-cargo run --locked --package mixyard --bin mixyard -- profiles --store ./build/fixture-store preview examples/config.json examples/inventory.json
-python3 -B verification/policy_check.py target/debug/mixyard
-python3 -B verification/policy_selfcheck.py target/debug/mixyard
-python3 -B verification/selfcheck.py
-python3 -B adapters/linux/mixyard_linux.py --help
-python3 -B adapters/linux/test_linux.py
+# Check a routing setup
+cargo run --locked --bin mixyard -- validate examples/config.json
+
+# Plan it against a (simulated) device inventory and explain each decision
+cargo run --locked --bin mixyard -- plan examples/config.json examples/inventory.json
+cargo run --locked --bin mixyard -- explain examples/config.json examples/inventory.json
+
+# Compare it with the current draft in a local profile store (writes nothing)
+cargo run --locked --bin mixyard -- profiles --store ./build/demo-store preview examples/config.json examples/inventory.json
 ```
 
-Policy implementation: [src/lib.rs](src/lib.rs), [CLI](src/main.rs), and [example fixtures](examples/config.json). Independent synthetic PCM and CLI oracles: [verification/README.md](verification/README.md). CLI plans use simulated inventories and do not execute audio transport or media commands. [Diagnostics](docs/diagnostics.md) (`inspect` / `explain`) and [profiles](docs/profiles.md) keep that boundary. [Runtime commands](docs/runtime.md) (`status` / `events` / `shutdown`) use real local IPC only after `mixyard-runtime serve` is explicitly started; the desktop can explicitly connect read-only, and never starts or stops it. Linux has a separate adapter config/schema; coexisting sources do not make it consume the Rust plan.
+[examples/config.json](examples/config.json) shows the configuration format: a
+microphone, two media players and a call feeding separate call, recording,
+monitor and per-room mixes. Run `cargo run --locked --bin mixyard -- --help` for all
+commands, and see [diagnostics](docs/diagnostics.md), [profiles](docs/profiles.md)
+and [runtime](docs/runtime.md) for details.
 
-The [desktop prototype](apps/desktop/README.md) uses Node 24 and pnpm in its standalone nested workspace:
+## How it is built
 
-```sh
-cd apps/desktop
-pnpm install --frozen-lockfile
-pnpm check
-pnpm build
-pnpm dev # http://127.0.0.1:1420; disconnected UI / labelled demo
-```
+| Path | What it is |
+| --- | --- |
+| [`src/`](src) | Rust core crate `mixyard`: routing policy and planner, PCM and Float64 DSP engine, profiles, runtime, and the local web service. Binaries: `mixyard` (CLI), `mixyard-runtime`, `mixyard-web`, `mixyard-automation`, `mixyard-context` |
+| [`apps/web/`](apps/web) | Vue web console served by `mixyard-web` on loopback |
+| [`apps/desktop/`](apps/desktop) | Tauri desktop prototype |
+| [`adapters/`](adapters) | Platform audio adapters: [Linux](adapters/linux/README.md) (PipeWire), [Windows](adapters/windows/README.md), [macOS](adapters/macos/README.md), and the shared native [engine](adapters/engine) |
+| [`network/`](network/README.md) | Authenticated QUIC audio transport and optional codecs |
+| [`control/`](control/README.md) | Experimental opt-in authenticated management service for stored intent (not yet qualified for remote use) |
+| [`observers/`](observers), [`interoperability/`](interoperability/README.md) | Platform observers for situations; optional adapters to other tools |
+| [`verification/`](verification/README.md) | Independent policy and PCM checks used in CI |
 
-Native prerequisites and optional explicit capture commands remain in the adapter-owned READMEs: [Linux](adapters/linux/README.md), [Windows](adapters/windows/README.md), [macOS](adapters/macos/README.md). The macOS buffer/writer checks are portable (`bash adapters/macos/check.sh`); Windows has a portable buffer/WAV model in [model_check.cpp](adapters/windows/model_check.cpp). A build/model pass is not evidence of consumer delivery, recovery or gap-free audio.
+Design documents live in [`docs/`](docs): start with the [plan](docs/PLAN.md),
+the [web service contract](docs/web-service.md),
+[native integration](docs/native-integration.md) and
+[network audio](docs/network-audio.md). Maintainer integration history is in
+[docs/REVIEW-HISTORY.md](docs/REVIEW-HISTORY.md).
 
-## Reviewed sources and remaining gates
+## Contributing
 
-The original seven components are preserved through merged [#9](https://github.com/MGRAFF2006/mixyard/pull/9). New normal merges import [runtime #8](https://github.com/MGRAFF2006/mixyard/pull/8), [diagnostics #10](https://github.com/MGRAFF2006/mixyard/pull/10), [profiles #11](https://github.com/MGRAFF2006/mixyard/pull/11), and [native desktop #12](https://github.com/MGRAFF2006/mixyard/pull/12). Exact heads and combined checks are recorded in STATUS; later source-branch changes are not implicitly included. Native private-client evidence #13 is excluded.
-
-Optional mix-to-mix routing, native media controls and actual audio execution remain gated in the reviewed plan. The [laptop SSH setup prompt](docs/LAPTOP-SSH-PROMPT.md) is separate machine-access context, not a development prerequisite.
+Bug reports, testing on real hardware and pull requests are welcome. Read
+[CONTRIBUTING.md](CONTRIBUTING.md) for build and test commands and what a pull
+request should contain, and follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+Report security issues privately as described in [SECURITY.md](SECURITY.md).
+Changes are listed in the [changelog](CHANGELOG.md).
 
 ## License
 

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/MGRAFF2006/mixyard/security/advisories/new
+    about: Report security problems privately, not as a public issue.
+  - name: Current status and roadmap
+    url: https://github.com/MGRAFF2006/mixyard/blob/main/docs/ROADMAP.md
+    about: Check what is implemented and planned before filing a feature request.

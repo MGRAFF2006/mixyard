@@ -308,7 +308,7 @@ mod tests {
 
     #[test]
     fn bounds_admission_until_the_actual_worker_releases_it() {
-        let client = LocalConsole::new(8384).unwrap();
+        let client = LocalConsole::new(6499).unwrap();
         let permits: Vec<_> = (0..4).map(|_| client.acquire().unwrap()).collect();
         assert!(client.acquire().is_err());
         drop(permits);
