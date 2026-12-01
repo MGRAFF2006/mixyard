@@ -14,6 +14,7 @@ name: Linux preview headless PipeWire
   push:
     branches:
     - main
+    - t3/pipewire-session-worker  # TEMPORARY: iterate without a PR (removed before review)
     paths:
     - verification/linux-preview/**
     - adapters/linux/session-worker/**
