@@ -103,11 +103,12 @@ foreign "filter output -> real sink (3)" output:o1 output "$o1_port" ci_hw_sink:
 check "output:o1 reports error/foreign-link" wctl wait "$WORKER_OUT" --event endpoint --key output:o1 --state error \
   --since "$mark" --timeout 2
 # keep fighting while recording so the latch cannot expire mid-recording
-(while :; do pw-link "$o1_port" ci_hw_sink:playback_FL 2> /dev/null; sleep 0.3; done) &
-FIGHT=$!
-record_frames mixyard.ci.mic.v1 latched.wav $((R / 2)) --monitor
-kill "$FIGHT"
-wait "$FIGHT" 2> /dev/null || true
+record_start mixyard.ci.mic.v1 latched.wav --monitor
+for _ in $(seq 6); do
+  pw-link "$o1_port" ci_hw_sink:playback_FL 2> /dev/null || true
+  sleep 0.3
+done
+record_stop $((R / 2))
 check "o1 (and so v1) is silent while latched" pwh silence --captured latched.wav --min-frames $((R / 2))
 check "output:o1 back to ready after 1 s without foreign links" wctl wait "$WORKER_OUT" --event endpoint \
   --key output:o1 --state ready --since "$mark" --timeout 5

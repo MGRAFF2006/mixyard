@@ -52,7 +52,8 @@ worker_stop() {
   wait "$WORKER_PID" || rc=$?
   exec 3>&-
   [ $rc = 0 ] || fail "worker exited with $rc after stop"
-  check "no Mixyard-owned node or link remains after stop" pwh assert-no-owned
+  # linger=false objects vanish asynchronously after the worker disconnects
+  check "no Mixyard-owned node or link remains after stop" pwh assert-no-owned --wait 2
 }
 
 # link_exists OUT_PORT IN_PORT: a link between these two ports exists (exact names).
