@@ -57,6 +57,7 @@ fn core_validation_inspection_and_disconnected_status() {
     assert_eq!(status["connected"], false);
     assert_eq!(status["snapshot"], Value::Null);
     assert!(status["error"].is_string());
+    assert_eq!(status["runtimeAbsent"], true);
     assert!(!fixture.root.join("store").exists());
 }
 

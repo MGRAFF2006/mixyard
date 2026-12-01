@@ -124,11 +124,19 @@ pub(super) fn dispatch(path: &str, bytes: &[u8], state: &State) -> Reply {
                 let _: Empty = parse(bytes)?;
                 match ReadOnlyClient::connect(&state.instance) {
                     Ok(client) => json(
-                        &serde_json::json!({"connected":true,"snapshot":client.initial_snapshot(),"error":null}),
+                        &serde_json::json!({"connected":true,"snapshot":client.initial_snapshot(),"error":null,"runtimeAbsent":false}),
                     ),
-                    Err(e) => json(
-                        &serde_json::json!({"connected":false,"snapshot":null,"error":e.to_string()}),
-                    ),
+                    Err(e) => {
+                        // Only "nothing is listening" is the normal stopped state;
+                        // permission, ownership and timeout failures stay warnings.
+                        let absent = matches!(
+                            e.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                        );
+                        json(
+                            &serde_json::json!({"connected":false,"snapshot":null,"error":e.to_string(),"runtimeAbsent":absent}),
+                        )
+                    }
                 }
             }
             "/api/validate" => {
