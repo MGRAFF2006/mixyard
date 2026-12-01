@@ -130,7 +130,8 @@ jobs:
         stage="dist/$name"
         mkdir -p "$stage"
         bins="$(cargo metadata --no-deps --locked --format-version 1 \
-          | jq -r '.packages[] | select(.name == "mixyard") | .targets[] | select(.kind | index("bin")) | .name')"
+          | jq -r '.packages[] | select(.name == "mixyard") | .targets[] | select(.kind | index("bin")) | .name' \
+          | tr -d '\r')"
         for bin in $bins; do
           cp "target/$TARGET/release/$bin$EXE" "$stage/"
         done
