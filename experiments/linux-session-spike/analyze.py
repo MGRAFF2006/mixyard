@@ -1,8 +1,9 @@
 """Checks the spike's recorded outputs frame by frame.
 
 Inputs (see gen.py): a = (ramp(i), 0.25), b = (0.2, -0.4), Float32.
-Engine plan, revision 1: o1 = (a*1.0 + b*0.5) * 1.0, o2 = (a*0.25) * 0.8
-                revision 2: o1 = (a*1.0 + b*0.5) * 0.5, o2 unchanged.
+Engine plan, revision 1: o1 = (a*0.5 + b*0.25) * 1.0, o2 = (a*0.25) * 0.8
+                revision 2: o1 = (a*0.5 + b*0.5) * 0.5,  o2 unchanged.
+(Send gains per mix must sum to <= 1: the engine enforces mix headroom.)
 Each recorded frame is decoded back to its ramp index k and its revision, then
 compared to the Float32 expectation in units of Float32 ULP. Steady state starts at
 the first 100 ms run of valid, continuous frames and lasts to the end of the file.
@@ -40,9 +41,12 @@ def ramp(k):
     return (k - PERIOD // 2) / PERIOD
 
 
+O1_GAINS = {1: (0.25, 1.0), 2: (0.5, 0.5)}  # rev -> (b send gain, o1 output gain)
+
+
 def o1_expect(a_l, a_r, rev):
-    og = 1.0 if rev == 1 else 0.5
-    return f32((a_l * 1.0 + B_L * 0.5) * og), f32((a_r * 1.0 + B_R * 0.5) * og)
+    bg, og = O1_GAINS[rev]
+    return f32((a_l * 0.5 + B_L * bg) * og), f32((a_r * 0.5 + B_R * bg) * og)
 
 
 def o2_expect(a_l, a_r, rev):
@@ -50,8 +54,8 @@ def o2_expect(a_l, a_r, rev):
 
 
 def decode_o1(l, rev):
-    og = 1.0 if rev == 1 else 0.5
-    return l / og - B_L * 0.5
+    bg, og = O1_GAINS[rev]
+    return (l / og - B_L * bg) / 0.5
 
 
 def decode_o2(l, rev):

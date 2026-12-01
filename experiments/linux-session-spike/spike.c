@@ -37,7 +37,7 @@ static const char *TEMPLATE =
 "{\"id\":\"b\",\"selector\":{\"kind\":\"app\",\"applicationId\":\"app-b\"}}],"
 "\"mixes\":[{\"id\":\"m1\",\"name\":\"m1\",\"channels\":2,\"sampleRateHz\":48000,\"excludeGroups\":[]},"
 "{\"id\":\"m2\",\"name\":\"m2\",\"channels\":2,\"sampleRateHz\":48000,\"excludeGroups\":[]}],"
-"\"sends\":[{\"source\":\"a\",\"mix\":\"m1\",\"gain\":1.0},{\"source\":\"b\",\"mix\":\"m1\",\"gain\":%g},"
+"\"sends\":[{\"source\":\"a\",\"mix\":\"m1\",\"gain\":0.5},{\"source\":\"b\",\"mix\":\"m1\",\"gain\":%g},"
 "{\"source\":\"a\",\"mix\":\"m2\",\"gain\":0.25}],"
 "\"outputs\":[{\"id\":\"o1\",\"mix\":\"m1\",\"target\":{\"kind\":\"virtual-input\",\"endpointId\":\"v1\"},\"gain\":%g},"
 "{\"id\":\"o2\",\"mix\":\"m2\",\"target\":{\"kind\":\"virtual-input\",\"endpointId\":\"v2\"},\"gain\":0.8}]},"
@@ -227,7 +227,7 @@ int main(int argc, char **argv) {
     swap_at_s = getenv("SPIKE_SWAP_AT") ? atoi(getenv("SPIKE_SWAP_AT")) : 0;
     null_missing = getenv("SPIKE_NULL_MISSING") && atoi(getenv("SPIKE_NULL_MISSING"));
     fprintf(stderr, "null_missing=%d swap_at=%d\n", null_missing, swap_at_s);
-    atomic_store(&current, make_host(1, 0.5, 1.0));
+    atomic_store(&current, make_host(1, 0.25, 1.0));
     generation_rt = 1;
     loop = pw_main_loop_new(NULL);
     pw_loop_add_signal(pw_main_loop_get_loop(loop), SIGINT, do_quit, NULL);

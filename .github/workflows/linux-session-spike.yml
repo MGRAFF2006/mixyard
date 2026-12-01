@@ -61,7 +61,7 @@ jobs:
             dnf install -y pipewire pipewire-utils wireplumber pipewire-devel gcc pkgconf-pkg-config \
               dbus-daemon python3 procps-ng git
           elif command -v pacman >/dev/null; then
-            pacman -Syu --noconfirm --needed pipewire wireplumber gcc pkgconf dbus python procps-ng git
+            pacman -Syu --noconfirm --needed pipewire pipewire-audio wireplumber gcc pkgconf dbus python procps-ng git
           fi
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -84,7 +84,7 @@ jobs:
         run: ./build/memprobe | tee build/memprobe.txt
       - name: Run cases
         run: |
-          set -u
+          set +e -u
           D=experiments/linux-session-spike
           mkdir -p results
           status=0
