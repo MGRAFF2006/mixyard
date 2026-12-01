@@ -11,7 +11,18 @@ root=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$output"
 python3 "$root/../desktop-native/evidence.py" --guard
 scratch=$(mktemp -d)
-trap 'rm -rf "$scratch"' EXIT
+cleanup() {
+  # GTK can start xdg-document-portal on the private session bus. The portal
+  # FUSE-mounts $XDG_RUNTIME_DIR/doc and may still hold that mount when the
+  # session ends; rm would then fail with EBUSY and, under errexit, turn a
+  # passing run into a failure. Detach the mount before removing the tree.
+  if mountpoint -q "$scratch/run/doc"; then
+    fusermount3 -u -z "$scratch/run/doc" 2>/dev/null ||
+      fusermount -u -z "$scratch/run/doc" 2>/dev/null || true
+  fi
+  rm -rf "$scratch"
+}
+trap cleanup EXIT
 export XDG_CONFIG_HOME="$scratch/config" XDG_DATA_HOME="$scratch/data"
 export XDG_CACHE_HOME="$scratch/cache" XDG_RUNTIME_DIR="$scratch/run"
 mkdir -p "$XDG_RUNTIME_DIR"
