@@ -64,11 +64,21 @@ test('first run shows only local guidance and reachable import actions', async (
 
 test('a runtime that is not running is explained as expected, not as a failure', async ({ page }) => {
   await mockApi(page, true)
-  await page.route('**/api/status', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ connected: false, snapshot: null, error: 'No such file or directory (os error 2)' }) }))
+  await page.route('**/api/status', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ connected: false, snapshot: null, error: 'No such file or directory (os error 2)', runtimeAbsent: true }) }))
   await start(page)
   const note = page.getByText('No Mixyard runtime is running. That is expected for now')
   await expect(note).toBeVisible()
   await expect(note.locator('..')).toHaveClass(/info/)
+})
+
+test('a runtime that exists but cannot be reached stays a warning', async ({ page }) => {
+  await mockApi(page, true)
+  await page.route('**/api/status', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ connected: false, snapshot: null, error: 'IPC peer belongs to a different user', runtimeAbsent: false }) }))
+  await start(page)
+  const note = page.getByText('The Mixyard runtime could not be reached.')
+  await expect(note).toBeVisible()
+  await expect(note.locator('..')).toHaveClass(/warning/)
+  await expect(page.getByText('That is expected for now')).toHaveCount(0)
 })
 
 test('fresh store is empty until explicit example; independent sends and output controls save and reopen', async ({ page }) => {

@@ -13,6 +13,8 @@ causes startup to fail with the build instruction. The service never starts or
 stops `mixyard-runtime`, applies audio, captures audio, or changes native routes.
 `audioAvailable` is always false. A disconnected runtime is a normal status
 result, with `connected: false`, `snapshot: null`, and an explanatory error.
+`runtimeAbsent` is true only when nothing is listening (no endpoint or
+connection refused); permission, ownership and timeout failures report false.
 
 Options are `--store DIRECTORY`, `--instance NAME`, `--port PORT`, and
 `--assets DIRECTORY`. Defaults are the existing core profile directory, runtime
