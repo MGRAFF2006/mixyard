@@ -212,7 +212,15 @@ fn duplicate_virtual_input_endpoints_are_rejected_up_front() {
 fn node_names_use_plain_ids_or_a_short_hash() {
     assert_eq!(name_part("Music_2-b"), "Music_2-b");
     assert_eq!(name_part(&"a".repeat(64)), "a".repeat(64));
-    for id in ["Mic 1", "", "ü", &"a".repeat(65), "a.b"] {
+    for id in [
+        "Mic 1",
+        "",
+        "ü",
+        &"a".repeat(65),
+        "a.b",
+        "sink.music",
+        "mic.call",
+    ] {
         let part = name_part(id);
         let expected: String = Sha256::digest(id.as_bytes())
             .iter()

@@ -79,9 +79,11 @@ pub fn output_key(id: &str) -> String {
     format!("output:{id}")
 }
 
-/// Node-name suffix part for a config id: the id itself when it matches
-/// `[A-Za-z0-9_-]{1,64}`, otherwise `h` + the first 16 lowercase hex digits
-/// of its SHA-256 (docs/linux-preview.md, "Owned objects").
+/// PLAN `name`: the last node-name component for a config id, the id itself
+/// when it matches `[A-Za-z0-9_-]{1,64}`, otherwise `h` + the first 16
+/// lowercase hex digits of its SHA-256 (docs/linux-preview.md, "Owned
+/// objects"). It never contains dots, so never `sink.` or `mic.`; the worker
+/// adds those.
 pub fn name_part(id: &str) -> String {
     let plain = (1..=64).contains(&id.len())
         && id
