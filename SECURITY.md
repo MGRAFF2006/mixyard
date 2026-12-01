@@ -33,11 +33,11 @@ otherwise.
   use the service. Do not expose the port to other machines through a reverse
   proxy, port forward or tunnel.
 - **`mixyard-control`** (in [`control/`](control/README.md)) is the only
-  component that can listen on a non-loopback address. It is off unless
+  shipped executable that can listen on a non-loopback address. It is off unless
   started with `serve --enable-control` and an exact, locally provisioned
   loopback, private LAN or Tailscale address; wildcard and public addresses are
-  refused. It uses TLS 1.3 with locally issued invitations, per-device
-  credentials and scoped view/control/settings permissions, and edits stored
+  refused. It uses TLS 1.3 with locally issued invitations, per-controller
+  bearer credentials and scoped view/control/settings permissions, and edits stored
   intent only. It is experimental and not yet qualified for remote use; see
   [remote control](docs/remote-control.md).
 - `mixyard-runtime` exposes a private local IPC endpoint (Unix socket or Windows

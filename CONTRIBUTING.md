@@ -24,7 +24,8 @@ issues.
 
 Prerequisites:
 
-- Rust 1.99.0 or newer stable (CI pins 1.99.0) with `rustfmt` and `clippy`
+- Current Rust stable with `rustfmt` and `clippy` (most CI lanes use stable;
+  some desktop and control lanes also pin 1.99.0)
 - Node.js 24 and pnpm 11 for the web console (`apps/web`) and desktop
   prototype (`apps/desktop`)
 - Python 3.10+ for the independent verification scripts
