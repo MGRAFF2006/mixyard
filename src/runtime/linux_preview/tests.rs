@@ -163,7 +163,7 @@ fn settle(session: &mut Session, what: &str, done: impl Fn(&Value) -> bool) -> V
     let start = Instant::now();
     loop {
         session.poll();
-        let status = session.availability();
+        let status = serde_json::to_value(session.availability()).unwrap();
         if done(&status) {
             return status;
         }
@@ -198,7 +198,7 @@ fn apply_until(
     let start = Instant::now();
     loop {
         session.poll();
-        let status = session.availability();
+        let status = serde_json::to_value(session.availability()).unwrap();
         if done(&status) && status["appliedRevision"] == revision && session.settled() {
             return revision;
         }
@@ -214,7 +214,7 @@ fn code(outcome: Outcome) -> &'static str {
 fn accepted_then_applied_and_gain_changes_use_control() {
     let f = Fixture::new("");
     let mut s = f.session();
-    let idle = s.availability();
+    let idle = serde_json::to_value(s.availability()).unwrap();
     assert_eq!(idle["backendReason"], "idle");
     assert_eq!(idle["backendAvailable"], false);
     assert!(f.ops().is_empty(), "serving does not start audio");
@@ -228,7 +228,7 @@ fn accepted_then_applied_and_gain_changes_use_control() {
     );
     assert_eq!(reply, Ok(json!({"accepted": revision})));
     // Accepted is not applied.
-    let accepted = s.availability();
+    let accepted = serde_json::to_value(s.availability()).unwrap();
     assert_eq!(accepted["desiredRevision"], revision);
     assert_eq!(accepted["appliedRevision"], Value::Null);
     assert_eq!(accepted["audioApplied"], false);
@@ -344,7 +344,10 @@ fn rejects_stale_unreviewed_and_invalid_requests() {
     // Nothing was accepted, written or started.
     assert_eq!(f.store.read().unwrap().store_revision, store_revision);
     assert!(f.ops().is_empty());
-    assert_eq!(s.availability()["desiredRevision"], Value::Null);
+    assert_eq!(
+        serde_json::to_value(s.availability()).unwrap()["desiredRevision"],
+        Value::Null
+    );
     assert_eq!(
         code(run(
             &mut s,
@@ -438,8 +441,11 @@ fn consent_and_arming_are_bound_to_id_uid_and_serial() {
         json!({"outputId": "speakers", "armed": true, "state": "ready"})
     );
     assert_eq!(f.last("links")["playbacks"][0]["key"], "output:speakers");
-    assert_eq!(s.availability()["micCaptureActive"], true);
-    let status = s.availability();
+    assert_eq!(
+        serde_json::to_value(s.availability()).unwrap()["micCaptureActive"],
+        true
+    );
+    let status = serde_json::to_value(s.availability()).unwrap();
     assert_eq!(status["endpointCounts"]["ready"], 4);
     let full = run(&mut s, "audio-status", json!({})).unwrap();
     assert_eq!(full["endpoints"][0]["consent"], true);
@@ -455,7 +461,10 @@ fn consent_and_arming_are_bound_to_id_uid_and_serial() {
     assert_eq!(revoked["consent"], false);
     assert_eq!(revoked["state"], "needs-consent");
     assert_eq!(f.last("links")["captures"], json!([]));
-    assert_eq!(s.availability()["micCaptureActive"], false);
+    assert_eq!(
+        serde_json::to_value(s.availability()).unwrap()["micCaptureActive"],
+        false
+    );
 
     // Retargeting the output to another device voids the arming: B is never linked.
     let other = format!("{}-b", f.speakers);
@@ -466,7 +475,10 @@ fn consent_and_arming_are_bound_to_id_uid_and_serial() {
     let ops: Vec<_> = f.ops()[before..].iter().map(|o| o["op"].clone()).collect();
     assert_eq!(ops, json!(["links", "apply"]).as_array().unwrap().clone());
     assert_eq!(f.last("links")["playbacks"], json!([]));
-    assert_eq!(s.availability()["endpointCounts"]["disarmed"], 1);
+    assert_eq!(
+        serde_json::to_value(s.availability()).unwrap()["endpointCounts"]["disarmed"],
+        1
+    );
     assert!(f.ops().iter().all(|o| !o.to_string().contains("9999")));
 
     // A replugged mic (new serial) needs fresh consent.
@@ -490,7 +502,10 @@ fn consent_and_arming_are_bound_to_id_uid_and_serial() {
     let full = run(&mut s, "audio-status", json!({})).unwrap();
     assert_eq!(full["endpoints"][0]["state"], "needs-consent");
     assert_eq!(full["endpoints"][0]["reason"], "missing");
-    assert_eq!(s.availability()["audioApplied"], true);
+    assert_eq!(
+        serde_json::to_value(s.availability()).unwrap()["audioApplied"],
+        true
+    );
     assert_eq!(
         code(run(
             &mut s,
@@ -527,7 +542,7 @@ fn stop_removes_everything_and_clears_consent() {
     );
     assert_eq!(f.ops().last().unwrap()["op"], "stop");
     assert!(s.quiescent());
-    let status = s.availability();
+    let status = serde_json::to_value(s.availability()).unwrap();
     assert_eq!(status["backendAvailable"], false);
     assert_eq!(status["backendReason"], "stopped");
     assert_eq!(status["appliedRevision"], Value::Null);
@@ -553,8 +568,14 @@ fn stop_removes_everything_and_clears_consent() {
     let before = f.ops().len();
     apply(&f, &mut s, f.config(&f.speakers));
     assert!(f.ops()[before..].iter().all(|o| o["op"] != "links"));
-    assert_eq!(s.availability()["endpointCounts"]["needsConsent"], 1);
-    assert_eq!(s.availability()["micCaptureActive"], false);
+    assert_eq!(
+        serde_json::to_value(s.availability()).unwrap()["endpointCounts"]["needsConsent"],
+        1
+    );
+    assert_eq!(
+        serde_json::to_value(s.availability()).unwrap()["micCaptureActive"],
+        false
+    );
 }
 
 #[test]
@@ -569,7 +590,10 @@ fn unconfirmed_stop_kills_the_worker() {
     );
     assert!(start.elapsed() >= REMOVAL_DEADLINE);
     assert!(s.quiescent());
-    assert_eq!(s.availability()["backendReason"], "stopped");
+    assert_eq!(
+        serde_json::to_value(s.availability()).unwrap()["backendReason"],
+        "stopped"
+    );
 }
 
 #[test]
@@ -591,7 +615,7 @@ fn unconfirmed_revoke_kills_the_worker_before_replying() {
     )
     .unwrap();
     assert_eq!(revoked["consent"], false);
-    let status = s.availability();
+    let status = serde_json::to_value(s.availability()).unwrap();
     assert_eq!(status["backendAvailable"], false);
     assert_eq!(status["backendReason"], "restarting");
 }
@@ -617,7 +641,7 @@ fn crash_restarts_with_consent_and_arming_cleared() {
         "worker-failed"
     );
     let before_crash = f.ops().len();
-    let down = s.availability();
+    let down = serde_json::to_value(s.availability()).unwrap();
     assert_eq!(down["backendAvailable"], false);
     assert_eq!(down["appliedRevision"], Value::Null);
     assert_eq!(down["backendReason"], "restarting");
@@ -652,13 +676,13 @@ fn repeated_crashes_end_in_failed() {
     loop {
         let _ = fs::remove_file(&marker);
         s.poll();
-        if s.availability()["backendReason"] == "failed" {
+        if serde_json::to_value(s.availability()).unwrap()["backendReason"] == "failed" {
             break;
         }
         assert!(
             start.elapsed() < Duration::from_secs(15),
             "{}",
-            s.availability()
+            serde_json::to_value(s.availability()).unwrap()
         );
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -710,8 +734,14 @@ fn missing_worker_is_backend_unavailable() {
         )),
         "backend-unavailable"
     );
-    assert_eq!(s.availability()["backendReason"], "failed");
-    assert_eq!(s.availability()["desiredRevision"], Value::Null);
+    assert_eq!(
+        serde_json::to_value(s.availability()).unwrap()["backendReason"],
+        "failed"
+    );
+    assert_eq!(
+        serde_json::to_value(s.availability()).unwrap()["desiredRevision"],
+        Value::Null
+    );
 }
 
 #[test]
@@ -754,7 +784,7 @@ fn rejected_apply_is_not_reported_as_applied() {
     }
     // The worker runs but never acknowledged a state: not available, not applied,
     // and the rejected revision is not retried in a loop.
-    let status = s.availability();
+    let status = serde_json::to_value(s.availability()).unwrap();
     assert_eq!(status["backendAvailable"], false);
     assert_eq!(status["audioApplied"], false);
     assert_eq!(status["appliedRevision"], Value::Null);
@@ -788,9 +818,9 @@ fn unlinkable_device_and_fought_foreign_link_are_reported() {
         Fixture::new("links-fail=output:speakers:unsupported-layout,foreign-link=output:call-out");
     let mut s = f.session();
     apply_until(&f, &mut s, f.config(&f.speakers), |s| {
-        s["foreignLinkRemovals"] == 3
+        s["foreignLinkRemovals"] == 1
     });
-    let status = s.availability();
+    let status = serde_json::to_value(s.availability()).unwrap();
     assert_eq!(status["endpointCounts"]["error"], 1);
     // A silenced output is not "applied" audio.
     assert_eq!(status["audioApplied"], false);
@@ -807,7 +837,10 @@ fn unlinkable_device_and_fought_foreign_link_are_reported() {
     let full = run(&mut s, "audio-status", json!({})).unwrap();
     assert_eq!(full["endpoints"][2]["state"], "error");
     assert_eq!(full["endpoints"][2]["reason"], "foreign-link");
-    assert_eq!(s.availability()["endpointCounts"]["unsupportedLayout"], 1);
+    assert_eq!(
+        serde_json::to_value(s.availability()).unwrap()["endpointCounts"]["unsupportedLayout"],
+        1
+    );
 }
 
 #[test]
@@ -854,6 +887,16 @@ fn grants_wait_for_the_applied_config() {
     std::thread::sleep(Duration::from_millis(100));
     s.poll();
     assert_eq!(f.ops().iter().filter(|o| o["op"] == "apply").count(), 2);
+    // Faders are locked too until a later audio-apply succeeds.
+    let store_revision = f.store.read().unwrap().store_revision;
+    assert_eq!(
+        code(run(
+            &mut s,
+            "audio-set",
+            json!({"storeRevision": store_revision, "mixes": [{"mix": "mon", "gain": 0.5}]})
+        )),
+        "apply-pending"
+    );
     // Revoke and disarm are always allowed.
     assert_eq!(
         run(
@@ -879,7 +922,7 @@ fn unconfirmed_grant_kills_the_worker_and_is_not_given() {
         )),
         "worker-failed"
     );
-    let status = s.availability();
+    let status = serde_json::to_value(s.availability()).unwrap();
     assert_eq!(status["backendReason"], "restarting");
     assert_eq!(status["micCaptureActive"], false);
     // A deliberate kill restarts at once and does not use the crash budget.
@@ -940,4 +983,26 @@ fn audio_mutations_run_one_at_a_time() {
     assert!(last_links < last_apply);
     assert_eq!(ops[last_links]["playbacks"], json!([]));
     assert!(ops.iter().all(|o| !o.to_string().contains("7777")));
+}
+
+#[test]
+fn hung_apply_is_killed_after_three_seconds_and_restarted() {
+    let f = Fixture::new("hang-apply-after=1");
+    let mut s = f.session();
+    apply(&f, &mut s, f.config(&f.speakers));
+    let mut config = f.config(&f.speakers);
+    config.sends.pop();
+    let (store_revision, _) = f.draft(config);
+    let digest = sensitive_digest(&f.store.read().unwrap().draft.unwrap());
+    run(
+        &mut s,
+        "audio-apply",
+        json!({"storeRevision": store_revision, "reviewedSensitivePaths": digest}),
+    )
+    .unwrap();
+    let start = Instant::now();
+    settle(&mut s, "kill", |s| s["backendReason"] == "restarting");
+    assert!(start.elapsed() >= OP_DEADLINE - Duration::from_millis(100));
+    // Killed deliberately: restarted at once, outside the crash budget.
+    assert!(s.restarts.is_empty());
 }

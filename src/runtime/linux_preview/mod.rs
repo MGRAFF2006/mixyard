@@ -8,6 +8,7 @@ pub mod session;
 #[cfg(test)]
 mod tests;
 
+use super::client::{Availability, Backend, BackendReason, EndpointCounts};
 use crate::{
     profiles::{self, Edit, Store},
     session_plan::{self, Graph},
@@ -29,8 +30,11 @@ const REMOVAL_DEADLINE: Duration = Duration::from_millis(1500);
 /// Other waiting IPC requests are answered within the 2 s IPC request budget.
 const REQUEST_DEADLINE: Duration = Duration::from_millis(1800);
 const RESOLVE_DEADLINE: Duration = Duration::from_millis(1200);
-/// The worker answers apply/control within 2 s (or `apply-timeout`); silence beyond this is a hang.
-const OP_DEADLINE: Duration = Duration::from_secs(5);
+/// Runtime-side deadlines: an `apply`/`control`/`levels` reply or a `stop` later than
+/// this ends the worker (the worker itself answers `apply-timeout` after 2 s).
+const OP_DEADLINE: Duration = Duration::from_secs(3);
+/// A started worker that is not connected and probed by then has failed.
+const READY_DEADLINE: Duration = Duration::from_secs(5);
 const RESTART_WINDOW: Duration = Duration::from_secs(60);
 const MAX_RESTARTS: usize = 3;
 const MAX_STORE_BYTES: usize = 4 * 1024 * 1024;
@@ -130,6 +134,7 @@ struct Running {
     generation: u64,
     stop_sent: Option<(u64, Instant)>,
     healthy_since: Option<Instant>,
+    started: Instant,
 }
 impl Running {
     fn id(&mut self) -> u64 {
@@ -231,8 +236,8 @@ pub struct Session {
     done: BTreeMap<u64, Outcome>,
     next_ticket: u64,
     xruns: u64,
-    /// Foreign-link removals per key since the worker started.
-    foreign_links: BTreeMap<String, u64>,
+    /// Foreign-link removals reported since the worker started.
+    foreign_links: u64,
 }
 
 const STATES: [&str; 8] = [
@@ -386,7 +391,7 @@ impl Session {
             done: BTreeMap::new(),
             next_ticket: 1,
             xruns: 0,
-            foreign_links: BTreeMap::new(),
+            foreign_links: 0,
         }
     }
 
@@ -520,30 +525,48 @@ impl Session {
     }
 
     /// The `status`/events availability object (8 KiB frame).
-    pub fn availability(&self) -> Value {
+    pub fn availability(&self) -> Availability {
         let available = self.available();
         let applied = self.applied.filter(|_| available);
         let desired = self.desired.as_ref().map(|c| c.revision);
-        let mut counts: BTreeMap<&str, u64> = STATES.iter().map(|s| (*s, 0)).collect();
+        let mut counts = EndpointCounts::default();
         for endpoint in self.endpoints() {
-            if let Some(n) = endpoint["state"].as_str().and_then(|s| counts.get_mut(s)) {
-                *n += 1;
+            match endpoint["state"].as_str().unwrap_or("error") {
+                "ready" => counts.ready += 1,
+                "missing" => counts.missing += 1,
+                "needs-consent" => counts.needs_consent += 1,
+                "disarmed" => counts.disarmed += 1,
+                "binding-mismatch" => counts.binding_mismatch += 1,
+                "ambiguous" => counts.ambiguous += 1,
+                "unsupported-layout" => counts.unsupported_layout += 1,
+                _ => counts.error += 1,
             }
         }
-        json!({"daemonReachable": true, "backendAvailable": available,
-            "backend": "pipewire-session", "backendReason": self.reason(),
-            "audioRevision": applied, "desiredRevision": desired, "appliedRevision": applied,
-            "audioApplied": available && applied.is_some() && applied == desired
-                && ["binding-mismatch", "ambiguous", "unsupported-layout", "error"]
-                    .iter().all(|s| counts[s] == 0),
-            "foreignLinkRemovals": self.foreign_links.values().sum::<u64>(),
-            "micCaptureActive": self.mic_capture_active(),
-            "nativeAudioProof": "unverified",
-            "capabilities": {"apply": true, "mute": true, "nativeActionDispatch": false},
-            "endpointCounts": {"ready": counts["ready"], "missing": counts["missing"],
-                "needsConsent": counts["needs-consent"], "disarmed": counts["disarmed"],
-                "bindingMismatch": counts["binding-mismatch"], "ambiguous": counts["ambiguous"],
-                "unsupportedLayout": counts["unsupported-layout"], "error": counts["error"]}})
+        let blocking =
+            counts.binding_mismatch + counts.ambiguous + counts.unsupported_layout + counts.error;
+        let availability = Availability {
+            backend_available: available,
+            backend_reason: self.reason().map(|reason| match reason {
+                "idle" => BackendReason::Idle,
+                "starting" => BackendReason::Starting,
+                "stopped" => BackendReason::Stopped,
+                "restarting" => BackendReason::Restarting,
+                "buggy-libpipewire" => BackendReason::BuggyLibpipewire,
+                "unsupported-rate" => BackendReason::UnsupportedRate,
+                "no-session" => BackendReason::NoSession,
+                _ => BackendReason::Failed,
+            }),
+            audio_revision: applied,
+            desired_revision: desired,
+            applied_revision: applied,
+            audio_applied: available && applied.is_some() && applied == desired && blocking == 0,
+            endpoint_counts: counts,
+            mic_capture_active: self.mic_capture_active(),
+            foreign_link_removals: self.foreign_links,
+            ..Availability::idle(Backend::PipewireSession)
+        };
+        debug_assert_eq!(availability.check(), Ok(()), "{availability:?}");
+        availability
     }
 
     fn audio_status(&self) -> Value {
@@ -587,7 +610,10 @@ impl Session {
             return true;
         }
         self.worker.as_ref().is_some_and(|w| {
+            // Starting (or restarting) runs until its first apply is acknowledged.
             w.stop_sent.is_some()
+                || w.ready.is_none()
+                || w.acked.as_ref().is_some_and(|a| a.rate != w.rate)
                 || (w.ready.is_some()
                     && (w
                         .inflight
@@ -731,6 +757,12 @@ impl Session {
                 "audio-set needs at least one entry",
             ));
         }
+        if let Some(code) = &self.apply_failed {
+            return Err(fail(
+                "apply-pending",
+                format!("the last apply failed ({code}); run audio-apply again first"),
+            ));
+        }
         let (store, draft) = self.read_draft(args.store_revision)?;
         // Only gain/mute may differ from the accepted config: a fader never pushes
         // unreviewed routing live. Nothing accepted yet means nothing was reviewed.
@@ -828,7 +860,7 @@ impl Session {
             running.worker.send(&json!({"op": "stop", "id": id}));
             running.stop_sent = Some((id, now));
         }
-        Err(self.wait(now + REMOVAL_DEADLINE, Wait::Stop))
+        Err(self.wait(now + OP_DEADLINE, Wait::Stop))
     }
 
     /// Runtime shutdown: stop audio first (no reply needed).
@@ -998,13 +1030,13 @@ impl Session {
                     generation: 0,
                     stop_sent: None,
                     healthy_since: None,
+                    started: now,
                 });
                 // A new worker starts with no real-device links, and so do we
                 // (consent and arming never survive a worker).
-                self.foreign_links.clear();
+                self.foreign_links = 0;
                 debug_assert!(self.consent.is_empty() && self.armed.is_empty());
                 self.worker.as_mut().expect("just spawned").links_sent_seq = self.links_seq;
-                let _ = now;
                 Ok(())
             }
             Err(e) => {
@@ -1102,16 +1134,6 @@ impl Session {
                 // Read what it wrote before exiting (a fatal reason, a stop reply).
                 None if running.worker.exited().is_some() => running.worker.last_line(),
                 None => {
-                    let hung = running
-                        .inflight
-                        .as_ref()
-                        .map(|op| op.sent_at)
-                        .into_iter()
-                        .chain(running.links.iter().map(|l| l.sent_at))
-                        .any(|sent| now.duration_since(sent) > OP_DEADLINE);
-                    if hung {
-                        self.down(now, "no reply within 5 s", Down::Crash);
-                    }
                     return;
                 }
             };
@@ -1169,7 +1191,7 @@ impl Session {
                     "mixyard-runtime: the worker removed a foreign link at {key} ({side}), {removals} so far{}",
                     if silenced { "; silenced" } else { "" }
                 );
-                self.foreign_links.insert(key.clone(), removals);
+                self.foreign_links += 1;
                 let foreign = (String::from("error"), Some(String::from("foreign-link")));
                 if silenced {
                     self.overrides.insert(key, foreign);
@@ -1274,7 +1296,10 @@ impl Session {
             (OpKind::Apply | OpKind::Control, Reply::Applied { revision }) => {
                 running.acked = op.state;
                 self.applied = Some(revision);
-                self.apply_failed = None;
+                // Only a successful apply ends the `apply-pending` lock of a failed one.
+                if op.kind == OpKind::Apply {
+                    self.apply_failed = None;
+                }
             }
             (OpKind::Control, Reply::Failed { code, .. }) if code == "unsupported" => {
                 // Until the engine's live control is wired in, a full apply carries gains.
@@ -1600,20 +1625,27 @@ impl Session {
     }
 
     fn expire(&mut self, now: Instant) {
-        // Any `links` or `stop` unconfirmed in time ends the worker; its links die with
-        // its connection. After a stop it is not restarted.
+        // Runtime deadlines: a `links` unconfirmed after 1.5 s, or an apply, control,
+        // levels or stop after 3 s, ends the worker; its links die with its connection.
+        // It restarts outside the crash budget, except after a stop.
         if self.worker.as_ref().is_some_and(|w| {
             w.links
                 .iter()
                 .any(|l| now.duration_since(l.sent_at) >= REMOVAL_DEADLINE)
+                || w.inflight
+                    .as_ref()
+                    .is_some_and(|op| now.duration_since(op.sent_at) >= OP_DEADLINE)
                 || w.stop_sent
-                    .is_some_and(|(_, sent)| now.duration_since(sent) >= REMOVAL_DEADLINE)
+                    .is_some_and(|(_, sent)| now.duration_since(sent) >= OP_DEADLINE)
         }) {
-            return self.down(
-                now,
-                "a links or stop op was not confirmed within 1.5 s",
-                Down::Deliberate,
-            );
+            return self.down(now, "a worker op missed its deadline", Down::Deliberate);
+        }
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|w| w.ready.is_none() && now.duration_since(w.started) >= READY_DEADLINE)
+        {
+            return self.down(now, "the worker was not ready within 5 s", Down::Crash);
         }
         if !self.waiters.iter().any(|w| now >= w.deadline) {
             return;

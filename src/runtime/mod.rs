@@ -20,8 +20,8 @@ mod native_inventory;
 pub mod recording;
 pub mod worker;
 pub use client::{
-    Availability, Backend, Capabilities, Lifecycle, LifecycleEvent, NativeAudioProof,
-    ReadOnlyClient, RuntimeEvent, ServerError, Snapshot,
+    Availability, Backend, BackendReason, Capabilities, EndpointCounts, Lifecycle, LifecycleEvent,
+    NativeAudioProof, ReadOnlyClient, RuntimeEvent, ServerError, Snapshot,
 };
 
 use serde::Deserialize;
@@ -80,11 +80,19 @@ pub fn endpoint(instance: &str) -> io::Result<String> {
     transport::endpoint(instance)
 }
 
+/// The backend kind this build reports: the Linux preview's session worker, or
+/// nothing on Windows and macOS (`not-available-in-preview`).
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+const BUILD_BACKEND: Backend = Backend::PipewireSession;
+#[cfg(not(target_os = "linux"))]
+const BUILD_BACKEND: Backend = Backend::Unavailable;
+
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 fn status() -> Value {
-    json!({"daemonReachable":true,"backendAvailable":false,"backend":"unavailable",
-        "audioRevision":null,"appliedRevision":null,"desiredRevision":null,
-        "nativeAudioProof":"unverified","capabilities":{"apply":false,"mute":false,"nativeActionDispatch":false}})
+    let availability = Availability::idle(BUILD_BACKEND);
+    debug_assert_eq!(availability.check(), Ok(()));
+    serde_json::to_value(availability).expect("availability serializes")
 }
 fn envelope(id: Value, result: Value) -> Value {
     json!({"ipcVersion":IPC_VERSION,"requestId":id,"result":result})
@@ -270,7 +278,7 @@ impl Audio {
     }
     fn status(&self) -> Value {
         #[cfg(target_os = "linux")]
-        return self.session.availability();
+        return serde_json::to_value(self.session.availability()).expect("availability serializes");
         #[cfg(not(target_os = "linux"))]
         status()
     }
@@ -481,10 +489,15 @@ pub fn serve_with(
                                 }
                             }
                         }
-                        Some("apply" | "mute" | "native-action") => error(
+                        Some("apply" | "mute") => error(
+                            peer.id.clone(),
+                            "unsupported-command",
+                            "apply and mute are retired; use audio-apply and audio-set",
+                        ),
+                        Some("native-action") => error(
                             peer.id.clone(),
                             "backend-unavailable",
-                            "native audio and action dispatch are unavailable",
+                            "native action dispatch is unavailable",
                         ),
                         Some(_) => error(
                             peer.id.clone(),

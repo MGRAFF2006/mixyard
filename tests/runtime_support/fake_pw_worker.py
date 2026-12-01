@@ -9,6 +9,7 @@ per comma-separated $FAKE_PW_MODE flags:
   reject-apply          reply {ok:false, code:"engine-rejected"} to every apply
   timeout-apply-after=N reply {ok:false, code:"apply-timeout"} to applies after the Nth
   mute-after-apply=N    stop replying to anything after the Nth apply
+  hang-apply-after=N    never reply to applies after the Nth (keep running)
   crash-once-on-links=N exit 3 on the Nth links op, once per $FAKE_PW_LOG
   ignore-links-after=N  never reply to links ops after the Nth one
   links-fail=KEY:CODE   report KEY as not linkable with CODE in every links reply
@@ -64,6 +65,8 @@ for raw in sys.stdin:
         if crash_at and applies == int(crash_at) and not os.path.exists(marker):
             open(marker, "w").close()
             sys.exit(3)
+        if "hang-apply-after" in flags and applies > int(flags["hang-apply-after"]):
+            continue
         if "timeout-apply-after" in flags and applies > int(flags["timeout-apply-after"]):
             send({"reply": ident, "ok": False, "code": "apply-timeout"})
             continue
