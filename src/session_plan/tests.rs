@@ -47,15 +47,15 @@ fn virtual_nodes_have_keys_and_descriptions_in_planner_order() {
     assert_eq!(
         plan["virtualSinks"],
         json!([
-            {"key": "source:call", "name": "sink.call", "description": "Mixyard: call"},
-            {"key": "source:music", "name": "sink.music", "description": "Mixyard: music"}
+            {"key": "source:call", "name": "call", "description": "Mixyard: call"},
+            {"key": "source:music", "name": "music", "description": "Mixyard: music"}
         ])
     );
     assert_eq!(
         plan["virtualMics"],
         json!([
-            {"key": "output:call-mic", "name": "mic.call", "description": "Mixyard Mic: Call"},
-            {"key": "output:stream-mic", "name": "mic.stream", "description": "Mixyard Mic: Stream"}
+            {"key": "output:call-mic", "name": "call", "description": "Mixyard Mic: Call"},
+            {"key": "output:stream-mic", "name": "stream", "description": "Mixyard Mic: Stream"}
         ])
     );
     let mut fields: Vec<_> = plan.as_object().unwrap().keys().cloned().collect();
@@ -229,14 +229,8 @@ fn node_names_use_plain_ids_or_a_short_hash() {
         endpoint_id: "stream/main".into(),
     };
     let plan = build(&config, &GRAPH, 3).unwrap();
-    assert_eq!(
-        plan["virtualSinks"][0]["name"],
-        format!("sink.{}", name_part("My Music"))
-    );
-    assert_eq!(
-        plan["virtualMics"][1]["name"],
-        format!("mic.{}", name_part("stream/main"))
-    );
+    assert_eq!(plan["virtualSinks"][0]["name"], name_part("My Music"));
+    assert_eq!(plan["virtualMics"][1]["name"], name_part("stream/main"));
     // A plain id equal to another id's hash cannot produce a second node.
     let hashed = name_part("My Music");
     config.sources.push(crate::Source {
@@ -247,6 +241,107 @@ fn node_names_use_plain_ids_or_a_short_hash() {
     });
     let error = build(&config, &GRAPH, 3).unwrap_err();
     assert_eq!(error.code, "duplicate-endpoint");
+    assert!(error.message.contains("sink."), "{error}");
+    assert_eq!(check(&config).unwrap_err(), error);
+}
+
+#[test]
+fn names_are_bare_worker_safe_and_unique_per_kind() {
+    // Source `call` and endpoint `call` are a sink and a mic: no conflict.
+    let plan = build(&config(), &GRAPH, 3).unwrap();
+    assert_eq!(plan["virtualSinks"][0]["name"], "call");
+    assert_eq!(plan["virtualMics"][0]["name"], "call");
+    let mut config = config();
+    config.sources[0].id = "a b".into();
+    for send in config.sends.iter_mut().filter(|s| s.source == "music") {
+        send.source = "a b".into();
+    }
+    let plan = build(&config, &GRAPH, 3).unwrap();
+    for list in ["virtualSinks", "virtualMics"] {
+        for entry in plan[list].as_array().unwrap() {
+            let name = entry["name"].as_str().unwrap();
+            assert!((1..=64).contains(&name.len()), "{name}");
+            assert!(
+                name.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+                "{name}"
+            );
+        }
+    }
+    // Two mics whose endpoint ids hash and sanitize to the same name.
+    let mut config = self::config();
+    config.outputs[1].target = Target::VirtualInput {
+        endpoint_id: name_part("stream/main"),
+    };
+    config.outputs[0].target = Target::VirtualInput {
+        endpoint_id: "stream/main".into(),
+    };
+    let error = check(&config).unwrap_err();
+    assert_eq!(error.code, "duplicate-endpoint");
+    assert!(error.message.contains("mic."), "{error}");
+}
+
+#[test]
+fn worker_limits_are_rejected_up_front_with_their_own_code() {
+    let limit = |config: &Config| {
+        let error = check(config).unwrap_err();
+        assert_eq!(error.code, "worker-limit", "{error}");
+        assert_eq!(build(config, &GRAPH, 3).unwrap_err(), error);
+        // Long ids are not echoed back.
+        assert!(error.message.len() < 200, "{error}");
+        error
+    };
+    // Descriptions: "Mixyard Mic: " + mix name, at most 511 bytes.
+    let mut config = config();
+    config.mixes[0].name = "n".repeat(WORKER_MAX_TEXT_BYTES - "Mixyard Mic: ".len());
+    assert_eq!(check(&config), Ok(()));
+    config.mixes[0].name.push('n');
+    limit(&config);
+    let mut config = self::config();
+    config.mixes[0].name = "x".repeat(600);
+    limit(&config);
+    let mut config = self::config();
+    config.mixes[0].name = "Stream\tA".into();
+    assert!(limit(&config).message.contains("control"));
+    // Keys: "source:" + id and "output:" + id, at most 255 bytes.
+    let rename_source = |id: String| {
+        let mut config = self::config();
+        config.sources[0].id = id.clone();
+        for send in config.sends.iter_mut().filter(|s| s.source == "music") {
+            send.source = id.clone();
+        }
+        config
+    };
+    assert_eq!(check(&rename_source("s".repeat(255 - 7 - 9))), Ok(()));
+    limit(&rename_source("s".repeat(255 - 7 + 1)));
+    limit(&rename_source("bad\nid".into()));
+    let mut config = self::config();
+    config.outputs[2].id = "o".repeat(255 - 7 + 1);
+    limit(&config);
+    // Mix ids travel in control entries: at most 255 bytes.
+    let mut config = self::config();
+    let id = "m".repeat(256);
+    config.mixes[1].id = id.clone();
+    config
+        .sends
+        .iter_mut()
+        .filter(|s| s.mix == "callmix")
+        .for_each(|s| s.mix = id.clone());
+    config.outputs[1].mix = id;
+    limit(&config);
+    // Counts: 64 sources/outputs, 256 sends/mixes.
+    let mut config = self::config();
+    for index in config.sources.len()..=WORKER_MAX_ENDPOINTS {
+        config.sources.push(crate::Source {
+            id: format!("s{index}"),
+            selector: Selector::App {
+                application_id: format!("org.s{index}"),
+            },
+        });
+    }
+    assert!(limit(&config).message.contains("65 sources"));
+    config.sources.pop();
+    assert_eq!(check(&config), Ok(()));
 }
 
 #[test]
@@ -267,16 +362,12 @@ fn build_is_deterministic_and_independent_of_config_entry_order() {
 
 #[test]
 fn oversized_host_request_is_rejected() {
+    // Within the worker's limits, an application id can still make the
+    // engine request exceed 1 MiB.
     let mut config = config();
-    let long = "x".repeat(1000);
-    for index in 0..300 {
-        config.sources.push(crate::Source {
-            id: format!("{long}{index}"),
-            selector: Selector::App {
-                application_id: format!("{long}{index}"),
-            },
-        });
-    }
+    config.sources[0].selector = Selector::App {
+        application_id: "x".repeat(MAX_HOST_REQUEST_BYTES),
+    };
     let error = build(&config, &GRAPH, 3).unwrap_err();
     assert_eq!(error.code, "too-large", "{error}");
     assert_eq!(check(&config).unwrap_err().code, "too-large");

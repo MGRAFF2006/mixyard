@@ -19,6 +19,16 @@ pub const SUPPORTED_RATES_HZ: [u32; 2] = [44_100, 48_000];
 pub const MAX_FRAMES: usize = 8192;
 /// The engine's `mx_host_create` request limit; PLAN.host must fit.
 pub const MAX_HOST_REQUEST_BYTES: usize = 1024 * 1024;
+/// Limits of the session worker's protocol parser
+/// (`adapters/linux/session-worker/src/protocol.h`): engine sources, engine
+/// outputs and each virtual node list (`MXW_MAX_ENDPOINTS`,
+/// `MXW_MAX_PORT_SPECS`); entries per control list (`MXW_MAX_CONTROLS`); keys
+/// and control ids (`MXW_KEY_MAX` 256 incl. NUL); descriptions
+/// (`MXW_TEXT_MAX` 512 incl. NUL). Texts must not contain control characters.
+pub const WORKER_MAX_ENDPOINTS: usize = 64;
+pub const WORKER_MAX_CONTROLS: usize = 256;
+pub const WORKER_MAX_KEY_BYTES: usize = 255;
+pub const WORKER_MAX_TEXT_BYTES: usize = 511;
 /// Sources are always captured as interleaved stereo f32.
 const SOURCE_CHANNELS: u16 = 2;
 
@@ -31,6 +41,9 @@ const SOURCE_CHANNELS: u16 = 2;
 /// - `invalid-config`: the config fails core validation or planning, has
 ///   revision 0 or no mix;
 /// - `too-large`: the engine request exceeds its budget or 1 MiB;
+/// - `worker-limit`: the config is valid but exceeds the session worker's
+///   limits (endpoint or control counts, key, id or description length,
+///   control characters); see `WORKER_MAX_*`;
 /// - `invalid-generation`: the generation is 0.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlanError {
@@ -218,15 +231,20 @@ pub fn build(config: &Config, graph: &Graph, generation: u64) -> Result<Value, P
         .map(|mix| (mix.id.as_str(), mix.name.as_str()))
         .collect();
 
-    // Node names must be unique even if a plain id equals another id's hash.
+    worker_limits(&config)?;
+
+    // `name` is only the last node-name part: the worker names the node
+    // `mixyard.<instance>.<kind>.<name>` and accepts `[A-Za-z0-9_-]{1,64}`.
+    // Names must be unique per kind, even if a plain id equals another id's
+    // hash; a sink and a mic may share one.
     let mut names = BTreeSet::new();
-    let mut unique = |name: String| {
-        if names.insert(name.clone()) {
+    let mut unique = |kind: &str, name: String| {
+        if names.insert(format!("{kind}.{name}")) {
             Ok(name)
         } else {
             Err(PlanError::new(
                 "duplicate-endpoint",
-                format!("two owned nodes would be named {name}"),
+                format!("two owned nodes would be named {kind}.{name}"),
             ))
         }
     };
@@ -239,8 +257,8 @@ pub fn build(config: &Config, graph: &Graph, generation: u64) -> Result<Value, P
         ) {
             virtual_sinks.push(json!({
                 "key": source_key(&source.source),
-                "name": unique(format!("sink.{}", name_part(&source.source)))?,
-                "description": format!("Mixyard: {}", source.source),
+                "name": unique("sink", name_part(&source.source))?,
+                "description": description(format!("Mixyard: {}", source.source))?,
             }));
         }
         source_specs.push(json!({
@@ -257,8 +275,8 @@ pub fn build(config: &Config, graph: &Graph, generation: u64) -> Result<Value, P
         if let Target::VirtualInput { endpoint_id } = &output.target {
             virtual_mics.push(json!({
                 "key": output_key(&output.id),
-                "name": unique(format!("mic.{}", name_part(endpoint_id)))?,
-                "description": format!("Mixyard Mic: {}", mix_names[output.mix.as_str()]),
+                "name": unique("mic", name_part(endpoint_id))?,
+                "description": description(format!("Mixyard Mic: {}", mix_names[output.mix.as_str()]))?,
             }));
         }
         let channels = mix_channels[output.mix.as_str()];
@@ -303,6 +321,63 @@ pub fn build(config: &Config, graph: &Graph, generation: u64) -> Result<Value, P
         "virtualMics": virtual_mics,
         "host": host,
     }))
+}
+
+fn worker_text(what: &str, value: &str, max: usize) -> Result<(), PlanError> {
+    let control = value.chars().any(|c| c.is_ascii_control());
+    if value.is_empty() || value.len() > max || control {
+        return Err(PlanError::new(
+            "worker-limit",
+            format!(
+                "{what} has {} bytes{}; the session worker accepts 1..={max} bytes without control characters",
+                value.len(),
+                if control { " with control characters" } else { "" }
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn description(text: String) -> Result<String, PlanError> {
+    worker_text("a node description", &text, WORKER_MAX_TEXT_BYTES)?;
+    Ok(text)
+}
+
+/// Counts and texts the session worker can represent. Ids are not echoed
+/// in messages because they may be long.
+fn worker_limits(config: &Config) -> Result<(), PlanError> {
+    for (what, count, max) in [
+        ("sources", config.sources.len(), WORKER_MAX_ENDPOINTS),
+        ("outputs", config.outputs.len(), WORKER_MAX_ENDPOINTS),
+        ("sends", config.sends.len(), WORKER_MAX_CONTROLS),
+        ("mixes", config.mixes.len(), WORKER_MAX_CONTROLS),
+    ] {
+        if count > max {
+            return Err(PlanError::new(
+                "worker-limit",
+                format!("{count} {what}; the session worker accepts at most {max}"),
+            ));
+        }
+    }
+    // Keys carry source and output ids; control entries carry those and mix ids.
+    for source in &config.sources {
+        worker_text(
+            "a source key",
+            &source_key(&source.id),
+            WORKER_MAX_KEY_BYTES,
+        )?;
+    }
+    for output in &config.outputs {
+        worker_text(
+            "an output key",
+            &output_key(&output.id),
+            WORKER_MAX_KEY_BYTES,
+        )?;
+    }
+    for mix in &config.mixes {
+        worker_text("a mix id", &mix.id, WORKER_MAX_KEY_BYTES)?;
+    }
+    Ok(())
 }
 
 /// The graph-independent checks of `build`, for `audio-apply` before it
