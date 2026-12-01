@@ -252,24 +252,32 @@ worker restart and a runtime restart.
   applies (crash or kill restart, graph-rate re-apply), through one queue:
   each runs to completion (worker reply, timeout or kill) before the next
   starts, so voiding is always evaluated against settled consent and arming
-  state.
+  state. Revoke, disarm and `audio-stop` only remove links, so they go ahead
+  of queued mutations, never ahead of the one in flight. A mutation still
+  queued when its 2 s request budget ends returns `busy`; nothing was sent,
+  so the client can retry.
 - **Runtime deadlines.** The runtime does not rely on the worker's own
-  timeouts alone. If a reply to `apply` or `control` does not arrive within
-  3 s, or to `links` within 1.5 s, the runtime kills the worker and
-  restarts it (consent and arming cleared, not counted toward the crash
-  budget). A `stop` gets 3 s, then a kill without restart. The worst-case
-  latency of a revoke or disarm is therefore one queued mutation (≤ 3 s)
-  plus 1.5 s; a kill removes every Mixyard link at once.
+  timeouts alone. If a reply to `apply`, `control` or `levels` does not
+  arrive within 3 s, or to `links` within 1.5 s, or the worker is not ready
+  within 5 s of starting, the runtime kills the worker. Every worker
+  timeout, including a worker-reported `apply-timeout` on any op, is
+  handled the same way: kill, restart, re-apply the **accepted** config
+  with consent and arming cleared. Deadline kills have their own budget
+  (3 within 60 s, then `failed`) separate from the crash budget. A `stop`
+  gets 3 s, then a kill without restart. The worst-case latency of a revoke
+  or disarm is therefore one in-flight deadline (≤ 3 s, or 1.5 s for a
+  `links`) plus 1.5 s; a kill removes every Mixyard link at once.
 - **Grants only on the applied config.** The runtime accepts a grant or an
   arm only while `appliedRevision == desiredRevision`; otherwise it returns
   `apply-pending` and sends nothing. Clients may retry `apply-pending`.
-- **After an `apply-timeout`** (of an `apply` or a `control`) the worker
-  replies, keeps running and withdraws nothing (`mx_host_control_v1` has no
-  cancel). The runtime kills and restarts it, then re-applies the accepted
-  config with consent and arming cleared; `appliedRevision` stays at the
-  last acknowledged revision until that apply is acknowledged. Until an
-  apply succeeds, grants, arms and `audio-set` return `apply-pending`;
-  `audio-apply`, `audio-stop`, revoke and disarm stay available.
+- **After a failed apply.** An `apply-timeout` restarts the worker (see
+  runtime deadlines), so there is never a second host to reason about. A
+  rejection (`ok:false` with any other code) does not kill: the worker
+  keeps running what it ran before and `appliedRevision` stays at that
+  revision. In both cases grants, arms and `audio-set` return
+  `apply-pending` until an apply succeeds (the restart re-apply counts);
+  `audio-apply`, `audio-stop`, revoke and disarm stay available. A
+  `control` always targets the host the worker is running.
 - Consent and arming are bound to the device, not to what flows: a config
   that changes which mix an armed output plays, or where a consented mic is
   routed, keeps them. That risk is carried by the sensitive-path review of
@@ -323,6 +331,9 @@ worker restart and a runtime restart.
 | `endpointCounts` | Counts per endpoint state (fits the 8 KiB frame). |
 | `micCaptureActive` | A capture link from a real mic exists. |
 | `foreignLinkRemovals` | Foreign links the worker removed since it started. |
+| `capabilities` | What the build supports, not whether it runs now: `apply` = `audio-apply` supported, `mute` = `audio-set` (live gain/mute) supported, `nativeActionDispatch` always false. |
+| `audioRevision` | Deprecated: always equal to `appliedRevision`. |
+| `nativeAudioProof` | Deprecated: always `"unverified"`. |
 
 `audio-status` returns the full per-endpoint list (`ready`, `missing`,
 `needs-consent`, `disarmed`, `binding-mismatch`, `ambiguous`,
@@ -331,10 +342,12 @@ worker restart and a runtime restart.
 frame of at most 1 MiB like inventory. The typed clients
 (`src/runtime/client.rs`, `apps/web`, `apps/desktop`) accept these fields and
 still reject contradictions such as `audioApplied: true` with a null
-`appliedRevision`. The pre-existing `audioRevision`, `nativeAudioProof` and
-`capabilities {apply, mute, nativeActionDispatch}` fields and the legacy
-`apply`/`mute` commands are redefined or retired by W3 in the same PR as the
-typed client, which also updates this table.
+`appliedRevision`. The legacy `apply`/`mute` IPC commands are retired
+(`unsupported-command`). Until the W3 core PR, every build still reports
+`backend: "unavailable"` with reason `not-available-in-preview`, because the
+desktop client and its native harness accept only that value. The core PR
+switches Linux to `pipewire-session`, removes `audioRevision` and
+`nativeAudioProof`, and lands with the desktop/web client update.
 
 ## Process model
 
@@ -360,8 +373,10 @@ Lifecycle:
 - Serving IPC does not start audio. The first `audio-apply` starts the
   worker (`backendReason: starting`, then available).
 - `audio-stop` stops the worker after it removed every owned object;
-  status becomes `backendAvailable: false`, `backendReason: stopped`.
-  Runtime `shutdown` performs `audio-stop` first.
+  status becomes `backendAvailable: false`, `backendReason: stopped`. It
+  cancels any pending restart or re-apply; nothing starts the worker again
+  until the next `audio-apply`. Runtime `shutdown` performs `audio-stop`
+  first.
 - If the worker crashes, the runtime restarts it with backoff (at most 3
   crashes in 60 s, then `failed`) and re-applies the last accepted config,
   including values accepted through `audio-set`,
@@ -369,9 +384,10 @@ Lifecycle:
   unreviewed routing by then)
   with consent and arming cleared. Status is not available until that apply
   is acknowledged. A new `audio-apply` resets `failed`.
-- `apply-timeout` leaves `appliedRevision` unchanged and marks the affected
-  endpoints `error` until a later apply succeeds; the runtime does not
-  retry automatically.
+- A rejected apply leaves `appliedRevision` unchanged and marks the
+  endpoints `error` (with the code as `reason`) until a later apply
+  succeeds; the runtime does not retry automatically. An `apply-timeout`
+  restarts the worker instead.
 
 ### Desired state and live controls
 
@@ -419,6 +435,9 @@ Requests gain an optional `args` object. New commands:
 Errors: `backend-unavailable`, `stale-revision`, `review-required`,
 `apply-pending`, `needs-consent`, `binding-mismatch`, `worker-failed`,
 `no-draft`, `unknown-endpoint`, `duplicate-endpoint`, `unsupported-rate`,
+`unsupported-config` (a config the session plan cannot express, for
+example too large for one request; the message names the detail),
+`busy` (a mutation still queued when its request budget ended; retry),
 `malformed-request`.
 
 ### Worker protocol v1 (W1 ⇄ W3)
@@ -583,9 +602,10 @@ Worker → runtime:
    sink, into the filter or a virtual mic, and Mixyard-to-Mixyard feedback
    links are destroyed on sight, and one removed 3 times within 10 s at a
    filter port, a virtual-mic output or a virtual sink silences that key
-   (virtual-mic inputs are removed on sight only); a new config that retargets an armed output or
-   changes a consented source removes the old link before the apply; a grant
-   or arm while an apply is pending or timed out returns `apply-pending`;
+   (virtual-mic inputs are removed on sight only); a new config that
+   retargets an armed output or changes a consented source removes the old
+   link before the apply; a grant, an arm or an `audio-set` while an apply
+   is pending, rejected or timed out returns `apply-pending`;
    an `audio-apply` sent while an arm or a mic grant is in flight leaves no
    link to the old device; a hung worker is killed within the runtime
    deadlines;

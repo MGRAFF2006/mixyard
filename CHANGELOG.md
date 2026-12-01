@@ -46,6 +46,11 @@ branch provides today.
   local runtime and show a labelled demo ([desktop](apps/desktop/README.md)).
 - Platform adapter groundwork for Linux (PipeWire), Windows and macOS, with
   synthetic and fixture-based verification ([native integration](docs/native-integration.md)).
+- **Linux preview runtime commands.** `mixyard-runtime serve` supervises the
+  session audio worker through `audio-apply`, `audio-set`, `audio-stop`,
+  `audio-status`, `audio-levels`, `mic-consent` and `arm-output`, with
+  accepted-vs-applied status and in-memory consent and arming
+  ([runtime](docs/runtime.md#linux-preview-audio-commands)).
 
 ### Changed
 

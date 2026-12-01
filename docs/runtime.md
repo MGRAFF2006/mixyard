@@ -24,11 +24,56 @@ user. There is no sidecar, UI dependency, client autospawn, service installation
 DBus connection, display requirement, audio capture or default-device change.
 No signal handler is installed; forced termination can leave a Unix endpoint.
 
-`status` reports `daemonReachable: true`, `backendAvailable: false`, backend
-`unavailable`, and null desired/audio/applied revisions. Native audio proof is
-`unverified`. There are no meters, fictional PCM events, accepted audio changes,
-or applied audio revisions. `apply`, `mute` and native action dispatch remain
-unavailable (IPC returns `backend-unavailable`; unsupported CLI commands exit 2).
+`status` (and the `availability` in every events snapshot) is one typed shape,
+`mixyard::runtime::Availability`, serialized by the runtime and validated by the
+typed client:
+
+```json
+{"daemonReachable":true,"backendAvailable":false,"backend":"unavailable",
+ "backendReason":"not-available-in-preview","audioRevision":null,
+ "desiredRevision":null,"appliedRevision":null,"audioApplied":false,
+ "nativeAudioProof":"unverified",
+ "capabilities":{"apply":false,"mute":false,"nativeActionDispatch":false},
+ "endpointCounts":{"ready":0,"missing":0,"needsConsent":0,"disarmed":0,
+  "bindingMismatch":0,"ambiguous":0,"unsupportedLayout":0,"error":0},
+ "micCaptureActive":false,"foreignLinkRemovals":0}
+```
+
+- `backend` is the build's backend kind: `pipewire-session` or `unavailable`.
+  Every build currently reports `unavailable`; Linux switches to
+  `pipewire-session` together with the audio-apply path (see
+  [Linux preview](linux-preview.md)).
+- `backendAvailable` is true only while the backend is running. `backendReason`
+  is null exactly then, otherwise one of `idle`, `starting`, `stopped`,
+  `restarting`, `failed`, `buggy-libpipewire`, `unsupported-rate`, `no-session`,
+  `not-available-in-preview` (only with backend `unavailable`).
+- `desiredRevision` is the config revision accepted for apply;
+  `appliedRevision` the one the backend acknowledged, null while not running.
+  `audioApplied` is true when the backend is available, `appliedRevision ==
+  desiredRevision` (non-null), and no endpoint is `bindingMismatch`,
+  `ambiguous`, `unsupportedLayout` or `error` in `endpointCounts`. Silent
+  (`needsConsent`, `disarmed`) and `missing` endpoints do not affect it.
+- `micCaptureActive` is true while a capture link from a real microphone exists.
+- `foreignLinkRemovals` counts foreign links the worker destroyed.
+- `capabilities.apply` means audio-apply is supported, `capabilities.mute` that
+  audio-set (live gain/mute) is supported; both are false for backend
+  `unavailable`. `nativeActionDispatch` is always false.
+- Deprecated: `audioRevision` always equals `appliedRevision`, and
+  `nativeAudioProof` is always `unverified`. Both are removed when Linux
+  switches to `pipewire-session`.
+
+The typed client rejects unknown or missing fields and contradictions: a
+reason present while available or absent while not, an applied revision while
+not running, `audioRevision` different from `appliedRevision`, an
+`audioApplied` that disagrees with its definition, `not-available-in-preview`
+with any other backend, and an `unavailable` backend that runs, can apply or
+mute, or has a desired revision.
+
+The legacy `apply` and `mute` IPC commands are retired and return
+`unsupported-command`. Native action dispatch remains unavailable
+(`native-action` returns `backend-unavailable`); unsupported CLI commands exit 2.
+Error objects are `{code, message}`; a `stale-revision` error also carries the
+current `storeRevision`.
 Offline `validate`, `plan` and `plan-media` keep their policy schemaVersion 2,
 existing semantics and exit codes; they need neither a daemon nor OS sessions.
 Lifecycle CLI errors on stderr use ipcVersion 1, and transport failure exits 4.
@@ -89,13 +134,86 @@ These are operational limits, not mix-count or policy limits:
 - Complete a request within 2 seconds. Response delivery/client disconnect has a
   2-second deadline; client initial exchange/pipe-busy retry is bounded to 5
   seconds. Shutdown drains for at most 2 seconds, then closes all clients.
-- Every event subscriber receives a current `snapshot` (sequence 1, running and
-  unavailable), then a `lifecycle` stopping event (sequence 2) on shutdown.
+- Every event subscriber receives a current `snapshot` (sequence 1, running,
+  current availability), then a `lifecycle` stopping event (sequence 2) on shutdown.
   Sequence resets per runtime lifetime. Every reconnect resyncs, including when
   a cursor is supplied: `resync: true`, `historyAvailable: false`. No replay log.
   At most two frames are queued per subscriber; future availability updates
   must coalesce into current snapshots within that bound or disconnect slow
   consumers for resync. This slice produces only the two lifecycle frames.
+
+## Linux preview audio commands
+
+The contract is [Linux preview 0.1](linux-preview.md). On Linux the runtime
+supervises one `mixyard-pw-worker` and accepts these requests; each takes an
+optional `args` object whose fields are checked exactly (unknown or missing
+fields are `malformed-request`). On Windows and macOS they return
+`backend-unavailable` (`not-available-in-preview`).
+
+```sh
+mixyard-runtime serve [--instance NAME] [--worker /ABS/mixyard-pw-worker] [--store PROFILE-STORE-DIR]
+```
+
+`--worker` defaults to `mixyard-pw-worker` next to the runtime executable and
+`--store` to the per-user profile store (`mixyard profiles` default). Serving
+IPC starts no audio: the first `audio-apply` starts the worker.
+
+| Command | `args` | Result |
+| --- | --- | --- |
+| `audio-apply` | `storeRevision`, `reviewedSensitivePaths` | `{accepted}` (config revision); applied state follows in `status` |
+| `audio-set` | `storeRevision`, `sends[{source,mix,gain?,mute?}]`, `mixes[{mix,gain?,mute?}]`, `outputs[{output,gain?,mute?}]` | `{storeRevision, accepted}` |
+| `audio-stop` | — | `{stopped: true}` once the worker removed its objects and exited |
+| `audio-status` | — | `{availability, graph, endpoints[], xruns, foreignLinks}` |
+| `audio-levels` | — | `{levels: [{key, peak, rms}]}` since the previous call |
+| `mic-consent` | `sourceId`, `grant` | `{sourceId, consent, state}` after the link changed |
+| `arm-output` | `outputId`, `armed` | `{outputId, armed, state}` after the link changed |
+
+- `audio-apply` reads the draft at exactly `storeRevision` (otherwise
+  `stale-revision`, with the current `storeRevision` in the error object),
+  recomputes the `sensitivePaths` digest (`review-required` on mismatch) and
+  rejects configs the session plan cannot express (`duplicate-endpoint`).
+  `accepted` is not `applied`: `desiredRevision` changes now,
+  `appliedRevision` when the worker acknowledged the audio thread ran it.
+- `audio-set` changes only gain and mute of existing entries (an omitted
+  `gain` or `mute` keeps the stored value). It is refused with
+  `review-required` when nothing was accepted yet or when the draft differs
+  from the accepted config in anything but gain and mute. It validates the
+  result with the config policy, writes the draft once and sends the worker a
+  `control` (a full `apply` if the worker reports `unsupported`). After
+  `audio-stop` it updates the accepted config without starting the worker.
+- `mic-consent` and `arm-output` resolve the device UID to the current node
+  serial, then send the worker a `links` op with the complete set and reply
+  once it is confirmed. A grant is bound to (id, device UID, serial); any
+  change voids it, and accepting a config that voids one sends the reduced
+  `links` before the `apply`. Grants and arms need the accepted config to be
+  applied (`apply-pending` otherwise, also after a failed apply); revoke and
+  disarm are always accepted and reply after the link is gone. A `links` op
+  the worker does not confirm within 1.5 s kills it (its links die with its
+  connection); it restarts at once without consent or arming, outside the
+  crash budget, and a pending grant is reported as `worker-failed`.
+- Worker crashes restart with 1, 2 and 4 s backoff (at most 3 crashes in 60 s,
+  then `failed`) and re-apply the accepted config from memory with consent and
+  arming cleared. A worker that misses a runtime deadline (no `apply`,
+  `control` or `levels` reply within 3 s, no `links` reply within 1.5 s, not
+  ready within 5 s) or reports `apply-timeout` is killed and restarted at
+  once with the accepted config, outside the crash budget (deadline kills
+  have their own: 3 within 60 s, then `failed`). A rejected apply keeps
+  `appliedRevision`, marks endpoints `error` with the worker's code as
+  reason (`plan-invalid`, `host-rejected`, `apply-failed`,
+  `control-invalid`, `control-policy`, `engine-inactive`, `not-applied`,
+  `busy`) and is not retried. A worker answering `malformed-request` or
+  `unknown-op` is treated as a crash (a bug on one side). After either, grants, arms and `audio-set` return
+  `apply-pending` until an apply succeeds. `audio-stop`
+  and `shutdown` send `stop` and kill the worker if it has not confirmed
+  within 3 s; it is not restarted.
+- Mutations (`audio-apply`, `audio-set`, `audio-stop`, `mic-consent`,
+  `arm-output`) and the runtime's own restarts and re-applies run one at a
+  time, each until its worker reply, timeout or kill; revoke, disarm and
+  stop go ahead of queued ones (not of the running one). A request still queued
+  when its 2 s budget ends gets `busy`; nothing was sent, so it can be
+  retried.
+- `audio-status` and `audio-levels` replies may exceed 8 KiB and are bounded
+  like inventory (1 MiB). `status` carries only counts per endpoint state.
 
 ## Evidence and remaining gates
 
@@ -114,7 +232,7 @@ checks on hosted Linux, Windows and macOS. A compile-only cross-target check is
 not proof of another OS's runtime. The desktop can explicitly attach a typed read-only subscription to an already
 running owned instance. `mixyard::runtime::ReadOnlyClient` consumes a validated
 initial snapshot, exposes bounded nonblocking `poll`, and disconnects on drop;
-it cannot send mutations or shutdown. Unknown capabilities/fields, version or
+it cannot send mutations or shutdown. Contradictory status, unknown capabilities/fields, version or
 request-ID mismatch, oversized/partial frames and event order mismatch fail
 closed. No GUI dependency is added to the root library.
 The isolated native harness in `verification/desktop-native` checks actual
@@ -408,8 +526,8 @@ helper failure on a headless runner, but fails for missing/untrusted installatio
 unimplemented providers, malformed helper output or insecure state. It uploads
 no raw native catalog. These are hosted OS/SDK and process/IPC checks, not physical
 Windows/macOS audio, hardware, privacy-prompt, Bluetooth, latency or quality
-qualification. `backendAvailable: false`, unavailable apply/mute/native dispatch
-and `audioApplied: false` remain unchanged.
+qualification. `backendAvailable: false`, no apply/mute capability, no native
+dispatch and `audioApplied: false` remain unchanged.
 
 Implementation references: [Windows job ownership](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects),
 [atomic Windows replacement](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw),
