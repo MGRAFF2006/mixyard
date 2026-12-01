@@ -40,6 +40,18 @@ def changed_paths(repo, event_name, event):
         return None
 
 
+TEMPLATE_DIRECTORIES = ('.github/ISSUE_TEMPLATE', '.github/PULL_REQUEST_TEMPLATE')
+
+
+def inert(path):
+    """Documentation and GitHub community files that no lane builds, tests or reads."""
+    directory, _, name = path.rpartition('/')
+    if directory in ('', '.github', 'docs') or directory.startswith('docs/'):
+        return name.endswith('.md')
+    return directory in TEMPLATE_DIRECTORIES or directory.startswith(
+        tuple(d + '/' for d in TEMPLATE_DIRECTORIES))
+
+
 def select(paths, config):
     if paths is None or not paths:
         return set(config)
@@ -49,6 +61,9 @@ def select(paths, config):
         # fnmatch's broader '*' matching is deliberately conservative here.
         matches = {lane for lane, patterns in config.items()
                    if any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)}
+        # A docs-only path selects nothing; one a lane maps still selects that lane.
+        if not matches and inert(path):
+            continue
         if (path.startswith(('.github/', 'src/', 'tests/', 'examples/', 'scripts/'))
                 or '/' not in path
                 or Path(path).suffix in ('.toml', '.lock', '.yaml', '.yml')
