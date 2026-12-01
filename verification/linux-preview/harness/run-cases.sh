@@ -3,8 +3,8 @@
 #
 # usage: run-cases.sh [--build DIR] OUT_DIR CASE_OR_DIR...
 #
-# A directory argument means every executable *.sh file directly inside it, in
-# name order. Zero cases is a failure, never a silent pass.
+# A directory argument means every *.sh file directly inside it, in name order;
+# each must be executable. Zero cases is a failure, never a silent pass.
 #
 # --build DIR exposes built binaries to cases:
 #   DIR/lib/libmixyard_host.a  -> MIXYARD_ENGINE_LIB (+ MIXYARD_ENGINE_INCLUDE)
@@ -34,7 +34,11 @@ fi
 cases=()
 for arg in "$@"; do
   if [ -d "$arg" ]; then
-    for f in "$arg"/*.sh; do [ -x "$f" ] && cases+=("$f"); done
+    for f in "$arg"/*.sh; do
+      [ -e "$f" ] || continue
+      [ -x "$f" ] || { echo "FAIL: case $f is not executable (chmod +x it)" >&2; exit 1; }
+      cases+=("$f")
+    done
   else
     cases+=("$arg")
   fi

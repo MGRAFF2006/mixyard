@@ -18,7 +18,12 @@ WirePlumber is 0.4.17, 0.5.8 and 0.5.14 on these lanes.
 `harness/run-case.sh` gives every case its own fresh session:
 
 1. Private `XDG_RUNTIME_DIR`, config, state and data directories, a private
-   D-Bus session bus, then `pipewire` and `wireplumber`. It waits until
+   D-Bus session bus and no system bus. It unsets every `PIPEWIRE_*`,
+   `PULSE_*`, `WIREPLUMBER_*`, `SPA_*` and `JACK_*` variable and disables
+   WirePlumber's ALSA, Bluetooth, V4L2 and libcamera monitors, so real
+   devices are never opened. Then it starts `pipewire` and `wireplumber`
+   (and `pipewire-pulse` with `pulse=1`). It refuses to start outside GitHub
+   Actions or a container unless `MIXYARD_HARNESS_ALLOW_HOST=1`. It waits until
    WirePlumber has published the `default` metadata and records the server,
    libpipewire and WirePlumber versions in `versions.json`.
 2. Fake hardware that is not Mixyard-owned:
@@ -30,27 +35,34 @@ WirePlumber is 0.4.17, 0.5.8 and 0.5.14 on these lanes.
    `ci_hw_sink`.
 3. The case runs with a time limit (300 s by default).
 4. After the case, the run fails if any process the case started is still
-   running, or if any Mixyard-owned node or link remains (`mixyard.owner`
-   property or a `mixyard.` node name prefix, as in the contract). Then it
+   running, or if any Mixyard-owned node or link remains 2 s after the case
+   ended (`mixyard.owner` property or a `mixyard.` node name prefix, as in
+   the contract). Then it
    saves `pw-dump.json`, `links.txt`, the default metadata and the daemon
    logs into the case's output directory and stops the session.
 
 ## Case convention
 
-A case is an executable `cases/<name>.sh`. Exit 0 means pass; anything else
-means fail. There is no skip status. If a case can't run (for example, the
+A case is an executable `cases/<name>.sh`; a `*.sh` file there without the
+executable bit fails the run. Exit 0 means pass; anything else means fail.
+There is no skip status. If a case can't run (for example, the
 binary it needs isn't built), it fails. Cases in `cases/soak/` run only in
 the soak job.
 
 ```bash
 #!/bin/bash
 # What this case proves, in one or two sentences.
-# harness: quantum=256 quantum-limit=1024   # optional; keys: rate, quantum, quantum-limit, pulse=1, timeout=SECONDS
+# harness: quantum=256 quantum-limit=1024
 source "$MIXYARD_HARNESS/lib.sh"          # set -euo pipefail, helpers below
 cd "$CASE_OUT"                             # write evidence (WAVs, JSON) here
 worker=$(require_bin mixyard-pw-worker)   # fails the case if it was not built
 ...
 ```
+
+The `# harness:` line is optional. Its keys are `rate`, `quantum`,
+`quantum-limit`, `pulse=1` and `timeout` (seconds); an unknown key fails the
+case. `check` runs its command as a condition, so `set -e` does not apply
+inside a shell function passed to it: such functions return their own status.
 
 Environment provided to a case:
 
@@ -106,20 +118,21 @@ the background process, not a function wrapping it.
 ### `pwh.py` (Python 3 standard library)
 
 Every check prints one JSON line and exits 0 on pass, 1 on fail and 2 on
-error. `--dump FILE` makes the pw-dump queries read a saved dump instead of
+any error or crash (so `expect_fail` never mistakes a broken helper for a
+detected problem). `--dump FILE` makes the pw-dump queries read a saved dump instead of
 the live session.
 
 | Command | Checks |
 | --- | --- |
 | `gen OUT --signal ramp\|mic --seconds S` | Writes a deterministic Float32 stereo WAV (index-coded ramp; `mic` can't be mistaken for `ramp`, not even with channels swapped) |
 | `stream --signal S` | Endless raw signal on stdout (feeds `ci_hw_source`) |
-| `compare --expected E --captured C [--gain G] [--tolerance-ulp N] [--min-frames N] [--max-offset N] [--max-settle N] [--max-gaps N] [--max-onset N] [--from-frame N]` | C holds one contiguous copy of `E × G`, bit-exact by default, at least N frames long, with only silence after it and no non-finite samples. The copy may start up to `--max-settle` frames (default 16384) after the first sound, because links are made port by port and one channel can arrive a few cycles before the other (finding R2). Silent gaps after which the signal continues unchanged (dropouts, not wrong data) are reported in `gaps` and fail unless `--max-gaps` allows them. Also reports `onset_frame` (first non-silent frame), `settle_frames`, `offset` (frames of E lost before the copy) and `first_mismatch`. |
+| `compare --expected E --captured C [--gain G] [--tolerance-ulp N] [--min-frames N] [--max-offset N] [--max-settle N] [--max-gaps N] [--max-onset N] [--from-frame N]` | C holds one contiguous copy of `E × G`, bit-exact by default, at least N frames long, with only silence after it and no non-finite samples. The copy may start up to `--max-settle` frames (default 16384) after the first sound, because links are made port by port and one channel can arrive a few cycles before the other (finding R2). Inside that window every channel must already be silent or carry its aligned expected value, so a wrong signal there fails. Silent gaps after which the signal continues unchanged (dropouts, not wrong data) are reported in `gaps` and fail unless `--max-gaps` allows them. Also reports `onset_frame` (first non-silent frame), `settle_frames`, `offset` (frames of E lost before the copy) and `first_mismatch`. |
 | `silence --captured C [--min-frames N]` | Exact zeros for at least N frames (an empty file fails) |
 | `stats --captured C` | Frames, peak, RMS, onset; fails on non-finite samples |
 | `mutate ...` | Copies a WAV with one sample replaced (negative controls) |
 | `nodes [--prop k=v]... [--expect-count N]` | Node query (`id`, `serial`, `name`, `media_class`, `owned`) |
 | `links [--to NODE] [--from NODE] [--expect-count N]` | Link query with node names and ownership. `--to X` lists X's input-side links and `--from X` its output-side links. `links --from <player>` shows which sink a stream plays into. |
-| `assert-no-owned` | No Mixyard-owned node or link remains |
+| `assert-no-owned [--wait S]` | No Mixyard-owned node or link remains (re-checks for up to S seconds) |
 | `assert-not-linked NODE` | No owned node or owned link feeds NODE (for example, an unarmed real sink) |
 | `defaults [--expect-sink N] [--expect-source N]` | Neither the default sink nor the default source is owned (WirePlumber's `default` metadata) |
 | `link SRC DST [--monitor] [--by-order] [--src-port NAME] [--dst-port NAME]` | Links ports by `audio.channel`, in id order, or one named port to another. Tests use it to create a foreign link, e.g. into the filter, or from a filter output or virtual mic to `ci_hw_sink`. Run it repeatedly to re-link. |
@@ -145,7 +158,7 @@ the live session.
 ## Running locally (container only)
 
 Run the harness only in a throwaway container, never on a host whose audio
-you use. From the repository root:
+you use (it refuses to start elsewhere unless `MIXYARD_HARNESS_ALLOW_HOST=1`). From the repository root:
 
 ```sh
 cargo build --locked --release --manifest-path adapters/engine/Cargo.toml
@@ -189,6 +202,7 @@ Harness cases (not acceptance tests):
 
 | Case | Proves |
 | --- | --- |
-| `harness-selftest.sh` | Session, fake hardware and defaults; playback into `ci_hw_sink` recorded bit-exact from its monitor; `ci_hw_source` delivers the `mic` signal bit-exact; idle monitor is exact silence; link, unlink, 3× re-link and single-port links. Negative controls, each of which must fail: wrong gain, wrong signal, a silent gap, one corrupted sample (reported at the right frame), NaN, too few frames, late onset, sound checked as silence, an empty recording, an owned node, an owned link into `ci_hw_sink`, an owned default sink, unlinking a missing link, and soak bounds |
+| `harness-selftest.sh` | Session, fake hardware and defaults; playback into `ci_hw_sink` recorded bit-exact from its monitor; `ci_hw_source` delivers the `mic` signal bit-exact; idle monitor is exact silence; link, unlink, 3× re-link and single-port links; positive controls for an exact 0.5 gain, an allowed gap and a channel lagging at link setup; a truncated WAV is an error (rc 2). Negative controls, each of which must fail: wrong gain, wrong signal, wrong signal inside the settle window, a silent gap, one corrupted sample (reported at the right frame), NaN, too few frames, late onset, sound checked as silence, an empty recording, an owned node, an owned link into `ci_hw_sink`, an owned default sink, unlinking a missing link, and soak bounds |
+| `harness-pulse.sh` | The `pulse=1` option: `pipewire-pulse` serves the private session |
 | `harness-engine-lib.sh` | The workflow's engine library reaches cases and links with the lane's C toolchain |
 | `soak/harness-soak.sh` | The soak mechanism (workflow dispatch only) |

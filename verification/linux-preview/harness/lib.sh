@@ -14,7 +14,7 @@ pwh() { python3 -I "$MIXYARD_HARNESS/pwh.py" "$@"; }
 # "${RAW_PW_CAT[@]}" --playback|--record ... -: pw-cat with raw Float32 stereo
 # on stdin/stdout on every PipeWire version (1.0 has no --raw; 1.4 needs it).
 RAW_PW_CAT=(pw-cat)
-if pw-cat --help 2>&1 | grep -q -- '--raw'; then RAW_PW_CAT+=(--raw); fi
+case "$(pw-cat --help 2>&1)" in *--raw*) RAW_PW_CAT+=(--raw) ;; esac
 RAW_PW_CAT+=(--format f32 --rate "$MIXYARD_PW_RATE" --channels 2)
 # Background use: `pwh_bg ... &` so that $! is Python itself (killing a
 # backgrounded shell function would orphan its child).
@@ -22,7 +22,9 @@ pwh_bg() { exec python3 -I "$MIXYARD_HARNESS/pwh.py" "$@"; }
 note() { echo "[$(date +%T)] $*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-# check DESCRIPTION CMD...: CMD must succeed.
+# check DESCRIPTION CMD...: CMD must succeed. CMD runs in a condition, so if
+# it is a shell function, `set -e` does not apply inside it: let such
+# functions return their own status explicitly.
 check() {
   local desc=$1
   shift

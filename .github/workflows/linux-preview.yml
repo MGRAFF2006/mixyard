@@ -9,7 +9,10 @@ name: Linux preview headless PipeWire
     - verification/linux-preview/**
     - adapters/linux/session-worker/**
     - adapters/engine/**
-    - src/runtime/**
+    # The engine library builds the root crate (adapters/engine depends on it).
+    - src/**
+    - Cargo.toml
+    - Cargo.lock
     - .github/workflows/linux-preview.yml
   push:
     branches:
@@ -18,7 +21,10 @@ name: Linux preview headless PipeWire
     - verification/linux-preview/**
     - adapters/linux/session-worker/**
     - adapters/engine/**
-    - src/runtime/**
+    # The engine library builds the root crate (adapters/engine depends on it).
+    - src/**
+    - Cargo.toml
+    - Cargo.lock
     - .github/workflows/linux-preview.yml
   workflow_dispatch:
     inputs:
@@ -32,7 +38,8 @@ defaults:
   run:
     shell: bash
 concurrency:
-  group: linux-preview-${{ github.ref }}
+  # Per event, so a push to main never cancels a dispatched soak (or vice versa).
+  group: linux-preview-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 env:
   CARGO_BUILD_JOBS: 2
@@ -95,7 +102,7 @@ jobs:
         { echo "### ${{ matrix.lane }}"; cat results/summary.md; } >> "$GITHUB_STEP_SUMMARY"
         exit $rc
     - uses: actions/upload-artifact@v4
-      if: failure()
+      if: failure() || cancelled()
       with:
         name: linux-preview-${{ matrix.lane }}
         path: results/
