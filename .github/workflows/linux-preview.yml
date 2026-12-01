@@ -50,6 +50,8 @@ jobs:
         cargo build --locked --release --manifest-path adapters/engine/Cargo.toml
         mkdir -p linux-preview-build/lib linux-preview-build/bin
         cp adapters/engine/target/release/libmixyard_host.a linux-preview-build/lib/
+    - name: Session worker unit tests (ASan, UBSan)
+      run: bash adapters/linux/session-worker/build.sh --check worker-unit
     # Rust binaries for cases (mixyard-runtime, mixyard, mixyard-web) are built
     # here into linux-preview-build/bin once they take part in a case.
     - uses: actions/upload-artifact@v4
@@ -83,8 +85,10 @@ jobs:
       with:
         name: linux-preview-build
         path: linux-preview-build
-    # The session worker is built here, against this lane's libpipewire and
-    # linux-preview-build/lib/libmixyard_host.a, into linux-preview-build/bin.
+    - name: Build the session worker against this lane's libpipewire
+      run: |
+        bash adapters/linux/session-worker/build.sh --engine-lib linux-preview-build/lib/libmixyard_host.a \
+          linux-preview-build/bin
     - name: Restore executable bits of downloaded binaries
       run: if [ -d linux-preview-build/bin ]; then find linux-preview-build/bin -type f -exec chmod +x {} +; fi
     - name: Run cases
@@ -126,6 +130,10 @@ jobs:
       with:
         name: linux-preview-build
         path: linux-preview-build
+    - name: Build the session worker against this lane's libpipewire
+      run: |
+        bash adapters/linux/session-worker/build.sh --engine-lib linux-preview-build/lib/libmixyard_host.a \
+          linux-preview-build/bin
     - name: Restore executable bits of downloaded binaries
       run: if [ -d linux-preview-build/bin ]; then find linux-preview-build/bin -type f -exec chmod +x {} +; fi
     - name: Run soak cases
