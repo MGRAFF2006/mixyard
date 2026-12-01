@@ -1,5 +1,20 @@
 # Integrated development status
 
+## Linux preview 0.1 direction (2026-12-01)
+
+Mathis approved live Linux audio on the user's own PipeWire session as a
+standard `pw_filter` ([#132](https://github.com/MGRAFF2006/mixyard/issues/132),
+[contract](linux-preview.md)). Evidence so far is the research spike
+(`spike/linux-session-pwfilter` at e44f408, run 46657991319): engine output
+bit-exact in a session filter on PipeWire 1.0.5, 1.4.2, 1.4.11 and 1.6.12,
+including a live host swap. Findings that shape the product: inputs lack a
+buffer for 3–10 cycles during link setup and monitor ports deliver EMPTY and
+oversized chunks, so missing input must be silence rather than source loss;
+buffer size follows `quantum-limit`; dropouts at quantum ≤ 256 on CI runners
+were scheduling xruns, not corruption. The private-daemon drafts #90, #115 and
+#116 are parked. No product code routes live audio yet; `backendAvailable`
+remains false until the preview's acceptance tests pass.
+
 ## Current checkpoint and roadmap (2026-10-29)
 
 Current baseline: main `cd0fc6f515d4528d7becf98b1b0ef5059b2214e3`.

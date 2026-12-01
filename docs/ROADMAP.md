@@ -1,12 +1,22 @@
 # Mixyard current roadmap
 
-Updated 2026-10-29. Baseline: main
-`cd0fc6f515d4528d7becf98b1b0ef5059b2214e3`. This is the current priority and
+Updated 2026-12-01. Baseline: main
+`48be4a0c`. This is the current priority and
 acceptance index; [PLAN](PLAN.md) retains the detailed product/architecture
 contract, [STATUS](STATUS.md) records evidence, and the linked workstreams retain
 technical detail. Stages express dependencies, not dates or a fixed feature cap.
 Device/native-client/mobile scope is tracked in
 [#59](https://github.com/MGRAFF2006/mixyard/issues/59).
+
+## Current priority: Linux preview 0.1
+
+Decision 2026-12-01 ([#132](https://github.com/MGRAFF2006/mixyard/issues/132)):
+the first release that routes live audio is **Linux preview 0.1**, with the
+engine attached to the user's own PipeWire session as a standard `pw_filter`
+(PipeWire ≥ 1.0.5 with WirePlumber). This replaces the earlier
+private-daemon-only stance; the private 1.4.8 daemon PRs #90, #115 and #116 are
+parked as qualification evidence. Windows and macOS are "not available" in
+0.1. Contract, workstreams and acceptance: [Linux preview](linux-preview.md).
 
 Native audio (1) and secure stored-intent control (2) can progress in parallel.
 Desktop client work (3), protocol feasibility (7), and existing offline DSP work
@@ -31,7 +41,9 @@ work for now, no laptop access or SSH. Physical and mobile qualification stay op
 | Network audio | Authenticated raw QUIC, directional permissions, bounded packetization/playout/revocation and RTT/queue observations | Production pairing/discovery, native consumer delivery, pacing/drift/jitter and compression |
 | Situations | Typed decisions, explanations, declarations/settings and guarded stored-profile ownership | Broader genuine platform observers and qualified live application |
 
-`backendAvailable` and `audioApplied` remain false for native audio. Hosted SDK,
+`backendAvailable` and `audioApplied` remain false for native audio until the
+Linux preview proves them on a session graph; they never become true on
+Windows/macOS in 0.1. Hosted SDK,
 IPC and fixture success must not become a physical-audio compatibility badge.
 
 ## 1. Finish native audio and precision preservation
