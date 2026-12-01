@@ -1,1 +1,1 @@
-{"maxSources":2,"maxMixes":2,"maxSends":3,"maxOutputs":2,"maxBufferSamples":4096,"maxTotalBytes":1048576,"maxDspWorkUnitsPerBlock":1000000}
+{"maxSources":2,"maxMixes":2,"maxSends":3,"maxOutputs":2,"maxBufferSamples":65536,"maxTotalBytes":16777216,"maxDspWorkUnitsPerBlock":10000000}

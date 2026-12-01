@@ -1,0 +1,121 @@
+name: Linux session pw_filter spike (research only)
+# Throwaway research spike: Mixyard engine inside a Float32 pw_filter on a stock
+# distro PipeWire session. Runs only on its own branch; never on main or PRs.
+on:
+  push:
+    branches: [spike/linux-session-pwfilter]
+permissions:
+  contents: read
+concurrency:
+  group: linux-session-spike-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build canonical engine static library
+        run: |
+          cargo build --locked --release --manifest-path adapters/engine/Cargo.toml
+          mkdir -p engine-out
+          cp adapters/engine/target/release/libmixyard_host.a engine-out/
+          ls -l engine-out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine
+          path: engine-out/libmixyard_host.a
+          retention-days: 3
+
+  spike:
+    needs: engine
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: ubuntu-24.04
+            image: ''
+          - lane: debian-trixie
+            image: debian:trixie
+          - lane: fedora-43
+            image: fedora:43
+          - lane: arch
+            image: archlinux:latest
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 20
+    steps:
+      - name: Install PipeWire, WirePlumber and build tools
+        run: |
+          set -eux
+          SUDO=""; [ "$(id -u)" = 0 ] || SUDO=sudo
+          if command -v apt-get >/dev/null; then
+            $SUDO apt-get update
+            $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              pipewire pipewire-bin wireplumber libpipewire-0.3-dev libspa-0.2-dev gcc libc6-dev \
+              pkg-config dbus-daemon python3 procps ca-certificates git
+          elif command -v dnf >/dev/null; then
+            dnf install -y pipewire pipewire-utils wireplumber pipewire-devel gcc pkgconf-pkg-config \
+              dbus-daemon python3 procps-ng git
+          elif command -v pacman >/dev/null; then
+            pacman -Syu --noconfirm --needed pipewire wireplumber gcc pkgconf dbus python procps-ng git
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine
+          path: engine-out
+      - name: Build spike and mapping probe against the distro libpipewire
+        run: |
+          set -eux
+          D=experiments/linux-session-spike
+          mkdir -p build
+          pkg-config --modversion libpipewire-0.3
+          cc -std=gnu11 -O2 -Wall -Wextra $(pkg-config --cflags libpipewire-0.3) $D/memprobe.c \
+            $(pkg-config --libs libpipewire-0.3) -o build/memprobe
+          cc -std=gnu11 -O2 -Wall -Wextra $(pkg-config --cflags libpipewire-0.3) -Iadapters/engine/include \
+            $D/spike.c engine-out/libmixyard_host.a $(pkg-config --libs libpipewire-0.3) \
+            -lpthread -ldl -lm -lrt -o build/spike
+          python3 $D/gen.py build 20
+      - name: Issue 4884 mapping probe (library level)
+        run: ./build/memprobe | tee build/memprobe.txt
+      - name: Run cases
+        run: |
+          set -u
+          D=experiments/linux-session-spike
+          mkdir -p results
+          status=0
+          for c in default q128 q128-limit null-missing; do
+            echo "::group::case $c"
+            bash $D/run-case.sh build results/$c $c > results/$c.console.txt 2>&1
+            rc=$?
+            cat results/$c.console.txt
+            echo "::endgroup::"
+            echo "$c rc=$rc" | tee -a results/rc.txt
+            case $c in default|q128) [ $rc = 0 ] || status=1 ;; esac
+          done
+          {
+            echo "### ${{ matrix.lane }}: $(pipewire --version | grep -o 'libpipewire [0-9.]*')"
+            echo
+            echo '```'
+            cat build/memprobe.txt
+            for c in default q128 q128-limit null-missing; do
+              grep -h -E '^(case|Compiled|pipewire)' results/$c/info.txt 2>/dev/null | head -1
+              grep -h -E "^$c o[12]:" results/$c.console.txt
+              grep -h '^final' results/$c/spike.log
+            done
+            cat results/rc.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: spike-${{ matrix.lane }}
+          path: |
+            results/
+            build/memprobe.txt
+          retention-days: 14
