@@ -255,6 +255,11 @@ fn real_headless_lifetime_events_and_concurrent_clients() {
         assert_eq!(value["ipcVersion"], 1);
         assert_eq!(value["result"]["daemonReachable"], true);
         assert_eq!(value["result"]["backendAvailable"], false);
+        assert_eq!(value["result"]["audioApplied"], false);
+        assert!(
+            serde_json::from_value::<mixyard::runtime::Availability>(value["result"].clone())
+                .is_ok()
+        );
         for key in ["audioRevision", "appliedRevision", "desiredRevision"] {
             assert!(value["result"][key].is_null());
         }
@@ -330,12 +335,16 @@ fn hostile_clients_are_bounded_and_do_not_wedge_health_or_shutdown() {
         raw(&d, &vec![b'x'; 8193])["error"]["code"],
         "frame-too-large"
     );
-    for command in ["apply", "mute", "native-action"] {
+    for command in ["apply", "mute"] {
         assert_eq!(
             raw(&d, &request(command))["error"]["code"],
-            "backend-unavailable"
+            "unsupported-command"
         );
     }
+    assert_eq!(
+        raw(&d, &request("native-action"))["error"]["code"],
+        "backend-unavailable"
+    );
     for _ in 0..20 {
         drop(connect(&d));
         d.run("status");

@@ -121,9 +121,13 @@ fn snapshot() -> Value {
     json!({"event":"snapshot", "sequence":1, "resync":true, "lifecycle":"running",
     "historyAvailable":false, "availability":{
         "daemonReachable":true,"backendAvailable":false,"backend":"unavailable",
+        "backendReason":"not-available-in-preview",
         "audioRevision":null,"appliedRevision":null,"desiredRevision":null,
-        "nativeAudioProof":"unverified",
-        "capabilities":{"apply":false,"mute":false,"nativeActionDispatch":false}
+        "audioApplied":false,"nativeAudioProof":"unverified",
+        "capabilities":{"apply":false,"mute":false,"nativeActionDispatch":false},
+        "endpointCounts":{"ready":0,"missing":0,"needsConsent":0,"disarmed":0,
+            "bindingMismatch":0,"ambiguous":0,"unsupportedLayout":0,"error":0},
+        "micCaptureActive":false,"foreignLinkRemovals":0
     }})
 }
 
@@ -375,9 +379,14 @@ fn malformed_snapshot_envelopes_and_capabilities_fail_closed() {
         ("/result/availability/backendAvailable", json!(true)),
         ("/result/availability/backend", json!("native")),
         ("/result/availability/nativeAudioProof", json!("verified")),
+        ("/result/availability/backendReason", Value::Null),
+        ("/result/availability/backendReason", json!("idle")),
+        ("/result/availability/backendReason", json!("worker-failed")),
         ("/result/availability/audioRevision", json!(1)),
         ("/result/availability/appliedRevision", json!(1)),
         ("/result/availability/desiredRevision", json!(1)),
+        ("/result/availability/audioApplied", json!(true)),
+        ("/result/availability/endpointCounts/error", json!(-1)),
         ("/result/availability/capabilities/apply", json!(true)),
         ("/result/availability/capabilities/mute", json!(true)),
         (
@@ -394,6 +403,7 @@ fn malformed_snapshot_envelopes_and_capabilities_fail_closed() {
         "/result",
         "/result/availability",
         "/result/availability/capabilities",
+        "/result/availability/endpointCounts",
     ] {
         let mut reply = valid.clone();
         reply
@@ -404,7 +414,16 @@ fn malformed_snapshot_envelopes_and_capabilities_fail_closed() {
             .insert("unexpected".into(), json!(false));
         cases.push(reply);
     }
-    for field in ["audioRevision", "appliedRevision", "desiredRevision"] {
+    for field in [
+        "backendReason",
+        "audioRevision",
+        "appliedRevision",
+        "desiredRevision",
+        "audioApplied",
+        "endpointCounts",
+        "micCaptureActive",
+        "foreignLinkRemovals",
+    ] {
         let mut reply = valid.clone();
         reply["result"]["availability"]
             .as_object_mut()
@@ -464,6 +483,32 @@ fn malformed_snapshot_envelopes_and_capabilities_fail_closed() {
             io::ErrorKind::InvalidData
         );
     }
+}
+
+#[test]
+fn live_backend_snapshot_is_accepted() {
+    let fake = Fake::start(
+        |id| {
+            let mut live = snapshot();
+            live["availability"] = json!({
+                "daemonReachable":true,"backendAvailable":true,"backend":"pipewire-session",
+                "backendReason":null,"audioRevision":4,"appliedRevision":4,"desiredRevision":4,
+                "audioApplied":true,"nativeAudioProof":"unverified",
+                "capabilities":{"apply":true,"mute":true,"nativeActionDispatch":false},
+                "endpointCounts":{"ready":1,"missing":1,"needsConsent":1,"disarmed":0,
+                    "bindingMismatch":0,"ambiguous":0,"unsupportedLayout":0,"error":0},
+                "micCaptureActive":true,"foreignLinkRemovals":2
+            });
+            frame(&envelope(id, live))
+        },
+        true,
+    );
+    let client = ReadOnlyClient::connect(&fake.instance).unwrap();
+    let availability = &client.initial_snapshot().availability;
+    assert!(availability.backend_available && availability.audio_applied);
+    assert_eq!(availability.applied_revision, Some(4));
+    assert_eq!(availability.endpoint_counts.missing, 1);
+    assert_eq!(availability.foreign_link_removals, 2);
 }
 
 #[test]

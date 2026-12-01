@@ -24,11 +24,58 @@ user. There is no sidecar, UI dependency, client autospawn, service installation
 DBus connection, display requirement, audio capture or default-device change.
 No signal handler is installed; forced termination can leave a Unix endpoint.
 
-`status` reports `daemonReachable: true`, `backendAvailable: false`, backend
-`unavailable`, and null desired/audio/applied revisions. Native audio proof is
-`unverified`. There are no meters, fictional PCM events, accepted audio changes,
-or applied audio revisions. `apply`, `mute` and native action dispatch remain
-unavailable (IPC returns `backend-unavailable`; unsupported CLI commands exit 2).
+`status` (and the `availability` in every events snapshot) is one typed shape,
+`mixyard::runtime::Availability`, serialized by the runtime and validated by the
+typed client:
+
+```json
+{"daemonReachable":true,"backendAvailable":false,"backend":"unavailable",
+ "backendReason":"not-available-in-preview","audioRevision":null,
+ "desiredRevision":null,"appliedRevision":null,"audioApplied":false,
+ "nativeAudioProof":"unverified",
+ "capabilities":{"apply":false,"mute":false,"nativeActionDispatch":false},
+ "endpointCounts":{"ready":0,"missing":0,"needsConsent":0,"disarmed":0,
+  "bindingMismatch":0,"ambiguous":0,"unsupportedLayout":0,"error":0},
+ "micCaptureActive":false,"foreignLinkRemovals":0}
+```
+
+- `backend` is the build's backend kind: `pipewire-session` or `unavailable`.
+  Every build currently reports `unavailable`; Linux switches to
+  `pipewire-session` together with the audio-apply path (see
+  [Linux preview](linux-preview.md)).
+- `backendAvailable` is true only while the backend is running. `backendReason`
+  is null exactly then, otherwise one of `idle`, `starting`, `stopped`,
+  `restarting`, `failed`, `buggy-libpipewire`, `unsupported-rate`, `no-session`,
+  `not-available-in-preview` (only with backend `unavailable`).
+- `desiredRevision` is the config revision accepted for apply;
+  `appliedRevision` the one the backend acknowledged, null while not running.
+  `audioApplied` is true when the backend is available, `appliedRevision ==
+  desiredRevision` (non-null), and no endpoint is `bindingMismatch`,
+  `ambiguous`, `unsupportedLayout` or `error` in `endpointCounts`. Silent
+  (`needsConsent`, `disarmed`) and `missing` endpoints do not affect it.
+- `micCaptureActive` is true while a capture link from a real microphone exists.
+- `foreignLinkRemovals` counts foreign links the worker removed since it
+  started (it resets when the worker restarts).
+- `capabilities.apply` means audio-apply is supported, `capabilities.mute` that
+  audio-set (live gain/mute) is supported; both are false for backend
+  `unavailable`. `nativeActionDispatch` is always false.
+- Deprecated: `audioRevision` always equals `appliedRevision`, and
+  `nativeAudioProof` is always `unverified`. Both are removed when Linux
+  switches to `pipewire-session`.
+
+The typed client rejects unknown or missing fields and contradictions: a
+reason present while available or absent while not, an applied revision while
+not running, `audioRevision` different from `appliedRevision`, an
+`audioApplied` that disagrees with its definition, `not-available-in-preview`
+with any other backend, and an `unavailable` backend that runs, can apply or
+mute, or has a desired revision.
+
+The legacy `apply` and `mute` IPC commands are retired and return
+`unsupported-command`. Native action dispatch remains unavailable
+(`native-action` returns `backend-unavailable`); unsupported CLI commands exit 2.
+Error objects are `{code, message}` with an optional `storeRevision`, which
+the Linux preview's `stale-revision` will carry (the typed client already
+accepts it).
 Offline `validate`, `plan` and `plan-media` keep their policy schemaVersion 2,
 existing semantics and exit codes; they need neither a daemon nor OS sessions.
 Lifecycle CLI errors on stderr use ipcVersion 1, and transport failure exits 4.
@@ -89,8 +136,8 @@ These are operational limits, not mix-count or policy limits:
 - Complete a request within 2 seconds. Response delivery/client disconnect has a
   2-second deadline; client initial exchange/pipe-busy retry is bounded to 5
   seconds. Shutdown drains for at most 2 seconds, then closes all clients.
-- Every event subscriber receives a current `snapshot` (sequence 1, running and
-  unavailable), then a `lifecycle` stopping event (sequence 2) on shutdown.
+- Every event subscriber receives a current `snapshot` (sequence 1, running,
+  current availability), then a `lifecycle` stopping event (sequence 2) on shutdown.
   Sequence resets per runtime lifetime. Every reconnect resyncs, including when
   a cursor is supplied: `resync: true`, `historyAvailable: false`. No replay log.
   At most two frames are queued per subscriber; future availability updates
@@ -114,7 +161,7 @@ checks on hosted Linux, Windows and macOS. A compile-only cross-target check is
 not proof of another OS's runtime. The desktop can explicitly attach a typed read-only subscription to an already
 running owned instance. `mixyard::runtime::ReadOnlyClient` consumes a validated
 initial snapshot, exposes bounded nonblocking `poll`, and disconnects on drop;
-it cannot send mutations or shutdown. Unknown capabilities/fields, version or
+it cannot send mutations or shutdown. Contradictory status, unknown capabilities/fields, version or
 request-ID mismatch, oversized/partial frames and event order mismatch fail
 closed. No GUI dependency is added to the root library.
 The isolated native harness in `verification/desktop-native` checks actual
@@ -405,8 +452,8 @@ helper failure on a headless runner, but fails for missing/untrusted installatio
 unimplemented providers, malformed helper output or insecure state. It uploads
 no raw native catalog. These are hosted OS/SDK and process/IPC checks, not physical
 Windows/macOS audio, hardware, privacy-prompt, Bluetooth, latency or quality
-qualification. `backendAvailable: false`, unavailable apply/mute/native dispatch
-and `audioApplied: false` remain unchanged.
+qualification. `backendAvailable: false`, no apply/mute capability, no native
+dispatch and `audioApplied: false` remain unchanged.
 
 Implementation references: [Windows job ownership](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects),
 [atomic Windows replacement](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw),
