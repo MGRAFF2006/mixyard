@@ -6,7 +6,8 @@
  * SPIKE_NULL_MISSING=1 passes a missing input to the engine as NULL/0 (the ABI's
  * "source lost" form) instead of silence, to observe engine strictness (R2).
  * SPIKE_BUFFER_BYTES=N makes every port announce N-byte buffers plus a header
- * meta, like PR #90 did (tiny packed buffers: the #4884 trigger shape). */
+ * meta, like PR #90 did. On a session graph this did NOT shrink the negotiated
+ * buffers (server audioconvert size won; run 46655759485); use quantum-limit. */
 #include <errno.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -190,8 +191,43 @@ static void on_process(void *data, struct spa_io_position *position) {
     }
 }
 
+/* Buffer layout check: #4884 hands out wrong pointers for reused mappings, so
+ * distinct buffers of one port can alias. Logged once per buffer (setup only). */
+#define MAXB 64
+static struct { void *port; char *lo, *hi, *chunk; } seen[MAXB];
+static int n_seen, overlaps;
+static void on_add_buffer(void *data, void *port_data, struct pw_buffer *b) {
+    (void)data;
+    struct spa_data *d = &b->buffer->datas[0];
+    char *lo = d->data, *hi = lo ? lo + d->maxsize : NULL, *ck = (char *)d->chunk;
+    int pi = -1;
+    for (int i = 0; i < 4; i++) {
+        if (port_data == in_ports[i]) pi = i;
+        if (port_data == out_ports[i]) pi = 4 + i;
+    }
+    int ov = 0;
+    for (int i = 0; i < n_seen; i++) {
+        if (seen[i].port != port_data) continue;
+        if (lo && seen[i].lo && lo < seen[i].hi && seen[i].lo < hi) ov = 1;
+        if (ck && ck == seen[i].chunk) ov = 1;
+    }
+    overlaps += ov;
+    if (n_seen < MAXB) seen[n_seen++] = (typeof(seen[0])){ port_data, lo, hi, ck };
+    fprintf(stderr, "add_buffer port=%d type=%u maxsize=%u mapoffset=%u data=%p chunk=%p datas=%u metas=%u%s\n",
+            pi, d->type, d->maxsize, d->mapoffset, d->data, (void *)ck, b->buffer->n_datas,
+            b->buffer->n_metas, ov ? " OVERLAP" : "");
+}
+static void on_remove_buffer(void *data, void *port_data, struct pw_buffer *b) {
+    (void)data; (void)b;
+    for (int i = 0; i < n_seen; i++)
+        if (seen[i].port == port_data && seen[i].chunk == (char *)b->buffer->datas[0].chunk) {
+            seen[i] = seen[--n_seen]; break;
+        }
+}
+
 static const struct pw_filter_events filter_events = {
     PW_VERSION_FILTER_EVENTS, .process = on_process,
+    .add_buffer = on_add_buffer, .remove_buffer = on_remove_buffer,
 };
 
 static void report(const char *tag) {
@@ -281,6 +317,7 @@ int main(int argc, char **argv) {
     pw_main_loop_run(loop);
     pw_filter_destroy(filter);
     report("final");
+    fprintf(stderr, "buffer_overlaps=%d\n", overlaps);
     mx_host *h = atomic_exchange(&current, NULL); if (h) mx_host_destroy(h);
     h = atomic_exchange(&retired, NULL); if (h) mx_host_destroy(h);
     h = atomic_exchange(&pending, NULL); if (h) mx_host_destroy(h);

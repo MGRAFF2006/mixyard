@@ -88,7 +88,7 @@ jobs:
           D=experiments/linux-session-spike
           mkdir -p results
           status=0
-          for c in default q128 q128-limit q128-buffers null-missing; do
+          for c in default q128 qlimit-128 qlimit-256 qlimit-512 qlimit-1024 null-missing; do
             echo "::group::case $c"
             bash $D/run-case.sh build results/$c $c > results/$c.console.txt 2>&1
             rc=$?
@@ -102,10 +102,10 @@ jobs:
             echo
             echo '```'
             cat build/memprobe.txt
-            for c in default q128 q128-limit q128-buffers null-missing; do
+            for c in default q128 qlimit-128 qlimit-256 qlimit-512 qlimit-1024 null-missing; do
               grep -h -E '^(case|Compiled|pipewire)' results/$c/info.txt 2>/dev/null | head -1
               grep -h -E "^$c o[12]:" results/$c.console.txt
-              grep -h '^final' results/$c/spike.log
+              grep -h -E '^(final|buffer_overlaps)' results/$c/spike.log
             done
             cat results/rc.txt
             echo '```'
