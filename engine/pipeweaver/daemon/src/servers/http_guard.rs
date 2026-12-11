@@ -5,10 +5,12 @@
 //!
 //! - name a loopback host and this port in `Host`. A DNS-rebinding page (attacker hostname that
 //!   resolves to 127.0.0.1) sends its own hostname and is rejected;
-//! - carry no `Origin`, or the UI's own loopback origin. Browsers send `Origin` on cross-origin
-//!   requests, on every POST and on every WebSocket upgrade, so a cross-site page cannot send
-//!   commands or open the status/meter sockets. Non-browser clients (the CLI's `--use-http`,
-//!   curl) send no `Origin`.
+//! - carry no `Origin`, or exactly the origin of the request itself (`http://` + its `Host`).
+//!   Browsers send `Origin` on cross-origin requests, on every POST and on every WebSocket
+//!   upgrade, so a cross-site page cannot send commands or open the status/meter sockets. The
+//!   loopback spellings are distinct origins: a page served by another program on
+//!   `[::1]:6498` must not reach the daemon on `127.0.0.1:6498`. Non-browser clients (the CLI's
+//!   `--use-http`, curl) send no `Origin`.
 
 use actix_web::HttpResponse;
 use actix_web::body::MessageBody;
@@ -54,10 +56,12 @@ pub(crate) fn check_request(
         return Err(Rejection::ForeignHost);
     }
     if let Some(origin) = origin {
-        // The UI is served over plain HTTP from this daemon; `null` and other schemes are foreign.
+        // The UI is served over plain HTTP from this daemon and talks to the host it was loaded
+        // from, so its origin is `http://<Host>`. `null`, other schemes and other loopback
+        // spellings are foreign.
         let own_origin = origin
             .strip_prefix("http://")
-            .is_some_and(|authority| is_loopback_authority(authority, port));
+            .is_some_and(|authority| authority.eq_ignore_ascii_case(host));
         if !own_origin {
             return Err(Rejection::ForeignOrigin);
         }
@@ -115,11 +119,28 @@ mod tests {
                 "{host}"
             );
         }
-        // Opened as localhost, page talks to 127.0.0.1 (or the reverse): still this daemon.
         assert_eq!(
-            check_request(Some("127.0.0.1:6498"), Some("http://localhost:6498"), PORT),
+            check_request(Some("localhost:6498"), Some("http://LOCALHOST:6498"), PORT),
             Ok(())
         );
+    }
+
+    #[test]
+    fn rejects_other_loopback_origins() {
+        // Another program can serve pages on a different loopback address with the same port;
+        // those pages are a different origin from the daemon's.
+        for (host, origin) in [
+            ("127.0.0.1:6498", "http://[::1]:6498"),
+            ("127.0.0.1:6498", "http://localhost:6498"),
+            ("localhost:6498", "http://127.0.0.1:6498"),
+            ("[::1]:6498", "http://127.0.0.1:6498"),
+        ] {
+            assert_eq!(
+                check_request(Some(host), Some(origin), PORT),
+                Err(Rejection::ForeignOrigin),
+                "{host} {origin}"
+            );
+        }
     }
 
     #[test]
