@@ -37,7 +37,7 @@ API=http://127.0.0.1:$PORT
 DAEMON_PID=""
 RATE=48000
 CAPTURE_FRAMES=$((SECONDS_PER_CAPTURE * RATE + RATE / 4))
-# Long enough for every capture the players feed (ten at most, with retries) plus pauses.
+# Long enough for every capture the players feed plus pauses.
 TONE_SECONDS=$((10 * SECONDS_PER_CAPTURE + 40))
 LOW=300  # Music
 HIGH=1300 # Call
@@ -48,7 +48,6 @@ cleanup() {
   [ -n "$DAEMON_PID" ] && kill -9 "$DAEMON_PID" 2> /dev/null || true
   jobs -p | xargs -r kill 2> /dev/null || true
   [ -n "${SESSION_DIR:-}" ] && { session_collect; session_stop; }
-  [ "$RETRIES" = 0 ] || note "WARN: $RETRIES level check(s) passed only on retry after a dropout (see RETRIED)"
   if [ $rc = 0 ]; then note "PASS: all cases"; else note "FAILED (rc=$rc); artifacts in $CASE_OUT"; fi
 }
 trap cleanup EXIT
@@ -254,9 +253,9 @@ CALL_PLAY=$PLAY_PID
 sleep 0.5
 # capture_mixes: Stream and CallSend recorded at the same time, then measured.
 capture_mixes() {
-  record_start mixyard_stream "$CASE_OUT/stream$ATTEMPT.wav" --monitor
+  record_start mixyard_stream "$CASE_OUT/stream.wav" --monitor
   local stream_rec=$REC_PID stream_wav=$REC_WAV
-  record_start mixyard_callsend "$CASE_OUT/callsend$ATTEMPT.wav" --monitor
+  record_start mixyard_callsend "$CASE_OUT/callsend.wav" --monitor
   local callsend_rec=$REC_PID callsend_wav=$REC_WAV
   REC_PID=$stream_rec REC_WAV=$stream_wav
   record_stop "$CAPTURE_FRAMES"
@@ -264,59 +263,58 @@ capture_mixes() {
   record_stop "$CAPTURE_FRAMES"
   # Both captures are analysed, so a mix-minus leak is seen even if Stream fails.
   local rc=0
-  LEVELS_JSON+=("$CASE_OUT/levels-stream$ATTEMPT.json")
-  pwh_ok levels-stream$ATTEMPT levels --captured "$CASE_OUT/stream$ATTEMPT.wav" \
+  LEVELS_JSON+=("$CASE_OUT/levels-stream.json")
+  pwh_ok levels-stream levels --captured "$CASE_OUT/stream.wav" \
     --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)" --min-seconds "$SECONDS_PER_CAPTURE" || rc=1
-  LEVELS_JSON+=("$CASE_OUT/levels-callsend$ATTEMPT.json")
-  pwh_ok levels-callsend$ATTEMPT levels --captured "$CASE_OUT/callsend$ATTEMPT.wav" \
+  LEVELS_JSON+=("$CASE_OUT/levels-callsend.json")
+  pwh_ok levels-callsend levels --captured "$CASE_OUT/callsend.wav" \
     --expect "$LOW=$(gain 80)" --expect "$HIGH=0" --min-seconds "$SECONDS_PER_CAPTURE" || rc=1
   return $rc
 }
-retry_once "Stream carries Music at volume 80 and Call at 100; CallSend carries Music and not Call (mix-minus)" capture_mixes
+level_check "Stream carries Music at volume 80 and Call at 100; CallSend carries Music and not Call (mix-minus)" capture_mixes
 expect_fail "levels detects a wrong gain" \
-  pwh_quiet negative-wrong-gain levels --captured "$CASE_OUT/stream$ATTEMPT.wav" --expect "$LOW=$(gain 81)"
+  pwh_quiet negative-wrong-gain levels --captured "$CASE_OUT/stream.wav" --expect "$LOW=$(gain 81)"
 expect_fail "levels detects a tone that should be absent" \
-  pwh_quiet negative-absent-tone levels --captured "$CASE_OUT/stream$ATTEMPT.wav" --expect "$HIGH=0"
-# Dropout classification: a 24-frame gap or a skipped 1024-frame buffer fails
-# and counts as a dropout; one second at half gain, with or without a gap in
-# it, fails and does not.
-is_dropout() { python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])).get("dropout") is not (sys.argv[2] == "yes"))' "$CASE_OUT/$1.json" "$2"; }
-pwh_ok gap-wav mutate --captured "$CASE_OUT/stream$ATTEMPT.wav" --out "$CASE_OUT/stream-gap.wav" \
+  pwh_quiet negative-absent-tone levels --captured "$CASE_OUT/stream.wav" --expect "$HIGH=0"
+# Continuity and short faults: a 24-frame gap, a skipped 1024-frame buffer,
+# one second at half gain, another tone mixed in, and 10 ms at 95 % gain all
+# fail.
+pwh_ok gap-wav mutate --captured "$CASE_OUT/stream.wav" --out "$CASE_OUT/stream-gap.wav" \
   --frame $((RATE + RATE / 2)) --frames 24 --all-channels --value 0
 expect_fail "levels detects a 24-frame silent gap" pwh_quiet negative-gap levels \
   --captured "$CASE_OUT/stream-gap.wav" --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)"
-check "a short silent gap counts as a dropout" is_dropout negative-gap yes
-pwh_ok skip-wav mutate --captured "$CASE_OUT/stream$ATTEMPT.wav" --out "$CASE_OUT/stream-skip.wav" \
+pwh_ok skip-wav mutate --captured "$CASE_OUT/stream.wav" --out "$CASE_OUT/stream-skip.wav" \
   --frame $((RATE + RATE / 2)) --frames 1024 --skip
 expect_fail "levels detects a skipped buffer" pwh_quiet negative-skip levels \
   --captured "$CASE_OUT/stream-skip.wav" --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)"
-check "a skipped buffer counts as a dropout" is_dropout negative-skip yes
-pwh_ok half-wav mutate --captured "$CASE_OUT/stream$ATTEMPT.wav" --out "$CASE_OUT/stream-half.wav" \
+pwh_ok half-wav mutate --captured "$CASE_OUT/stream.wav" --out "$CASE_OUT/stream-half.wav" \
   --frame $((RATE / 2)) --frames "$RATE" --all-channels --gain 0.5
 expect_fail "levels detects one second at half gain" pwh_quiet negative-half levels \
   --captured "$CASE_OUT/stream-half.wav" --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)"
-check "a level error without a gap is not a dropout" is_dropout negative-half no
-pwh_ok half-gap-wav mutate --captured "$CASE_OUT/stream-half.wav" --out "$CASE_OUT/stream-half-gap.wav" \
-  --frame "$RATE" --frames 24 --all-channels --value 0
-expect_fail "levels detects half gain with a short gap in it" pwh_quiet negative-half-gap levels \
-  --captured "$CASE_OUT/stream-half-gap.wav" --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)"
-check "a short gap does not excuse a level error" is_dropout negative-half-gap no
+pwh_ok leak-wav mutate --captured "$CASE_OUT/stream.wav" --out "$CASE_OUT/stream-leak.wav" \
+  --frame 0 --frames $((RATE * 1000)) --all-channels --add-tone "700=$(gain 60)"
+expect_fail "levels detects another signal mixed in" pwh_quiet negative-leak levels \
+  --captured "$CASE_OUT/stream-leak.wav" --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)"
+pwh_ok short-wav mutate --captured "$CASE_OUT/stream.wav" --out "$CASE_OUT/stream-short.wav" \
+  --frame $((RATE + RATE / 2)) --frames $((RATE / 100)) --all-channels --gain 0.95
+expect_fail "levels detects 10 ms at 95 % gain" pwh_quiet negative-short levels \
+  --captured "$CASE_OUT/stream-short.wav" --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)"
 kill "$CALL_PLAY"; wait "$CALL_PLAY" 2> /dev/null || true
 
 # capture_level NODE NAME --expect ...: record NODE's monitor and measure it.
 capture_level() {
   local node=$1 name=$2
   shift 2
-  record_frames "$node" "$CASE_OUT/$name$ATTEMPT.wav" "$CAPTURE_FRAMES" --monitor || return 1
-  LEVELS_JSON+=("$CASE_OUT/levels-$name$ATTEMPT.json")
-  pwh_ok levels-$name$ATTEMPT levels --captured "$CASE_OUT/$name$ATTEMPT.wav" "$@" --min-seconds "$SECONDS_PER_CAPTURE"
+  record_frames "$node" "$CASE_OUT/$name.wav" "$CAPTURE_FRAMES" --monitor || return 1
+  LEVELS_JSON+=("$CASE_OUT/levels-$name.json")
+  pwh_ok levels-$name levels --captured "$CASE_OUT/$name.wav" "$@" --min-seconds "$SECONDS_PER_CAPTURE"
 }
 
 # ------------------------------------------------------------------------------
 note "== 4. live gain change and mute (exact zeros)"
 cli node edit Music set-volume 50 a
 sleep 0.3
-retry_once "volume change to 50 takes effect" capture_level mixyard_stream stream-50 --expect "$LOW=$(gain 50)"
+level_check "volume change to 50 takes effect" capture_level mixyard_stream stream-50 --expect "$LOW=$(gain 50)"
 cli node edit Music add-source-mute-target target-a
 sleep 0.3
 record_frames mixyard_stream "$CASE_OUT/stream-source-muted.wav" "$CAPTURE_FRAMES" --monitor
@@ -328,8 +326,8 @@ record_frames mixyard_stream "$CASE_OUT/stream-target-muted.wav" "$CAPTURE_FRAME
 check "target mute gives exact zeros" pwh_ok silence-target-mute silence --captured "$CASE_OUT/stream-target-muted.wav" --min-frames $((SECONDS_PER_CAPTURE * RATE))
 cli node edit Stream set-target-mute-state unmuted
 sleep 0.3
-retry_once "unmute restores the level" capture_level mixyard_stream stream-unmuted --expect "$LOW=$(gain 50)"
-expect_fail "silence detects sound" pwh_quiet negative-silence silence --captured "$CASE_OUT/stream-unmuted$ATTEMPT.wav"
+level_check "unmute restores the level" capture_level mixyard_stream stream-unmuted --expect "$LOW=$(gain 50)"
+expect_fail "silence detects sound" pwh_quiet negative-silence silence --captured "$CASE_OUT/stream-unmuted.wav"
 
 # ------------------------------------------------------------------------------
 note "== 5. real devices only on explicit attach; defaults never written"
@@ -341,7 +339,7 @@ sleep 0.5
 # Both channels of a Mixyard node linked into ci_hw_sink (a probe error fails).
 hw_sink_linked() { pwh_ok hw-sink-linked-$1 links --to ci_hw_sink --from-owned --min-count 2; }
 check "explicit attach links Speakers into ci_hw_sink" hw_sink_linked attach
-retry_once "attached ci_hw_sink plays Music at volume 50" capture_level ci_hw_sink hw-sink --expect "$LOW=$(gain 50)"
+level_check "attached ci_hw_sink plays Music at volume 50" capture_level ci_hw_sink hw-sink --expect "$LOW=$(gain 50)"
 # An engine reset (as from a buffer-size change) stays in the same session:
 # the attachment must come back.
 MUSIC_SERIAL=$(pw_serial mixyard_music)
@@ -426,6 +424,9 @@ sleep 1
 check "a reset while saving fails does not bring the detached microphone back" \
   pwh_ok mic-detached-after-reset links --from ci_hw_source --expect-count 0
 check "the daemon's save failed meanwhile (the profile still holds Mic's attachment)" mic_saved
+# A restart that reloaded the file and cleared it again would also keep Mic
+# released; the session's other attachment shows it continued from memory.
+check "the second reset keeps Speakers attached" hw_sink_linked reset-2
 rmdir "${PROFILE_FILE%.json}.tmp"
 cli node edit Mic attach-physical-node "$(pw_id ci_hw_source)"
 cli node edit CallSend attach-physical-node "$(pw_id ci_hw_sink)"
@@ -437,6 +438,9 @@ STREAM_ID=$(node_id Stream)
 curl -s -X POST -H 'Content-Type: application/json' \
   --data "{\"Pipewire\":{\"SetDefaultInput\":\"$STREAM_ID\"}}" "$API/api/command" > "$CASE_OUT/set-default-input.json"
 check "setting the default input is refused by the gate" grep -q 'disabled in this Mixyard version' "$CASE_OUT/set-default-input.json"
+curl -s -X POST -H 'Content-Type: application/json' \
+  --data '{"Daemon":{"SetUseBrowser":false}}' "$API/api/command" > "$CASE_OUT/set-use-browser.json"
+check "a setting with no effect is refused" grep -q 'has no effect' "$CASE_OUT/set-use-browser.json"
 sleep 0.5
 check "default sink and source unchanged" pwh_ok defaults-after-set-default defaults --expect-sink ci_hw_sink --expect-source ci_hw_source
 check "default metadata unchanged after the refused requests" \
