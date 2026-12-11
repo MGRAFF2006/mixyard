@@ -62,6 +62,19 @@ struct Request {
     after_sequence: Option<u64>,
 }
 
+/// Connect to an explicitly started runtime; explain the normal "not running" case.
+pub(crate) fn connect_instance(instance: &str) -> io::Result<transport::Stream> {
+    transport::connect(&endpoint(instance)?).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => io::Error::new(
+            error.kind(),
+            format!(
+                "No Mixyard runtime is running for instance {instance:?} ({error}). Start one with `mixyard-runtime serve`; validation, planning, profiles and the web console work without it."
+            ),
+        ),
+        _ => error,
+    })
+}
+
 pub fn endpoint(instance: &str) -> io::Result<String> {
     if instance.is_empty()
         || instance.len() > 32
@@ -424,7 +437,7 @@ pub fn serve_with_inventory(instance: &str, options: inventory::Options) -> io::
 
 /// One explicit connection. Events remain attached until daemon shutdown or caller exit.
 pub fn client(instance: &str, command: &str, output: &mut impl Write) -> io::Result<()> {
-    let mut stream = transport::connect(&endpoint(instance)?)?;
+    let mut stream = connect_instance(instance)?;
     let request_id = format!("cli-{}", std::process::id());
     let request =
         frame(&json!({"ipcVersion":IPC_VERSION,"requestId":request_id,"command":command}));
