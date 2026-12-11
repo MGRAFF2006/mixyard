@@ -205,10 +205,6 @@ pub enum DaemonCommands {
         quantum: Quantum,
     },
     ClearAudioQuantum,
-    SetUseBrowser {
-        #[arg(value_parser, action = ArgAction::Set)]
-        enabled: bool,
-    },
     OpenInterface,
     ResetAudio,
 }

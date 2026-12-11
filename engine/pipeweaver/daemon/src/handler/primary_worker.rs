@@ -5,7 +5,7 @@ use crate::handler::primary_worker::ManagerMessage::{
 };
 use crate::profile_file::{read_profile, write_profile};
 use crate::servers::http_server::{MeterEvent, PatchEvent};
-use crate::settings::{check_settings_path, save_settings};
+use crate::settings::check_settings_path;
 use crate::stop::Stop;
 use crate::{APP_DAEMON_NAME, APP_ID};
 use crate::{APP_NAME_ID, BACKGROUND_PARAM, UI_URL};
@@ -240,9 +240,12 @@ impl PrimaryWorker {
                     DaemonCommand::SetMetering(enabled) => {
                         let _ = pw_tx.send(SetMetering(enabled)).await;
                     }
-                    DaemonCommand::SetUseBrowser(enabled) => {
-                        self.settings.write().await.use_browser = enabled;
-                        let _ = save_settings(*self.settings.read().await);
+                    DaemonCommand::SetUseBrowser(_) => {
+                        // Mixyard: the UI always opens in the browser, so this setting would
+                        // have no effect; say so instead of reporting success.
+                        let message = "This setting has no effect: Mixyard always opens its UI in your browser";
+                        let _ = tx.send(DaemonResponse::Err(String::from(message)));
+                        return MessageResult::None;
                     }
                     DaemonCommand::SetAudioQuantum(value) => {
                         let (tx, rx) = oneshot::channel();

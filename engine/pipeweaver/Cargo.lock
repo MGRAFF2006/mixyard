@@ -2021,7 +2021,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap 4.6.1",
- "directories",
  "mixyard-engine-ipc",
  "mixyard-engine-shared",
  "serde_json",

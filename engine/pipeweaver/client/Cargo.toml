@@ -18,7 +18,6 @@ serde_json = { workspace = true }
 ulid = { workspace = true }
 
 ### Project Paths
-directories = { workspace = true }
 
 pipeweaver-shared = { package = "mixyard-engine-shared", path = "../shared", features = ["clap", "strum"] }
 pipeweaver-ipc = { package = "mixyard-engine-ipc", path = "../ipc" }

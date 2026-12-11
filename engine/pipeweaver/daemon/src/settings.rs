@@ -1,9 +1,8 @@
 use crate::{APP_DIRS_ID, APP_NAME_ID};
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
-use log::{info, warn};
+use log::warn;
 use pipeweaver_ipc::commands::GlobalSettings;
-use std::fs;
 use std::fs::{File, create_dir_all};
 use std::path::{Path, PathBuf};
 
@@ -24,23 +23,6 @@ pub fn load_settings() -> GlobalSettings {
             GlobalSettings::default()
         }
     }
-}
-
-pub fn save_settings(settings: GlobalSettings) -> Result<()> {
-    info!("[Settings] Saving");
-    let file_path = get_settings_file();
-
-    check_settings_path(&file_path)?;
-
-    if file_path.exists() {
-        fs::remove_file(&file_path).context("Unable to remove old Profile")?;
-    }
-
-    let file = File::create(file_path)?;
-    serde_json::to_writer_pretty(file, &settings)?;
-
-    info!("[Settings] Saved");
-    Ok(())
 }
 
 fn get_settings_file() -> PathBuf {

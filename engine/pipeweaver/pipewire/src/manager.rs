@@ -26,6 +26,9 @@ use ulid::Ulid;
 /// Mixyard: writing `target.node` / `target.object` for a stream makes WirePlumber remember it
 /// across restarts, so the engine does not write them at all in this version.
 const ALLOW_STREAM_TARGET_WRITES: bool = false;
+/// Mixyard: the engine never changes the system's default devices (`default.configured.*`).
+/// The daemon gates its only caller too; this keeps a future caller from writing them.
+const ALLOW_DEFAULT_DEVICE_WRITES: bool = false;
 
 pub(crate) struct FilterData {
     pub callback: Box<dyn FilterHandler>,
@@ -281,6 +284,9 @@ impl PipewireManager {
     }
 
     fn set_default_device(&mut self, class: MediaClass, node: NodeTarget) -> Result<()> {
+        if !ALLOW_DEFAULT_DEVICE_WRITES {
+            bail!("Changing the default device is disabled in this Mixyard version");
+        }
         match class {
             MediaClass::Source => self.store.borrow_mut().set_default_source_node(node)?,
             MediaClass::Sink => self.store.borrow_mut().set_default_sink_node(node)?,

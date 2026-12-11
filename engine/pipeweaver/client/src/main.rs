@@ -228,7 +228,6 @@ fn handle_daemon_command(_: &DaemonStatus, cmd: cli::DaemonCommands) -> Result<D
     use cli::DaemonCommands::*;
     let daemon_cmd = match cmd {
         SetAutoStart { enabled } => DaemonCommand::SetAutoStart(enabled),
-        SetUseBrowser { enabled } => DaemonCommand::SetUseBrowser(enabled),
         SetAudioQuantum { quantum } => DaemonCommand::SetAudioQuantum(Some(quantum)),
         ClearAudioQuantum => DaemonCommand::SetAudioQuantum(None),
         OpenInterface => DaemonCommand::OpenInterface,
