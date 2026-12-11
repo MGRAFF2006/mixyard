@@ -1330,6 +1330,7 @@ impl FilterManagementLocal for PipewireManager {
                 {
                     let config = FilterConfig {
                         name: plugin_name.to_string(),
+                        identifier: uri,
                         state: FilterState::FeatureMissing("lv2".to_string()),
                         parameters: Vec::new(),
                     };
