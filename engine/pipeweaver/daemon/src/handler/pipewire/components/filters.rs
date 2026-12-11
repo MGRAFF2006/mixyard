@@ -308,6 +308,9 @@ impl FilterManagement for PipewireManager {
                                 );
                             }
                             let _ = self.filter_remove(pass_id).await;
+                            // The new effect never joined the chain or the profile.
+                            self.filter_config.remove(&filter.id);
+                            let _ = self.filter_remove(filter.id).await;
                             return Err(e);
                         }
 
@@ -332,6 +335,9 @@ impl FilterManagement for PipewireManager {
                                 warn!("Could not restore the mix of {target}: {restore}");
                             }
                             let _ = self.filter_remove(pass_id).await;
+                            // The new effect never joined the chain or the profile.
+                            self.filter_config.remove(&filter.id);
+                            let _ = self.filter_remove(filter.id).await;
                             return Err(e);
                         }
                     }

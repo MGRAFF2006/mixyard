@@ -144,6 +144,9 @@ pub(crate) trait MatrixManagement {
     /// Whether a link from `source` to `target` is still part of the wiring.
     /// Only matrix outputs move at runtime; every other link is always wanted.
     fn matrix_link_wanted(&self, source: &LinkType, target: &LinkType) -> bool;
+    /// Re-create a dropped link to or from the matrix, checked, retrying a
+    /// refused one twice (after 200 and 400 ms) while the wiring still wants it.
+    async fn matrix_link_repair(&mut self, source: LinkType, target: LinkType) -> Result<()>;
     async fn matrix_detach_target(&mut self, id: Ulid) -> Result<()>;
 
     /// Send the profile's sends, levels and mutes to the matrix.
@@ -323,6 +326,33 @@ impl MatrixManagement for PipewireManager {
                 .any(|(id, end)| end == source && self.matrix.sources.get(id) == Some(slot));
         }
         true
+    }
+
+    async fn matrix_link_repair(&mut self, source: LinkType, target: LinkType) -> Result<()> {
+        let mut wait = Duration::from_millis(200);
+        let mut attempt = 1;
+        loop {
+            let result = self
+                .link_create_type_to_type_checked(source.clone(), target.clone())
+                .await;
+            let Err(e) = result else {
+                return Ok(());
+            };
+            // Drop whatever half of the stereo pair PipeWire did create.
+            let _ = self
+                .link_remove_type_to_type(source.clone(), target.clone())
+                .await;
+            if attempt == 3 {
+                return Err(e);
+            }
+            warn!("[Matrix] Re-creating a dropped link failed ({e}); trying again");
+            tokio::time::sleep(wait).await;
+            if !self.matrix_link_wanted(&source, &target) {
+                return Ok(());
+            }
+            wait *= 2;
+            attempt += 1;
+        }
     }
 
     async fn matrix_detach_target(&mut self, id: Ulid) -> Result<()> {

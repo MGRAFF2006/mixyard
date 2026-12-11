@@ -47,9 +47,10 @@ pub(crate) trait MuteManager {
     /// feeds, synced or not, is silent in every mix).
     fn synced_device_mutes(&self) -> HashMap<u32, bool>;
     /// Mute or unmute the devices whose effective mute changed since `before`
-    /// ([`Self::synced_device_mutes`]); a device no synced source uses any more
-    /// is unmuted if sync had muted it. Only a change touches the hardware, so
-    /// an explicit device mute stays until the device's state changes.
+    /// ([`Self::synced_device_mutes`]). Only a change touches the hardware, so
+    /// an explicit device mute stays until the device's state changes, and a
+    /// device no synced source uses any more keeps the mute it has (Mixyard
+    /// cannot tell whether it or the user muted it; muted is the safe side).
     async fn sync_device_mutes(&mut self, before: &HashMap<u32, bool>) -> Result<()>;
     /// After a device joined or left a physical source: if a synced source
     /// uses it, mute or unmute it to match (a newly attached microphone must
@@ -217,14 +218,6 @@ impl MuteManager for PipewireManager {
             if muted {
                 mute.push(node);
             } else {
-                let _ = self
-                    .pipewire()
-                    .send_message(PipewireMessage::SetDeviceMute(node, false));
-            }
-        }
-        for (&node, &muted) in before {
-            if muted && !after.contains_key(&node) {
-                debug!("Device {node} left device sync; unmuting it");
                 let _ = self
                     .pipewire()
                     .send_message(PipewireMessage::SetDeviceMute(node, false));

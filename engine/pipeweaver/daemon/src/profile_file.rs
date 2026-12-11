@@ -31,10 +31,20 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub fn read_profile(path: &Path) -> Result<(Profile, bool)> {
     let error = match fs::read(path) {
         Ok(bytes) => {
-            keep_ab_backup(path, &bytes)
-                .context("unable to back up the A/B profile before migrating it")?;
-            match parse_profile(&bytes) {
-                Ok(result) => return Ok(result),
+            // Parsed first: only a readable A/B profile gets the backup name, so a broken
+            // file set aside below cannot block a later migration of a good one.
+            let parsed = parse_profile(&bytes);
+            if !matches!(parsed, Err(ParseError::Unreadable(_))) {
+                keep_ab_backup(path, &bytes)
+                    .context("unable to back up the A/B profile before migrating it")?;
+            }
+            match parsed {
+                Ok(result) => {
+                    if result.1 {
+                        info!("[Profile] Migrated A/B volumes and routes to the mix matrix");
+                    }
+                    return Ok(result);
+                }
                 Err(ParseError::Migration(e)) => {
                     return Err(anyhow!("{e}"))
                         .context("the A/B profile was left as it is; its backup is next to it");
@@ -136,7 +146,7 @@ fn check_ab_backup(backup: &Path) -> Result<()> {
         .ok()
         .and_then(|value| value.get("version").map_or(Some(1), |v| v.as_u64()))
         .is_some_and(|version| version < u64::from(PROFILE_VERSION));
-    let readable = older && matches!(parse_quietly(&bytes), Ok(_) | Err(ParseError::Migration(_)));
+    let readable = older && matches!(parse_profile(&bytes), Ok(_) | Err(ParseError::Migration(_)));
     if !readable {
         bail!(
             "{:?} exists but does not hold a readable A/B profile; move it away to migrate",
@@ -166,14 +176,6 @@ enum ParseError {
 
 /// Parses a profile file, migrating an older version to the current one.
 fn parse_profile(bytes: &[u8]) -> Result<(Profile, bool), ParseError> {
-    let result = parse_quietly(bytes);
-    if let Ok((_, true)) = result {
-        info!("[Profile] Migrated A/B volumes and routes to the mix matrix");
-    }
-    result
-}
-
-fn parse_quietly(bytes: &[u8]) -> Result<(Profile, bool), ParseError> {
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|e| ParseError::Unreadable(e.to_string()))?;
     let (value, migrated) = match migrate_to_current(value, &mut ulid::Ulid::generate) {
@@ -494,6 +496,28 @@ mod tests {
                 "the file is left alone"
             );
         }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_broken_ab_profile_gets_no_backup_and_a_good_one_migrates_later() {
+        let dir = scratch_dir("ab-broken-then-good");
+        let path = dir.join("mixyard-profile.json");
+        let backup = dir.join("mixyard-profile.json.ab-backup");
+        // A/B-shaped JSON that does not migrate: set aside, no backup.
+        fs::write(&path, r#"{"version": 1, "devices": 7}"#).unwrap();
+        let (profile, migrated) = read_profile(&path).unwrap();
+        assert!(!migrated);
+        assert_eq!(profile.version, PROFILE_VERSION);
+        assert!(
+            !backup.exists(),
+            "no backup of a profile that cannot be read"
+        );
+        // The user puts a good A/B profile back: it is backed up and migrated.
+        fs::write(&path, V1).unwrap();
+        let (_, migrated) = read_profile(&path).unwrap();
+        assert!(migrated);
+        assert_eq!(fs::read_to_string(&backup).unwrap(), V1);
         fs::remove_dir_all(&dir).unwrap();
     }
 

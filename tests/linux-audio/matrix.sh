@@ -117,7 +117,9 @@ m_stop_players() {
   done
 }
 
-# m_send_mute: Alpha is the only send in Solo; mute it mid-capture.
+# m_send_mute: Alpha is the only send in Solo; mute it mid-capture. The
+# recorder is linked before the 1 s wait, so the tone must be at full level
+# for 800 ms before the fade: a fade well before the command fails.
 m_send_mute() {
   cli mix set-send-mute Alpha Solo false
   sleep 0.5
@@ -126,7 +128,7 @@ m_send_mute() {
   cli mix set-send-mute Alpha Solo true
   record_stop "$CAPTURE_FRAMES"
   pwh_ok "click-send-mute" click --captured "$CASE_OUT/send-mute.wav" --freq "$M_FREQ_alpha" \
-    --amplitude "$AMP" --ramp-ms 10 --max-ratio 2 --min-zero-frames "$RATE"
+    --amplitude "$AMP" --ramp-ms 10 --max-ratio 2 --min-zero-frames "$RATE" --min-full-ms 800
 }
 
 # m_send_remove: Alpha is the only send in Solo; remove the send mid-capture,
@@ -139,7 +141,7 @@ m_send_remove() {
   cli mix add-send Alpha Solo 0
   sleep 0.5
   pwh_ok "click-send-remove" click --captured "$CASE_OUT/send-remove.wav" --freq "$M_FREQ_alpha" \
-    --amplitude "$AMP" --ramp-ms 10 --max-ratio 2 --min-zero-frames "$RATE"
+    --amplitude "$AMP" --ramp-ms 10 --max-ratio 2 --min-zero-frames "$RATE" --min-full-ms 800
 }
 
 # m_live_add: while Mon records, add a source with a send into Mon and a target
@@ -311,10 +313,10 @@ matrix_cases() {
     pwh_quiet negative-click-curved click --captured "$CASE_OUT/curved-fade.wav" --freq "$M_FREQ_alpha" \
     --amplitude "$AMP" --min-zero-frames "$RATE"
   pwh tone "$CASE_OUT/early-fade.wav" --tone "$M_FREQ_alpha=$AMP" --seconds 3 --rate "$RATE" \
-    --cut-frame $((RATE / 4)) --fade-ms 10 > /dev/null
-  expect_fail "click detects a fade that came before the mute command" \
+    --cut-frame $((RATE * 7 / 10)) --fade-ms 10 > /dev/null
+  expect_fail "click detects a fade 300 ms before the mute command" \
     pwh_quiet negative-click-early click --captured "$CASE_OUT/early-fade.wav" --freq "$M_FREQ_alpha" \
-    --amplitude "$AMP" --min-zero-frames "$RATE"
+    --amplitude "$AMP" --min-zero-frames "$RATE" --min-full-ms 800
   pwh tone "$CASE_OUT/mono-fade.wav" --tone "$M_FREQ_alpha=$AMP" --seconds 3 --rate "$RATE" \
     --cut-frame $((RATE * 13 / 10)) --fade-ms 10 --channels 1 > /dev/null
   expect_fail "click detects a mono capture" \

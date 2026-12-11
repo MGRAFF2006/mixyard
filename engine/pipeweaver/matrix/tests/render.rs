@@ -510,3 +510,21 @@ fn db_scale_ends_in_silence_at_minus_90() {
     assert!((db(12.0) - 3.981_071_7).abs() < 1e-6);
     assert!((db(-6.0) - 0.501_187_2).abs() < 1e-6);
 }
+
+/// A mix no target plays (no output buffer) still reports its peak, so an
+/// over can be shown before a target is assigned.
+#[test]
+fn a_mix_without_an_output_buffer_still_meters() {
+    let (mut control, mut rt) = matrix(1, 1);
+    let mut io = Io::new(1, 1, FRAMES);
+    io.outputs.clear();
+    io.inputs[0] = Some(vec![0.5; FRAMES]);
+    io.inputs[1] = Some(vec![0.5; FRAMES]);
+    control.apply(spec(&[0], &[0], &[(0, 0, 3.0)])).unwrap();
+    settle(&mut rt, &mut io, RATE, FRAMES);
+    rt.process(RATE, FRAMES, &mut io);
+    assert!(
+        control.shared().take_peak(0) > 1.0,
+        "an over without a target"
+    );
+}

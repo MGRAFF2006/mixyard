@@ -18,7 +18,7 @@ use pipeweaver_ipc::commands::{
     Application, AudioConfiguration, PWCommandResponse, PhysicalDevice, PhysicalDevicePort,
 };
 use pipeweaver_pipewire::{
-    ApplicationNode, DeviceNode, Direction, MediaClass, NodeTarget, PipewireMessage,
+    ApplicationNode, DeviceNode, Direction, LinkType, MediaClass, NodeTarget, PipewireMessage,
     PipewireReceiver, PipewireRunner,
 };
 use pipeweaver_profile::Profile;
@@ -702,12 +702,25 @@ impl PipewireManager {
                                 continue;
                             }
 
-                            if let Err(e) = guard!(
-                                &mut exit_rx,
-                                self.link_create_type_to_type(source, target),
-                                pipewire_exited
-                            ) {
-                                warn!("Unable to reestablish link: {}", e);
+                            // Mixyard: a matrix link carries a whole source or
+                            // mix; it is re-created checked, with retries.
+                            let matrix = matches!(source, LinkType::Matrix(..))
+                                || matches!(target, LinkType::Matrix(..));
+                            let result = if matrix {
+                                guard!(
+                                    &mut exit_rx,
+                                    self.matrix_link_repair(source, target),
+                                    pipewire_exited
+                                )
+                            } else {
+                                guard!(
+                                    &mut exit_rx,
+                                    self.link_create_type_to_type(source, target),
+                                    pipewire_exited
+                                )
+                            };
+                            if let Err(e) = result {
+                                error!("Unable to reestablish link: {}", e);
                             }
                         }
                         PipewireReceiver::ApplicationAdded(node) => {

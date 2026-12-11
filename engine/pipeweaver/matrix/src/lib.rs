@@ -639,7 +639,6 @@ impl<P> Rt<P> {
                 .copied()
                 .flatten()
                 .and_then(|plan| core.processor.mix_samples(plan));
-            let mut peak = 0.0f32;
             for (channel, port) in ports.iter().enumerate() {
                 let Some(buffer) = io.output(port) else {
                     continue;
@@ -647,10 +646,7 @@ impl<P> Rt<P> {
                 match mix {
                     Some(mix) => {
                         for (frame, out) in buffer.iter_mut().take(frames).enumerate() {
-                            let sample =
-                                mix.get(frame * CHANNELS + channel).copied().unwrap_or(0.0);
-                            peak = peak.max(sample.abs());
-                            *out = sample;
+                            *out = mix.get(frame * CHANNELS + channel).copied().unwrap_or(0.0);
                         }
                         if buffer.len() > frames {
                             buffer[frames..].fill(0.0);
@@ -659,7 +655,12 @@ impl<P> Rt<P> {
                     None => buffer.fill(0.0),
                 }
             }
-            if mix.is_some() {
+            // From the rendered mix, so a mix no target plays still meters.
+            if let Some(mix) = mix {
+                let peak = mix
+                    .iter()
+                    .take(frames * CHANNELS)
+                    .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
                 shared.note_peak(slot, peak);
             }
         }
