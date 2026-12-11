@@ -6,9 +6,9 @@ several independent mixes from them (one for the call, one for the recording,
 one for your headphones) and send each mix to its own outputs at its own levels.
 You set it up in a local web console or in plain JSON files.
 
-Mixyard is an independently maintained, AI-assisted fork of
-[Pipeweaver](https://github.com/pipeweaver/pipeweaver): its Linux audio engine
-in [`engine/`](engine/README.md) is built on Pipeweaver's code. Pipeweaver's
+Mixyard's Linux audio engine in [`engine/`](engine/README.md) is an
+independently maintained, AI-assisted fork of
+[Pipeweaver](https://github.com/pipeweaver/pipeweaver). Pipeweaver's
 authors are not involved: report Mixyard problems and send contributions to this
 repository only, never to Pipeweaver.
 
