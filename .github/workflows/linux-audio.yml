@@ -1,7 +1,11 @@
 name: Linux audio engine
-# The PipeWire engine in engine/pipeweaver (Mixyard's fork of Pipeweaver): build, lint and unit
-# tests, then the headless audio acceptance suite (tests/linux-audio) on two PipeWire versions.
+# The PipeWire engine in engine/pipeweaver (Mixyard's fork of Pipeweaver): lint and unit tests,
+# and the headless audio acceptance suite (tests/linux-audio) on two PipeWire versions.
 # GitHub-hosted runners only. Job names are stable so they can be required checks.
+# Each audio lane builds the engine itself: no job hands binaries to another through artifacts
+# or caches (both reachable from outside), because Mixyard publishes no binaries before its
+# license inventory (THIRD_PARTY_NOTICES.md) is complete.
+# Third-party actions are pinned to reviewed commits.
 'on':
   pull_request:
   push:
@@ -25,44 +29,6 @@ env:
   # Nightly: a dropout fails the run instead of being retried (tests/linux-audio/lib.sh).
   MIXYARD_AUDIO_STRICT: ${{ github.event_name == 'schedule' && '1' || '0' }}
 jobs:
-  build:
-    name: Engine release build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: engine/pipeweaver
-    steps:
-    - uses: actions/checkout@v7
-    - name: Install build dependencies
-      run: |
-        sudo apt-get -o Acquire::Retries=5 update
-        sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends libpipewire-0.3-dev clang pkg-config
-    - uses: dtolnay/rust-toolchain@master
-      with:
-        toolchain: ${{ env.RUST_TOOLCHAIN }}
-    - uses: actions/setup-node@v7
-      with:
-        node-version: ${{ env.NODE_VERSION }}
-        cache: npm
-        cache-dependency-path: engine/pipeweaver/web/package-lock.json
-    - uses: Swatinem/rust-cache@v2
-      with:
-        workspaces: engine/pipeweaver
-        key: release
-    - name: Build daemon and client
-      run: |
-        cargo build --locked --release
-        mkdir -p ../../engine-bin
-        cp target/release/mixyard-daemon target/release/mixyard-client ../../engine-bin/
-    # The audio lanes get the binaries through this run's cache entry, not an
-    # artifact: Mixyard does not publish binaries before its license inventory
-    # (THIRD_PARTY_NOTICES.md) is complete.
-    - uses: actions/cache/save@v6
-      with:
-        path: engine-bin
-        key: engine-bin-${{ github.run_id }}
-
   checks:
     name: Engine fmt, clippy and unit tests
     runs-on: ubuntu-24.04
@@ -76,7 +42,7 @@ jobs:
       run: |
         sudo apt-get -o Acquire::Retries=5 update
         sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends libpipewire-0.3-dev clang pkg-config
-    - uses: dtolnay/rust-toolchain@master
+    - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
       with:
         toolchain: ${{ env.RUST_TOOLCHAIN }}
         components: rustfmt, clippy
@@ -85,7 +51,7 @@ jobs:
         node-version: ${{ env.NODE_VERSION }}
         cache: npm
         cache-dependency-path: engine/pipeweaver/web/package-lock.json
-    - uses: Swatinem/rust-cache@v2
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         workspaces: engine/pipeweaver
         key: checks
@@ -122,19 +88,37 @@ jobs:
 
   audio-pipewire-1-0:
     name: 'Linux audio: PipeWire 1.0 (Ubuntu 24.04)'
-    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
     - uses: actions/checkout@v7
-    - uses: actions/cache/restore@v6
+    - &build-deps
+      name: Install build dependencies
+      run: |
+        sudo apt-get -o Acquire::Retries=5 update
+        sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends libpipewire-0.3-dev clang pkg-config
+    - &rust
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
       with:
-        path: engine-bin
-        key: engine-bin-${{ github.run_id }}
-        fail-on-cache-miss: true
+        toolchain: ${{ env.RUST_TOOLCHAIN }}
+    - &node
+      uses: actions/setup-node@v7
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: npm
+        cache-dependency-path: engine/pipeweaver/web/package-lock.json
+    - &rust-cache
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: engine/pipeweaver
+        key: release
+    - &build
+      name: Build daemon and client
+      working-directory: engine/pipeweaver
+      run: cargo build --locked --release
     - run: tests/linux-audio/install-deps.sh
     - name: Audio acceptance suite
-      run: tests/linux-audio/run.sh --bin engine-bin --out linux-audio-out --seconds "$CAPTURE_SECONDS"
+      run: tests/linux-audio/run.sh --bin engine/pipeweaver/target/release --out linux-audio-out --seconds "$CAPTURE_SECONDS"
     # Captures are kept on failure and after a dropout retry (RETRIED marker).
     - uses: actions/upload-artifact@v6
       if: failure() || hashFiles('linux-audio-out/RETRIED') != ''
@@ -149,28 +133,28 @@ jobs:
 
   audio-pipewire-1-4:
     name: 'Linux audio: PipeWire 1.4 (Debian 13)'
-    needs: build
     runs-on: ubuntu-24.04
-    container: debian:trixie
     timeout-minutes: 15
     steps:
     - uses: actions/checkout@v7
-    # The cache entry is zstd-compressed; without zstd the restore would not find it.
-    - run: apt-get -o Acquire::Retries=5 update && apt-get -o Acquire::Retries=5 install -y --no-install-recommends zstd
-    - uses: actions/cache/restore@v6
-      with:
-        path: engine-bin
-        key: engine-bin-${{ github.run_id }}
-        fail-on-cache-miss: true
-    - run: tests/linux-audio/install-deps.sh
-    - name: Audio acceptance suite
-      run: tests/linux-audio/run.sh --bin engine-bin --out linux-audio-out --seconds "$CAPTURE_SECONDS"
-    # Captures are kept on failure and after a dropout retry (RETRIED marker).
+    - *build-deps
+    - *rust
+    - *node
+    - *rust-cache
+    - *build
+    # The binaries built above (glibc 2.39) run on Debian 13 (glibc 2.41) with its PipeWire 1.4.
+    - name: Audio acceptance suite (debian:trixie container)
+      run: |
+        summary_dir=$(dirname "$GITHUB_STEP_SUMMARY")
+        docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src \
+          -v "$summary_dir:$summary_dir" \
+          -e GITHUB_ACTIONS -e GITHUB_STEP_SUMMARY -e MIXYARD_AUDIO_STRICT -e CAPTURE_SECONDS \
+          debian:trixie bash -c 'tests/linux-audio/install-deps.sh &&
+            tests/linux-audio/run.sh --bin engine/pipeweaver/target/release --out linux-audio-out --seconds "$CAPTURE_SECONDS"'
     - uses: actions/upload-artifact@v6
       if: failure() || hashFiles('linux-audio-out/RETRIED') != ''
       with:
         name: linux-audio-pipewire-1-4
-        # The test tones are regenerated on every run; leave them out (captures stay).
         path: |
           linux-audio-out/
           !linux-audio-out/low.wav
