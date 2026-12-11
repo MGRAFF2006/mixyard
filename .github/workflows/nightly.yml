@@ -6,6 +6,8 @@ name: Nightly
   - cron: '30 2 * * *'
   workflow_dispatch: null
   workflow_call: null
+  # TEMPORARY: prove the nightly matrix on its introducing PR; removed before review.
+  pull_request: null
 permissions:
   contents: read
 concurrency:
