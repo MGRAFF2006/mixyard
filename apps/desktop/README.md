@@ -56,26 +56,19 @@ Install locked dependencies in both `apps/desktop` and `apps/web` before running
 `pnpm check` in the desktop directory; shared Node regressions resolve Vue from
 the web package. Hosted checks install both locks without downloading browsers.
 
-The hosted desktop workflows install ephemeral SDKs, build locked release shells,
-run the std-only native HTTP boundary tests on each OS, then generate unsigned
-packages. `tauri bundle --no-sign --no-binary-patching` preserves the previously
-qualified executable while generating packages; see the official
-[Tauri CLI](https://v2.tauri.app/reference/cli/). Each artifact is tied to HEAD,
-runner/SDK inventory, file size and SHA-256 in `package-manifest.json`.
-These are CI artifacts for qualification, not published releases.
+Pull-request CI (`consoles` job) runs `pnpm check`/`pnpm build` here and the
+std-only native HTTP boundary tests. The nightly `desktop-native` job builds the
+locked release shell on Ubuntu 24.04, runs the owned Xvfb/WebKit shared-console
+and runtime-survival harness in [`tests/desktop-native`](../../tests/desktop-native/README.md),
+and generates unsigned deb/AppImage packages with
+`tauri bundle --no-sign --no-binary-patching`; `packages.py` records their sizes
+and SHA-256 in `package-manifest.json`, uploaded with the job's results. These
+are CI checks, not published releases. Windows and macOS shell builds are not
+run until those platforms return to the roadmap.
 
-| Runner | Generated formats | Execution gate | Still unverified |
-| --- | --- | --- | --- |
-| Ubuntu 24.04 | deb, AppImage | Owned Xvfb/WebKit shared-console and runtime-survival harness | Physical SNI hosts, Wayland/X11 desktops, installation/upgrade/rollback, assistive technology |
-| Windows 2022 | MSI, NSIS exe | Native bridge tests; release compilation | Explorer/tray recovery, DPI/keyboard/accessibility, install/upgrade/uninstall |
-| macOS 14 | app, DMG | Native bridge tests; release compilation | Menu bar/Dock lifecycle, accessibility, install/upgrade, signing/notarization |
-
-A prepared workflow is not an executed pass. Current run results and raw evidence
-belong on the PR. Local verification can reuse compatible read-only dependencies;
-SDK/native builds must respect the task's disk budget. Native audio, hardware
-capture/render, gap-free runtime survival, physical presentation and mobile
-support are separate gates. See
-[the native harness](../../verification/desktop-native/README.md).
+Still unverified: physical SNI hosts, Wayland/X11 desktops, installation,
+upgrade and rollback, assistive technology, native audio, and gap-free runtime
+survival under load.
 
 The local loopback console session and the independent lifecycle diagnostics stay
 separate.

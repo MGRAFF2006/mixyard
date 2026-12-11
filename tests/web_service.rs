@@ -481,6 +481,42 @@ fn persistent_profiles_conflicts_and_all_edits_survive_restart() {
 }
 
 #[test]
+fn corrupt_profile_store_keeps_offline_tools_available_and_never_overwrites_corruption() {
+    let fixture = Fixture::new();
+    let service = fixture.start();
+    service.edit(
+        0,
+        json!({"kind":"save","id":null,"name":"Call","config":config()}),
+    );
+    drop(service);
+    let path = fixture.root.join("store/profiles.json");
+    let original = fs::read(&path).unwrap();
+    let corrupt = b"{broken-profile-preserve";
+    fs::write(&path, corrupt).unwrap();
+    let service = fixture.start();
+    // A broken store must not take the offline DSP tools down with it.
+    let preview = service.ok("/api/dsp/preview", json!({"config":{"name":"Fallback proof","format":{"sampleRateHz":48000,"channels":["mono"]},"effects":[{"name":"Gain","enabled":true,"effect":{"kind":"gain","gain":2,"invertPolarity":false}}]},"frames":2,"iterations":1,"bypassed":false,"signal":{"kind":"samples","samples":[0.125,-0.25]}}));
+    assert_eq!(preview["output"], json!([0.25, -0.5]));
+    assert_eq!(service.post("/api/profiles/read", json!({})).status, 500);
+    let edit = service.post(
+        "/api/profiles/edit",
+        json!({"expectedRevision":1,"edit":{"kind":"draft","config":config()}}),
+    );
+    assert_eq!(edit.status, 500);
+    assert_eq!(edit.json()["error"]["code"], "corrupt-store");
+    assert_eq!(fs::read(&path).unwrap(), corrupt);
+    assert!(!fixture.root.join("store/write.lock").exists());
+    assert!(!fixture.root.join("store/pending.json").exists());
+    drop(service);
+    fs::write(&path, &original).unwrap();
+    let recovered = fixture.start();
+    assert_eq!(
+        recovered.ok("/api/profiles/read", json!({}))["storeRevision"],
+        1
+    );
+}
+
+#[test]
 fn concurrent_writers_cannot_overwrite_each_other() {
     // Repeated fresh stores exercise the original creation race as well as replacement.
     for _ in 0..32 {
