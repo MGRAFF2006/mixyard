@@ -71,12 +71,11 @@ impl PrimaryWorker {
     ) -> Result<()> {
         let profile_path = config_path.join(format!("{}-profile.json", APP_NAME_ID));
         let mut first_run = true;
-        // Mixyard: the profile on disk still holds the previous session's device attachments and
-        // application assignments until the sanitised profile has been written back once. Every
-        // load until then (including retries while PipeWire is unavailable) drops them; after
-        // that, an engine reset (buffer size change, "restart audio", manager crash) keeps the
-        // current session's choices.
-        let mut forget_on_load = true;
+        // Mixyard: the profile is read from disk once, when the daemon starts. Every engine
+        // restart (buffer size change, "restart audio", manager crash, failed start) continues
+        // from the session's current profile in memory, so it keeps the session's choices and
+        // cannot bring back an older state from disk, even when saving fails.
+        let mut session_profile: Option<Profile> = None;
 
         'main: loop {
             let _ = self.manager_alive.send(false);
@@ -96,8 +95,15 @@ impl PrimaryWorker {
             }
 
             info!("[PrimaryWorker] Starting Primary Worker");
-            let profile = match self.load_profile(&profile_path, &mut forget_on_load) {
-                Ok(profile) => profile,
+            let profile = match &session_profile {
+                Some(profile) => Ok(profile.clone()),
+                None => self.load_profile(&profile_path),
+            };
+            let profile = match profile {
+                Ok(profile) => {
+                    session_profile = Some(profile.clone());
+                    profile
+                }
                 Err(e) => {
                     // Mixyard: never start (and later save) over a profile that could not be
                     // read or kept; stop the daemon so the failure is visible.
@@ -163,6 +169,7 @@ impl PrimaryWorker {
                                 self.update_status(&command_sender, false).await;
 
                                 if let Some(status) = &self.last_status {
+                                    session_profile = Some(status.audio.profile.clone());
                                     let _ = self.save_profile(&profile_path, &status.audio.profile);
                                 }
                                 let _ = command_sender.send(ManagerMessage::Quit).await;
@@ -188,10 +195,9 @@ impl PrimaryWorker {
                                 info!("[PrimaryWorker] Pipewire Manager stopped");
                                 let _ = self.manager_alive.send(false);
 
-                                // Mixyard: the restart loads the profile from disk, so save the
-                                // session's current state first; otherwise a detach made since
-                                // the last periodic save would be undone.
+                                // Mixyard: restart from the session's current state, and save it.
                                 if let Some(status) = &self.last_status {
+                                    session_profile = Some(status.audio.profile.clone());
                                     let _ = self.save_profile(&profile_path, &status.audio.profile);
                                 }
                                 continue 'main;
@@ -341,7 +347,7 @@ impl PrimaryWorker {
         self.last_status = Some(status);
     }
 
-    fn load_profile(&self, path: &PathBuf, forget_on_load: &mut bool) -> Result<Profile> {
+    fn load_profile(&self, path: &PathBuf) -> Result<Profile> {
         info!("[Profile] Loading from {:?}", path);
         // Mixyard: an unreadable profile is moved aside rather than overwritten later.
         let mut profile = read_profile(path)?;
@@ -366,16 +372,12 @@ impl PrimaryWorker {
 
         // Mixyard: attachments to real devices and application assignments last for one daemon
         // session. Starting the daemon (also after a crash) must not silently reconnect a
-        // microphone or speakers, or move applications; the user sets them up again. Write the
-        // result back at once, so no later load in this process can see the old choices; an
-        // engine reset within the session then keeps the new ones. This holds until Mixyard's
-        // consent and arming model replaces it.
-        if *forget_on_load {
-            profile.forget_session_choices();
-            match self.save_profile(path, &profile) {
-                Ok(()) => *forget_on_load = false,
-                Err(e) => warn!("[Profile] Unable to save the new session's profile: {}", e),
-            }
+        // microphone or speakers, or move applications; the user sets them up again. The result
+        // is written back at once, so the file no longer holds the old choices. This holds until
+        // Mixyard's consent and arming model replaces it.
+        profile.forget_session_choices();
+        if let Err(e) = self.save_profile(path, &profile) {
+            warn!("[Profile] Unable to save the new session's profile: {}", e);
         }
 
         Ok(profile)
