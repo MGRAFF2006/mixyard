@@ -296,21 +296,32 @@ fn deterministic_duplicate_observations_and_order() {
     );
 }
 
+fn peak_warnings(plan: &Plan) -> Vec<&str> {
+    plan.diagnostics
+        .iter()
+        .filter(|d| d.code == "peak-above-full-scale")
+        .map(|d| d.subject.as_str())
+        .collect()
+}
+
 #[test]
-fn headroom_counts_absent_sources_and_output_gain_no_normalization() {
+fn peak_above_full_scale_warns_counting_absent_sources_and_output_gain_no_normalization() {
     let (mut config, mut inventory) = example();
     let before = plan(&config, &inventory).unwrap();
     assert_eq!(output(&before, "speaker-c").peak_bound, 0.5);
+    assert!(peak_warnings(&before).is_empty());
     config
         .sends
         .iter_mut()
         .find(|send| send.source == "spotify" && send.mix == "record")
         .unwrap()
         .gain = 0.5;
+    // Absent sources still count: the bound is about what may play, not what does.
     inventory.sources.clear();
-    assert!(plan(&config, &inventory)
-        .unwrap_err()
-        .contains("lower this mix"));
+    let loud = plan(&config, &inventory).unwrap();
+    assert!(output(&loud, "record-input").peak_bound > 1.0);
+    assert_eq!(peak_warnings(&loud), ["mix:record", "output:record-input"]);
+    assert!(loud.sends.iter().all(|send| send.effective_gain == 0.0));
     config
         .mixes
         .iter_mut()
@@ -319,8 +330,9 @@ fn headroom_counts_absent_sources_and_output_gain_no_normalization() {
         .master
         .gain = 0.8;
     let result = plan(&config, &inventory).unwrap();
+    // Exactly full scale is not above it.
     assert_eq!(output(&result, "record-input").peak_bound, 1.0);
-    assert!(result.sends.iter().all(|send| send.effective_gain == 0.0));
+    assert!(peak_warnings(&result).is_empty());
     assert_eq!(output(&result, "speaker-c").peak_bound, 0.5);
     config
         .outputs
@@ -335,9 +347,41 @@ fn headroom_counts_absent_sources_and_output_gain_no_normalization() {
 }
 
 #[test]
+fn sends_boost_up_to_12_db_unclamped_and_only_warn() {
+    assert!((MAX_SEND_GAIN - 10f64.powf(12.0 / 20.0)).abs() < 1e-15);
+    let (mut config, inventory) = example();
+    let boosted = config
+        .sends
+        .iter_mut()
+        .find(|send| send.source == "vlc" && send.mix == "desk-b")
+        .unwrap();
+    boosted.gain = MAX_SEND_GAIN;
+    let result = plan(&config, &inventory).unwrap();
+    // The coefficient the audio core receives is the boost itself (x master 1).
+    assert_eq!(send(&result, "vlc", "desk-b").effective_gain, MAX_SEND_GAIN);
+    assert_eq!(output(&result, "speaker-b").peak_bound, MAX_SEND_GAIN);
+    assert_eq!(peak_warnings(&result), ["mix:desk-b", "output:speaker-b"]);
+    let above = f64::from_bits(MAX_SEND_GAIN.to_bits() + 1);
+    config
+        .sends
+        .iter_mut()
+        .find(|send| send.source == "vlc" && send.mix == "desk-b")
+        .unwrap()
+        .gain = above;
+    assert!(config.validate().unwrap_err().contains("+12 dB"));
+}
+
+#[test]
 fn invalid_gains_all_layers_and_converging_outputs_rejected() {
+    let above_send = f64::from_bits(MAX_SEND_GAIN.to_bits() + 1);
     for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.01, 1.01] {
         for layer in 0..3 {
+            // Sends may boost; masters and output gains attenuate only.
+            let invalid = if layer == 0 && invalid == 1.01 {
+                above_send
+            } else {
+                invalid
+            };
             let (mut config, _) = example();
             match layer {
                 0 => {

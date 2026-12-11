@@ -99,17 +99,18 @@ void mx_host_revoke(mx_host*);
  *    "outputs":[{"output":ID,"gain":G,"mute":B}]}
  * Arrays are optional, but the batch is not empty; gain and mute are required.
  * IDs are the request config's ids. Only admitted sends exist; none are created.
- * The whole resulting config is checked by the admitting planner: gains finite
- * in [0,1], each mix's master * sum(unmuted sends) <= 1, output peak <= 1.
+ * The whole resulting config is checked by the admitting planner: send gains
+ * finite in [0, 10^(12/20)] (+12 dB), mix master and output gains in [0,1]. A
+ * summed peak above 1 is allowed (a plan warning); nothing is limited.
  * MX_OK writes a new sequence (1, 2, ...). Errors write 0 and change nothing:
  * MX_INVALID (arguments, JSON, unknown/duplicate id, empty), MX_POLICY (range
- * or headroom), MX_INACTIVE (revoked host). Error text as in create.
+ * or other policy), MX_INACTIVE (revoked host). Error text as in create.
  * The graph owner adopts the newest batch at its next process call; batches
  * published in between are superseded. Every changed coefficient ramps
  * linearly over MAX(1, rate / 200) frames (5 ms at the host rate) from its
  * current value and then holds exactly the target: mute ends in exact 0.0 and
  * unmute ends exactly on the stored gain. Edges in one batch share one ramp,
- * so mix headroom holds on every frame. No lock/allocation/I/O on process. */
+ * so every frame lies between the old and the new state. No lock/allocation/I/O on process. */
 int mx_host_control_v1(mx_host*, const uint8_t* json, size_t length, uint64_t* sequence,
                        char* error, size_t error_capacity);
 /* Any thread, never concurrently with destroy. Newest control sequence that a successful process call used and

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Level } from './model.ts'
-defineProps<{ level: Level; label: string; disabled: boolean }>()
+withDefaults(defineProps<{ level: Level; label: string; disabled: boolean; max?: number }>(), { max: 1 })
 defineEmits<{ gain: [value: number]; mute: [value: boolean] }>()
 const db = (gain: number) => gain > 0 ? `${(20 * Math.log10(gain)).toFixed(1)} dB` : '−∞ dB'
 </script>
@@ -8,7 +8,7 @@ const db = (gain: number) => gain > 0 ? `${(20 * Math.log10(gain)).toFixed(1)} d
 <template>
   <div class="level-control" :class="{ muted: level.mute }">
     <div class="gain-line">
-      <input type="range" min="0" max="1" step="0.01" :value="level.gain" :disabled="disabled"
+      <input type="range" min="0" :max="max" step="0.01" :value="level.gain" :disabled="disabled"
         :aria-label="`${label} gain`" :aria-valuetext="`${(level.gain * 100).toFixed(0)} percent, ${db(level.gain)}`"
         @input="$emit('gain', Number(($event.target as HTMLInputElement).value))" />
       <output>{{ (level.gain * 100).toFixed(0) }}<small>%</small></output>

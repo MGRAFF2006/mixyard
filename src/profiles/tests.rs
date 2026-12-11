@@ -98,7 +98,7 @@ fn undo_validated_only_restores_fresh_revision_and_bounds_overflow() {
     let initial = first.draft.as_ref().unwrap().revision;
     let original = bytes(&store);
     let mut invalid = config();
-    invalid.sends[0].gain = 2.0;
+    invalid.sends[0].gain = 4.0; // above +12 dB
     assert_eq!(
         store.edit(1, Edit::Draft(invalid)).unwrap_err().code,
         "invalid-policy"
