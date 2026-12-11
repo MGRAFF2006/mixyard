@@ -4,7 +4,7 @@ export type Invoke = <T>(command: string, args?: Record<string, unknown>) => Pro
 export function desktopFetcher(invoke: Invoke): typeof fetch {
   return async (input, init) => {
     if (typeof input !== 'string' || !input.startsWith('/api/'))
-      throw new Error('Remote control is unsupported by this local desktop transport. Use an explicitly paired TLS client.')
+      throw new Error('This desktop transport only reaches the local console API.')
     const headers = new Headers(init?.headers)
     for (const key of headers.keys()) {
       if (key !== 'content-type' && key !== 'x-mixyard-token') throw new Error(`Desktop transport does not forward ${key} headers.`)

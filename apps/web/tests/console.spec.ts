@@ -47,8 +47,6 @@ async function gain(page: Page, label: string, value: string) {
 
 test('first run shows only local guidance and reachable import actions', async ({ page }) => {
   await mockApi(page, true); await start(page)
-  // Remote/device authority detail is only for hosts that supply management targets.
-  await expect(page.getByRole('region', { name: 'Management target' })).toHaveCount(0)
   await expect(page.getByText('Stored draft refreshed.')).toHaveCount(0)
   await expect(page.getByRole('heading', { name: 'Start with a configuration' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Open profiles' })).toHaveCount(0)
@@ -214,4 +212,27 @@ test('offline reconnect keeps local edits and blocks writes until a fresh read',
   await page.getByRole('button', { name: 'Refresh', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Save draft', exact: true })).toBeEnabled()
   await expect(page.getByRole('slider', { name: 'mic to Call gain', exact: true })).toHaveValue('0.37')
+})
+
+const unloadBlocked = (page: Page) => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })))
+for (const draft of [
+  { label: 'Delay observation frames', value: '4096' },
+  { label: 'Channel level (dB)', value: '-7' },
+]) test(`an unsaved ${draft.label} alone guards closing the console`, async ({ page }) => {
+  await mockApi(page); await start(page)
+  expect(await unloadBlocked(page)).toBe(false)
+  await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'Processing', exact: true }).click()
+  await page.getByLabel(draft.label, { exact: true }).fill(draft.value)
+  expect(await unloadBlocked(page)).toBe(true)
+})
+
+test('an inventory-only import guards closing after its paste field clears', async ({ page }) => {
+  await mockApi(page); await start(page)
+  expect(await unloadBlocked(page)).toBe(false)
+  await page.getByText('Import / export JSON', { exact: false }).click()
+  const inventory = readFileSync(new URL('../src/example-inventory.json', import.meta.url), 'utf8')
+  await page.getByLabel('Or paste inventory JSON', { exact: true }).fill(inventory)
+  await page.getByRole('button', { name: 'Import pasted inventory', exact: true }).click()
+  await expect(page.getByLabel('Or paste inventory JSON', { exact: true })).toHaveValue('')
+  expect(await unloadBlocked(page)).toBe(true)
 })

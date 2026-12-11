@@ -30,19 +30,13 @@ branch provides today.
   offline previews with real meters, block-budget measurements, impulse-response
   delay probing and per-channel compensation ([DSP](docs/dsp.md),
   [workbench](docs/dsp-web.md), [latency](docs/latency.md)).
-- **Situations.** Typed rules that pick a stored profile from explicit
-  observations (for example which headphones are connected), with explanations, settings
-  and guarded profile activation ([automation](docs/automation.md)).
 - **Headless runtime.** `mixyard-runtime serve` with current-user-only local
   IPC; CLI `status`, `events` and `shutdown`; read-only native device
-  inventory on Linux, Windows and macOS ([runtime](docs/runtime.md)).
-- **Network audio foundation.** Authenticated QUIC transport between paired
-  peers with directional permissions, packetization, bounded playout, PCM
-  codecs and RTT/queue telemetry ([network audio](docs/network-audio.md)).
+  inventory on Linux ([runtime](docs/runtime.md)).
 - **Desktop prototype.** Tauri/Vue shell that can attach read-only to a running
   local runtime and show a labelled demo ([desktop](apps/desktop/README.md)).
-- Platform adapter groundwork for Linux (PipeWire), Windows and macOS, with
-  synthetic and fixture-based verification ([native integration](docs/native-integration.md)).
+- Linux (PipeWire) adapter groundwork and a shared native engine, with
+  synthetic and fixture-based verification ([Linux adapter](adapters/linux/README.md)).
 
 ### Changed
 

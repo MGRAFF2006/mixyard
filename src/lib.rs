@@ -40,10 +40,6 @@
 //! an independent native runtime surviving UI closure; this crate has no UI deps.
 
 pub mod audio;
-#[cfg(feature = "desktop")]
-pub mod automation;
-#[cfg(feature = "desktop")]
-pub mod context;
 pub mod diagnostics;
 pub mod dsp;
 pub mod latency;

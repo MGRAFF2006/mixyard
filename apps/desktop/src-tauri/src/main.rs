@@ -4,7 +4,6 @@ mod connection;
 mod control_http;
 #[cfg(target_os = "macos")]
 mod macos_termination;
-mod paired;
 
 use connection::{Connection, ConnectionStatus};
 use serde::{Deserialize, Serialize};
@@ -86,49 +85,25 @@ fn resize_mixer(app: &tauri::AppHandle, compact: bool) -> tauri::Result<()> {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 struct SessionSummary {
-    device_id: Option<String>,
-    authority_id: Option<String>,
-    revision: Option<u64>,
-    display_name: String,
     connected: bool,
     epoch: u64,
 }
 
 #[tauri::command]
 fn update_tray_context(app: tauri::AppHandle, summary: SessionSummary) -> Result<(), String> {
-    // Display only. No tray action can write a profile, arm automation or mute audio.
-    for value in [&summary.device_id, &summary.authority_id] {
-        if value
-            .as_ref()
-            .is_some_and(|v| v.len() > 128 || v.chars().any(char::is_control))
-        {
-            return Err("Invalid session identity label".into());
-        }
-    }
-    if summary.display_name.len() > 200 || summary.display_name.chars().any(char::is_control) {
-        return Err("Invalid target display name".into());
-    }
+    // Display only. No tray action can write a profile or mute audio.
     if let Some(labels) = app.try_state::<TrayLabels>() {
-        let target = match (&summary.device_id, &summary.authority_id) {
-            (Some(device), Some(_)) => format!("Target: {} ({device})", summary.display_name),
-            _ => "Target: local service; identity unavailable".into(),
-        };
-        labels.target.set_text(target).map_err(|e| e.to_string())?;
         labels
             .status
             .set_text(format!(
-                "{} · stored intent · revision {} · session {}",
+                "Local service {} · stored intent · session {}",
                 if summary.connected {
-                    "Connected"
+                    "connected"
                 } else {
-                    "Disconnected"
+                    "disconnected"
                 },
-                summary
-                    .revision
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "unknown".into()),
                 summary.epoch
             ))
             .map_err(|e| e.to_string())?;
@@ -136,7 +111,6 @@ fn update_tray_context(app: tauri::AppHandle, summary: SessionSummary) -> Result
     Ok(())
 }
 struct TrayLabels {
-    target: MenuItem<tauri::Wry>,
     status: MenuItem<tauri::Wry>,
 }
 
@@ -251,13 +225,6 @@ fn create_tray(app: &tauri::App) -> tauri::Result<()> {
         false,
         None::<&str>,
     )?;
-    let target = MenuItem::with_id(
-        app,
-        "target",
-        "Target: no bound device session",
-        false,
-        None::<&str>,
-    )?;
     let profiles = MenuItem::with_id(
         app,
         "profiles",
@@ -293,7 +260,7 @@ fn create_tray(app: &tauri::App) -> tauri::Result<()> {
     let menu = Menu::with_items(
         app,
         &[
-            &target, &status, &open, &compact, &profiles, &mute, &close, &separator, &stop, &quit,
+            &status, &open, &compact, &profiles, &mute, &close, &separator, &stop, &quit,
         ],
     )?;
     TrayIconBuilder::with_id("mixyard-tray")
@@ -336,7 +303,7 @@ fn create_tray(app: &tauri::App) -> tauri::Result<()> {
             }
         })
         .build(app)?;
-    app.manage(TrayLabels { target, status });
+    app.manage(TrayLabels { status });
     Ok(())
 }
 
@@ -344,13 +311,6 @@ fn main() {
     let app = tauri::Builder::default()
         .setup(|app| {
             app.manage(Connection::new()?);
-            app.manage(Arc::new(mixyard_desktop_control::Paired::new(
-                mixyard_desktop_control::PlatformVault::open(
-                    app.path()
-                        .app_local_data_dir()
-                        .map_err(|_| "Desktop app data directory unavailable".to_string()),
-                ),
-            )));
             let port = std::env::var("MIXYARD_WEB_PORT")
                 .unwrap_or_else(|_| "6499".into())
                 .parse::<u16>()?;
@@ -396,15 +356,6 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             console_request,
-            paired::paired_list,
-            paired::paired_pair,
-            paired::paired_prepare_open,
-            paired::paired_cancel_open,
-            paired::paired_open,
-            paired::paired_request,
-            paired::paired_disconnect,
-            paired::paired_forget,
-            paired::paired_revoke,
             set_compact,
             update_tray_context,
             shell_status,

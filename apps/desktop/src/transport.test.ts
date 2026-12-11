@@ -23,12 +23,12 @@ test('native fetch preserves serialized precision and conflict status without re
   assert.deepEqual(calls, [{ command: 'console_request', args: { request: { path: '/api/dsp/delay', method: 'POST', body, token: 'a'.repeat(64) } } }])
 })
 
-test('native fetch rejects remote origins and bearer credentials before native code', async () => {
+test('native fetch rejects other origins, non-API paths and bearer credentials before native code', async () => {
   let calls = 0
   const invoke: Invoke = async () => { calls++; throw new Error('unexpected native operation') }
   const fetcher = desktopFetcher(invoke)
-  await assert.rejects(fetcher('https://host/api/status'), /Remote control is unsupported/)
-  await assert.rejects(fetcher('/control/request'), /Remote control is unsupported/)
+  await assert.rejects(fetcher('https://host/api/status'), /only reaches the local console API/)
+  await assert.rejects(fetcher('/control/request'), /only reaches the local console API/)
   await assert.rejects(fetcher('/api/status', { headers: { Authorization: 'Bearer secret' } }), /does not forward authorization/)
   assert.equal(calls, 0)
 })

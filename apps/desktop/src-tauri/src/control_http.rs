@@ -122,9 +122,6 @@ fn remaining(deadline: Instant) -> Result<Duration, String> {
 }
 
 fn validate(request: &Request) -> Result<(), String> {
-    if request.path.starts_with("/control/") {
-        return Err("Remote control requires an explicitly paired TLS transport; this desktop connection supports the local console only".into());
-    }
     let session = request.path == "/api/session" && request.method == "GET";
     let allowed = matches!(
         request.path.as_str(),
@@ -136,17 +133,6 @@ fn validate(request: &Request) -> Result<(), String> {
             | "/api/dsp/preview"
             | "/api/dsp/validate"
             | "/api/dsp/delay"
-            | "/api/automation/validate"
-            | "/api/automation/evaluate"
-            | "/api/automation/context"
-            | "/api/automation/settings/read"
-            | "/api/automation/settings/write"
-            | "/api/automation/arm"
-            | "/api/automation/manual"
-            | "/api/automation/status"
-            | "/api/automation/disarm"
-            | "/api/automation/live"
-            | "/api/automation/review"
     );
     if !session && !(allowed && request.method == "POST") {
         return Err("Desktop console route or method is not permitted".into());

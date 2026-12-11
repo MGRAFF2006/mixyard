@@ -215,7 +215,7 @@ There are two deterministic scenarios: one second of a gain/EQ/compressor/echo/s
 
 A report is `unmeasured` if no measurable blocks/timer durations exist; absent measurements are never passes. Otherwise it labels observed within-budget blocks or exceeded observed live budget, retaining the chain and complete offline output in both cases. A future UI should start unmeasured, show time **versus that block's frames/rate duration**, misses and context, and explain that sustained slower-than-input processing cannot promise uninterrupted live delivery. These synthetic measurements do not qualify hard realtime scheduling, native callbacks, devices, endurance, physical quality or another host/format/chain. A larger block does not make a sustained throughput deficit disappear.
 
-The `dsp.yml` workflow runs output/allocation tests and the release render on Linux, Windows and macOS, retaining PCM/timing artifacts. A timing miss is evidence to report, not a failed rendering algorithm or permission to omit a feature. Required remote checks and independent exact-HEAD review remain separate merge gates.
+CI runs the output/allocation tests on every pull request; the nightly workflow runs them on Linux, Windows and macOS and runs the release render (`dsp-render` job), retaining PCM/timing artifacts. A timing miss is evidence to report, not a failed rendering algorithm or permission to omit a feature. Required remote checks and independent exact-HEAD review remain separate merge gates.
 
 ## Verification and remaining implementation
 

@@ -186,7 +186,7 @@ silent and rejected calls, including Float64 and every signed codec; it is a
 heap-behavior check, not a realtime benchmark.
 
 These are actual **core sample-processing** results. The synthetic analyzer
-self-check in [verification/README.md](../verification/README.md) separately tests
+self-check in [tests/oracles](../tests/oracles/README.md) separately tests
 its oracle. Neither proves that an external consumer received virtual microphone
 PCM, native producer-crash silence, independent device-clock stability, end-to-end
 latency, dropout freedom or the quality/endurance release gates.
