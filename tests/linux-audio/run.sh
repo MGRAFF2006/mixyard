@@ -70,6 +70,8 @@ for side in ("sources", "targets"):
                 print(d["description"]["id"])' "$1"
 }
 pw_id() { pwh nodes --prop "node.name=$1" | json_get nodes.0.id; }
+# object.serial never repeats in a PipeWire session, so a new serial means a new node.
+pw_serial() { pwh nodes --prop "node.name=$1" 2> /dev/null | json_get nodes.0.serial 2> /dev/null; }
 
 daemon_start() {
   "$BIN/mixyard-daemon" --background > "$CASE_OUT/daemon-$1.log" 2>&1 &
@@ -302,9 +304,22 @@ check "explicit attach links Speakers into ci_hw_sink" hw_sink_linked attach
 retry_once "attached ci_hw_sink plays Music at volume 50" capture_level ci_hw_sink hw-sink --expect "$LOW=$(gain 50)"
 # An engine reset (as from a buffer-size change) stays in the same session:
 # the attachment must come back.
+MUSIC_SERIAL=$(pw_serial mixyard_music)
+[ -n "$MUSIC_SERIAL" ] || fail "no object.serial for mixyard_music before the reset"
 curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio.json"
 check "engine reset accepted" grep -q '"Ok"' "$CASE_OUT/reset-audio.json"
-sleep 4 # the daemon waits 2 s before restarting the engine
+# The daemon waits 2 s before restarting the engine; allow up to 15 s.
+recreated() {
+  local serial
+  for _ in $(seq 60); do
+    serial=$(pw_serial mixyard_music)
+    [ -n "$serial" ] && [ "$serial" != "$MUSIC_SERIAL" ] && return 0
+    sleep 0.25
+  done
+  echo "mixyard_music serial before $MUSIC_SERIAL, now ${serial:-none}" >&2
+  return 1
+}
+check "engine reset recreates mixyard_music" recreated
 wait_node mixyard_music > /dev/null || fail "mixyard_music not back after the reset"
 sleep 1
 check "attachment survives an engine reset" hw_sink_linked reset

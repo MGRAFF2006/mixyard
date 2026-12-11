@@ -22,7 +22,7 @@ repository only, never to Pipeweaver.
 
 | Area | Today | Not yet |
 | --- | --- | --- |
-| Linux audio engine | Virtual inputs and outputs on your PipeWire session, two mixes (A/B), volume and mute per source and per output, mix-minus routing, built-in filters, a web UI on `127.0.0.1` and a CLI | Microphone consent and output arming, more than two mixes, an access token for the local API |
+| Linux audio engine | Virtual inputs and outputs on your PipeWire session, two mixes (A/B), volume and mute per source, mute per output, mix-minus routing, a web UI on `127.0.0.1` and a CLI | Microphone consent and output arming, more than two mixes, an access token for the local API |
 | Routing setups | Define sources, mixes, sends and outputs in JSON; validate them and plan them against a device inventory; explain why each route was or wasn't planned | Applying such a plan to the engine |
 | Web console | Edit and save routing drafts, manage named profiles, inspect plans in the browser on your own machine | Controlling live audio (use the engine's UI for that); access from other machines |
 | Audio processing | Gain, EQ (biquads), delay, compressor, expander, FIR and channel matrices, previewed offline with real meters and latency measurement | Processing live audio |
@@ -52,8 +52,8 @@ cargo build --locked --release
 The daemon adds Mixyard's virtual devices to your PipeWire session and opens
 its UI at `http://127.0.0.1:6498`. It starts without any of your real devices
 and never changes your default output or input (if you have no other audio
-device at all, your desktop may still pick a Mixyard device as the default). Stopping it (Ctrl-C) removes
-everything it created. Details: [engine/README.md](engine/README.md).
+device at all, your desktop may still pick a Mixyard device as the default).
+Stopping it (Ctrl-C) removes everything it created. Details: [engine/README.md](engine/README.md).
 
 ### Web console
 
@@ -108,7 +108,8 @@ and [runtime](docs/runtime.md) for details.
 | [`adapters/`](adapters) | The earlier [Linux](adapters/linux/README.md) (PipeWire) adapter and native [engine](adapters/engine) C ABI, to be retired (see the [roadmap](docs/ROADMAP.md)) |
 | [`tests/`](tests) | Integration tests, independent policy and PCM [oracles](tests/oracles/README.md), desktop check crates, and the headless [Linux audio suite](tests/linux-audio/README.md) for the engine |
 
-Design documents live in [`docs/`](docs): start with [STATUS](docs/STATUS.md)
+Design documents live in [`docs/`](docs): start with the
+[roadmap](docs/ROADMAP.md), the [foundation decision](docs/foundation-decision.md)
 and the [web service contract](docs/web-service.md).
 
 ## Contributing
