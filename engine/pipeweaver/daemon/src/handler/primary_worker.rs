@@ -70,12 +70,15 @@ impl PrimaryWorker {
     ) {
         let profile_path = config_path.join(format!("{}-profile.json", APP_NAME_ID));
         let mut first_run = true;
+        // Mixyard: the profile on disk still holds the previous session's device attachments and
+        // application assignments until the sanitised profile has been written back once. Every
+        // load until then (including retries while PipeWire is unavailable) drops them; after
+        // that, an engine reset (buffer size change, "restart audio", manager crash) keeps the
+        // current session's choices.
+        let mut forget_on_load = true;
 
         'main: loop {
             let _ = self.manager_alive.send(false);
-            // Mixyard: true only for the first load after the daemon process started. An engine
-            // reset (buffer size change, "restart audio", manager crash) is the same session.
-            let session_start = first_run;
 
             if !first_run {
                 // We need to wait a couple of seconds to make sure the teardown is complete
@@ -92,7 +95,7 @@ impl PrimaryWorker {
             }
 
             info!("[PrimaryWorker] Starting Primary Worker");
-            let profile = self.load_profile(&profile_path, session_start);
+            let profile = self.load_profile(&profile_path, &mut forget_on_load);
 
             // Used to pass messages into the Pipewire Manager
             let (command_sender, command_receiver) = mpsc::channel(32);
@@ -315,7 +318,7 @@ impl PrimaryWorker {
         self.last_status = Some(status);
     }
 
-    fn load_profile(&self, path: &PathBuf, session_start: bool) -> Profile {
+    fn load_profile(&self, path: &PathBuf, forget_on_load: &mut bool) -> Profile {
         info!("[Profile] Loading from {:?}", path);
         let mut profile = match File::open(path) {
             Ok(reader) => {
@@ -354,11 +357,16 @@ impl PrimaryWorker {
 
         // Mixyard: attachments to real devices and application assignments last for one daemon
         // session. Starting the daemon (also after a crash) must not silently reconnect a
-        // microphone or speakers, or move applications; the user sets them up again. An engine
-        // reset within the session keeps them. This holds until Mixyard's consent and arming
-        // model replaces it.
-        if session_start {
+        // microphone or speakers, or move applications; the user sets them up again. Write the
+        // result back at once, so no later load in this process can see the old choices; an
+        // engine reset within the session then keeps the new ones. This holds until Mixyard's
+        // consent and arming model replaces it.
+        if *forget_on_load {
             profile.forget_session_choices();
+            match self.save_profile(path, &profile) {
+                Ok(()) => *forget_on_load = false,
+                Err(e) => warn!("[Profile] Unable to save the new session's profile: {}", e),
+            }
         }
 
         profile
