@@ -130,7 +130,11 @@ jobs:
       if: failure()
       with:
         name: linux-audio-pipewire-1-0
-        path: linux-audio-out/
+        # The test tones are regenerated on every run; leave them out (captures stay).
+        path: |
+          linux-audio-out/
+          !linux-audio-out/low.wav
+          !linux-audio-out/high.wav
         retention-days: 14
 
   audio-pipewire-1-4:
@@ -153,5 +157,9 @@ jobs:
       if: failure()
       with:
         name: linux-audio-pipewire-1-4
-        path: linux-audio-out/
+        # The test tones are regenerated on every run; leave them out (captures stay).
+        path: |
+          linux-audio-out/
+          !linux-audio-out/low.wav
+          !linux-audio-out/high.wav
         retention-days: 14

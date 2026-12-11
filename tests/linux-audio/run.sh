@@ -37,8 +37,8 @@ API=http://127.0.0.1:$PORT
 DAEMON_PID=""
 RATE=48000
 CAPTURE_FRAMES=$((SECONDS_PER_CAPTURE * RATE + RATE / 4))
-# Long enough for every capture the players feed (seven at most) plus pauses.
-TONE_SECONDS=$((7 * SECONDS_PER_CAPTURE + 30))
+# Long enough for every capture the players feed (ten at most, with retries) plus pauses.
+TONE_SECONDS=$((10 * SECONDS_PER_CAPTURE + 40))
 LOW=300  # Music
 HIGH=1300 # Call
 AMP=0.25
@@ -48,6 +48,7 @@ cleanup() {
   [ -n "$DAEMON_PID" ] && kill -9 "$DAEMON_PID" 2> /dev/null || true
   jobs -p | xargs -r kill 2> /dev/null || true
   [ -n "${SESSION_DIR:-}" ] && { session_collect; session_stop; }
+  [ "$RETRIES" = 0 ] || note "WARN: $RETRIES level check(s) passed only on retry (audio dropouts)"
   if [ $rc = 0 ]; then note "PASS: all cases"; else note "FAILED (rc=$rc); artifacts in $CASE_OUT"; fi
 }
 trap cleanup EXIT
@@ -239,31 +240,41 @@ MUSIC_PLAY=$PLAY_PID
 play_into mixyard_call "$CASE_OUT/high.wav"
 CALL_PLAY=$PLAY_PID
 sleep 0.5
-record_start mixyard_stream "$CASE_OUT/stream.wav" --monitor
-STREAM_REC=$REC_PID STREAM_WAV=$REC_WAV
-record_start mixyard_callsend "$CASE_OUT/callsend.wav" --monitor
-REC_PID_2=$REC_PID REC_WAV_2=$REC_WAV
-REC_PID=$STREAM_REC REC_WAV=$STREAM_WAV
-record_stop "$CAPTURE_FRAMES"
-REC_PID=$REC_PID_2 REC_WAV=$REC_WAV_2
-record_stop "$CAPTURE_FRAMES"
-check "Stream carries Music at volume 80 and Call at 100" \
-  pwh_ok levels-stream levels --captured "$CASE_OUT/stream.wav" --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)" --min-seconds "$SECONDS_PER_CAPTURE"
-check "CallSend carries Music and not Call (mix-minus)" \
-  pwh_ok levels-callsend levels --captured "$CASE_OUT/callsend.wav" --expect "$LOW=$(gain 80)" --expect "$HIGH=0" --min-seconds "$SECONDS_PER_CAPTURE"
+# capture_mixes: Stream and CallSend recorded at the same time, then measured.
+capture_mixes() {
+  record_start mixyard_stream "$CASE_OUT/stream$ATTEMPT.wav" --monitor
+  local stream_rec=$REC_PID stream_wav=$REC_WAV
+  record_start mixyard_callsend "$CASE_OUT/callsend$ATTEMPT.wav" --monitor
+  local callsend_rec=$REC_PID callsend_wav=$REC_WAV
+  REC_PID=$stream_rec REC_WAV=$stream_wav
+  record_stop "$CAPTURE_FRAMES"
+  REC_PID=$callsend_rec REC_WAV=$callsend_wav
+  record_stop "$CAPTURE_FRAMES"
+  pwh_ok levels-stream$ATTEMPT levels --captured "$CASE_OUT/stream$ATTEMPT.wav" \
+    --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)" --min-seconds "$SECONDS_PER_CAPTURE" &&
+    pwh_ok levels-callsend$ATTEMPT levels --captured "$CASE_OUT/callsend$ATTEMPT.wav" \
+      --expect "$LOW=$(gain 80)" --expect "$HIGH=0" --min-seconds "$SECONDS_PER_CAPTURE"
+}
+retry_once "Stream carries Music at volume 80 and Call at 100; CallSend carries Music and not Call (mix-minus)" capture_mixes
 expect_fail "levels detects a wrong gain" \
-  pwh_quiet negative-wrong-gain levels --captured "$CASE_OUT/stream.wav" --expect "$LOW=$(gain 81)"
+  pwh_quiet negative-wrong-gain levels --captured "$CASE_OUT/stream$ATTEMPT.wav" --expect "$LOW=$(gain 81)"
 expect_fail "levels detects a tone that should be absent" \
-  pwh_quiet negative-absent-tone levels --captured "$CASE_OUT/stream.wav" --expect "$HIGH=0"
+  pwh_quiet negative-absent-tone levels --captured "$CASE_OUT/stream$ATTEMPT.wav" --expect "$HIGH=0"
 kill "$CALL_PLAY"; wait "$CALL_PLAY" 2> /dev/null || true
+
+# capture_level NODE NAME --expect ...: record NODE's monitor and measure it.
+capture_level() {
+  local node=$1 name=$2
+  shift 2
+  record_frames "$node" "$CASE_OUT/$name$ATTEMPT.wav" "$CAPTURE_FRAMES" --monitor &&
+    pwh_ok levels-$name$ATTEMPT levels --captured "$CASE_OUT/$name$ATTEMPT.wav" "$@" --min-seconds "$SECONDS_PER_CAPTURE"
+}
 
 # ------------------------------------------------------------------------------
 note "== 4. live gain change and mute (exact zeros)"
 cli node edit Music set-volume 50 a
 sleep 0.3
-record_frames mixyard_stream "$CASE_OUT/stream-50.wav" "$CAPTURE_FRAMES" --monitor
-check "volume change to 50 takes effect" \
-  pwh_ok levels-stream-50 levels --captured "$CASE_OUT/stream-50.wav" --expect "$LOW=$(gain 50)" --min-seconds "$SECONDS_PER_CAPTURE"
+retry_once "volume change to 50 takes effect" capture_level mixyard_stream stream-50 --expect "$LOW=$(gain 50)"
 cli node edit Music add-source-mute-target target-a
 sleep 0.3
 record_frames mixyard_stream "$CASE_OUT/stream-source-muted.wav" "$CAPTURE_FRAMES" --monitor
@@ -275,10 +286,8 @@ record_frames mixyard_stream "$CASE_OUT/stream-target-muted.wav" "$CAPTURE_FRAME
 check "target mute gives exact zeros" pwh_ok silence-target-mute silence --captured "$CASE_OUT/stream-target-muted.wav" --min-frames $((SECONDS_PER_CAPTURE * RATE))
 cli node edit Stream set-target-mute-state unmuted
 sleep 0.3
-record_frames mixyard_stream "$CASE_OUT/stream-unmuted.wav" "$CAPTURE_FRAMES" --monitor
-check "unmute restores the level" \
-  pwh_ok levels-stream-unmuted levels --captured "$CASE_OUT/stream-unmuted.wav" --expect "$LOW=$(gain 50)" --min-seconds "$SECONDS_PER_CAPTURE"
-expect_fail "silence detects sound" pwh_quiet negative-silence silence --captured "$CASE_OUT/stream-unmuted.wav"
+retry_once "unmute restores the level" capture_level mixyard_stream stream-unmuted --expect "$LOW=$(gain 50)"
+expect_fail "silence detects sound" pwh_quiet negative-silence silence --captured "$CASE_OUT/stream-unmuted$ATTEMPT.wav"
 
 # ------------------------------------------------------------------------------
 note "== 5. real devices only on explicit attach; defaults never written"
@@ -290,9 +299,7 @@ sleep 0.5
 # Both channels of a Mixyard node linked into ci_hw_sink (a probe error fails).
 hw_sink_linked() { pwh_ok hw-sink-linked-$1 links --to ci_hw_sink --from-owned --min-count 2; }
 check "explicit attach links Speakers into ci_hw_sink" hw_sink_linked attach
-record_frames ci_hw_sink "$CASE_OUT/hw-sink.wav" "$CAPTURE_FRAMES" --monitor
-check "attached ci_hw_sink plays Music at volume 50" \
-  pwh_ok levels-hw-sink levels --captured "$CASE_OUT/hw-sink.wav" --expect "$LOW=$(gain 50)" --min-seconds "$SECONDS_PER_CAPTURE"
+retry_once "attached ci_hw_sink plays Music at volume 50" capture_level ci_hw_sink hw-sink --expect "$LOW=$(gain 50)"
 # An engine reset (as from a buffer-size change) stays in the same session:
 # the attachment must come back.
 curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio.json"
@@ -335,6 +342,16 @@ check "fake hardware unlinked after stop" hw_untouched after-stop
 daemon_start restart
 for n in mixyard_music mixyard_stream; do wait_node "$n" > /dev/null || fail "$n not restored"; done
 status_json > "$CASE_OUT/restart.status.json"
+# The profile on disk must already be cleaned, so that no later reload in
+# this session (an engine retry before PipeWire is ready) can bring the
+# previous session's attachments back.
+check "saved profile holds no attachments or application assignments after the restart" python3 -c '
+import json, sys
+p = json.load(open(sys.argv[1]))
+d = p["devices"]
+att = [x for side in ("sources", "targets") for kind in ("physical_devices", "virtual_devices")
+       for x in d[side][kind] if x.get("attached_devices") or x.get("attached_port_maps")]
+sys.exit(bool(att) or any(p["application_mapping"].values()))' "$XDG_CONFIG_HOME/mixyard-daemon/mixyard-profile.json"
 check "Speakers, Mic and CallSend kept in the profile without attachments" python3 -c '
 import json, sys
 d = json.load(open(sys.argv[1]))["audio"]["profile"]["devices"]

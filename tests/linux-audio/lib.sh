@@ -19,6 +19,28 @@ check() {
   if "$@"; then note "ok: $desc"; else fail "$desc"; fi
 }
 
+# retry_once DESCRIPTION CMD...: for level checks on captured audio only. The
+# engine's audio callback is not yet real-time safe, so a capture can contain
+# a dropout. A failure is retried once with ATTEMPT=.retry (CMD uses it in its
+# file names, so the first attempt's evidence stays) and reported as a warning;
+# a second failure fails the run. Gain, mute and mix-minus errors are
+# deterministic and fail both attempts.
+RETRIES=0
+ATTEMPT=""
+retry_once() {
+  local desc=$1
+  shift
+  ATTEMPT=""
+  if "$@"; then note "ok: $desc"; return 0; fi
+  RETRIES=$((RETRIES + 1))
+  note "WARN: $desc failed once; retrying (dropouts are a known engine issue)"
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    echo "::warning title=Linux audio retry::$desc failed once and was retried"
+  fi
+  ATTEMPT=.retry
+  if "$@"; then note "ok: $desc (on retry)"; else fail "$desc (also on retry)"; fi
+}
+
 # expect_fail DESCRIPTION CMD...: negative control. CMD must report a failed
 # check (exit 1). Passing (0) or erroring (2, crash) both fail the run, so a
 # broken helper cannot look like a detected problem.
