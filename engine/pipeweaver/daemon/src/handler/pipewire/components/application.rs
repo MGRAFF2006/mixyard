@@ -11,6 +11,14 @@ use std::collections::HashMap;
 use ulid::Ulid;
 
 type Target = Option<Option<NodeTarget>>;
+
+/// Mixyard: moving an application stream means writing its target into PipeWire's `default`
+/// metadata, and WirePlumber remembers that target across restarts (restore-stream), so a later
+/// stream can land in a Mixyard node after Mixyard has dropped its device attachments. Until
+/// Mixyard routes applications without persistent metadata, it does not move them: users pick a
+/// Mixyard device in their system mixer instead.
+const ALLOW_APPLICATION_ROUTING: bool = false;
+const APPLICATION_ROUTING_DISABLED: &str = "Moving applications is disabled in this Mixyard version; choose a Mixyard device in your system's sound settings instead";
 pub(crate) trait ApplicationManagement {
     async fn set_application_target(&mut self, def: AppDefinition, target: Ulid) -> Result<()>;
     async fn clear_application_target(&mut self, def: AppDefinition) -> Result<()>;
@@ -31,6 +39,9 @@ pub(crate) trait ApplicationManagement {
 
 impl ApplicationManagement for PipewireManager {
     async fn set_application_target(&mut self, def: AppDefinition, target: Ulid) -> Result<()> {
+        if !ALLOW_APPLICATION_ROUTING {
+            bail!(APPLICATION_ROUTING_DISABLED);
+        }
         // Perform Validation on the Target
         if let Some(target) = self.get_application_type_from_node(target) {
             if target != def.device_type {
@@ -66,6 +77,9 @@ impl ApplicationManagement for PipewireManager {
     }
 
     async fn clear_application_target(&mut self, def: AppDefinition) -> Result<()> {
+        if !ALLOW_APPLICATION_ROUTING {
+            bail!(APPLICATION_ROUTING_DISABLED);
+        }
         let map = &mut self.profile.application_mapping[def.device_type];
         if let Some(app) = map.get_mut(&def.process) {
             app.remove(&def.name);
@@ -86,6 +100,9 @@ impl ApplicationManagement for PipewireManager {
     }
 
     async fn set_application_transient_target(&mut self, id: u32, target: Ulid) -> Result<()> {
+        if !ALLOW_APPLICATION_ROUTING {
+            bail!(APPLICATION_ROUTING_DISABLED);
+        }
         if let Some(node) = self.application_nodes.get(&id) {
             if let Some(target) = self.get_application_type_from_node(target) {
                 if target != get_application_type(node.node_class) {
@@ -104,6 +121,9 @@ impl ApplicationManagement for PipewireManager {
     }
 
     async fn clear_application_transient_target(&mut self, id: u32) -> Result<()> {
+        if !ALLOW_APPLICATION_ROUTING {
+            bail!(APPLICATION_ROUTING_DISABLED);
+        }
         // We need to force this transient target back to the default output
         if self.application_nodes.contains_key(&id) {
             let message = ClearApplicationTarget(id);

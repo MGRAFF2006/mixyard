@@ -23,6 +23,10 @@ use std::sync::mpsc;
 use std::time::Duration;
 use ulid::Ulid;
 
+/// Mixyard: writing `target.node` / `target.object` for a stream makes WirePlumber remember it
+/// across restarts, so the engine does not write them at all in this version.
+const ALLOW_STREAM_TARGET_WRITES: bool = false;
+
 pub(crate) struct FilterData {
     pub callback: Box<dyn FilterHandler>,
 }
@@ -198,6 +202,11 @@ impl PipewireManager {
     }
 
     fn set_application_target(&mut self, app_id: u32, target: Ulid) -> Result<()> {
+        // Mixyard: never write stream targets into the `default` metadata (see the daemon's
+        // ALLOW_APPLICATION_ROUTING). This also stops re-sends for remembered assignments.
+        if !ALLOW_STREAM_TARGET_WRITES {
+            bail!("Writing application targets is disabled in this Mixyard version");
+        }
         let (pw_id, object_serial) = {
             let store = self.store.borrow();
             if let Some(target) = store.managed_node_get(target) {
@@ -229,6 +238,9 @@ impl PipewireManager {
     }
 
     fn clear_application_target(&mut self, app_id: u32) -> Result<()> {
+        if !ALLOW_STREAM_TARGET_WRITES {
+            bail!("Writing application targets is disabled in this Mixyard version");
+        }
         let mut store = self.store.borrow_mut();
 
         // This should (in theory) route a target to the default
