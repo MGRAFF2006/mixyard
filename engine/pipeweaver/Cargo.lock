@@ -2048,6 +2048,7 @@ dependencies = [
  "interprocess",
  "json-patch",
  "ksni",
+ "libc",
  "lilv-sys",
  "log",
  "log-panics",

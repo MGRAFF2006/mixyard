@@ -1,8 +1,7 @@
 mod cli;
 
-use anyhow::{Error, Result, bail};
+use anyhow::{Result, bail};
 use clap::Parser;
-use directories::BaseDirs;
 use pipeweaver_ipc::client::Client;
 use pipeweaver_ipc::clients::ipc::IPCClient;
 use pipeweaver_ipc::clients::web::WebClient;
@@ -11,11 +10,7 @@ use pipeweaver_ipc::commands::{
 };
 use pipeweaver_shared::{AppDefinition, FilterProperty, FilterValue};
 use std::path::PathBuf;
-use std::{env, fs};
 use ulid::Ulid;
-
-const APP_NAME: &str = "Mixyard";
-const APP_NAME_ID: &str = "mixyard";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -243,19 +238,7 @@ fn handle_daemon_command(_: &DaemonStatus, cmd: cli::DaemonCommands) -> Result<D
 }
 
 pub fn get_socket_path() -> Result<PathBuf> {
-    let path = BaseDirs::new()
-        .and_then(|base| base.runtime_dir().map(|p| p.to_path_buf()))
-        .map(Ok::<PathBuf, Error>)
-        .unwrap_or_else(|| {
-            let tmp_dir = env::temp_dir().join(APP_NAME);
-            if !tmp_dir.exists() {
-                fs::create_dir_all(&tmp_dir)?;
-            }
-            Ok(tmp_dir)
-        })?;
-
-    let socket_path = path.join(format!("{}.socket", APP_NAME_ID));
-    Ok(socket_path)
+    pipeweaver_ipc::socket_path::socket_path()
 }
 
 fn get_node_id_by_name(status: &DaemonStatus, name: &str) -> Result<Ulid> {

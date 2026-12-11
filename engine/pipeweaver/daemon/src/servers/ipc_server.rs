@@ -1,16 +1,16 @@
 use crate::handler::packet::{Messenger, handle_packet};
 use crate::servers::http_server::PatchEvent;
-use crate::{APP_NAME, APP_NAME_ID, Stop};
-use anyhow::{Error, Result};
-use directories::BaseDirs;
+use crate::{APP_NAME, Stop};
+use anyhow::{Context, Result, bail};
 use interprocess::local_socket::tokio::prelude::{LocalSocketListener, LocalSocketStream};
 use interprocess::local_socket::traits::tokio::{Listener, Stream};
 use interprocess::local_socket::{GenericFilePath, ListenerOptions, ToFsName};
 use log::{debug, info, warn};
 use pipeweaver_ipc::clients::ipc::Socket;
 use pipeweaver_ipc::commands::{DaemonCommand, DaemonRequest, DaemonResponse};
+use std::fs;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::{env, fs};
 use tokio::select;
 use tokio::sync::broadcast::Sender;
 use tokio::sync::watch;
@@ -31,19 +31,36 @@ impl std::fmt::Display for ErrorState {
 impl std::error::Error for ErrorState {}
 
 pub fn get_socket_path() -> Result<PathBuf> {
-    let path = BaseDirs::new()
-        .and_then(|base| base.runtime_dir().map(|p| p.to_path_buf()))
-        .map(Ok::<PathBuf, Error>)
-        .unwrap_or_else(|| {
-            let tmp_dir = env::temp_dir().join(APP_NAME);
-            if !tmp_dir.exists() {
-                fs::create_dir_all(&tmp_dir)?;
-            }
-            Ok(tmp_dir)
-        })?;
+    pipeweaver_ipc::socket_path::socket_path()
+}
 
-    let socket_path = path.join(format!("{}.socket", APP_NAME_ID));
-    Ok(socket_path)
+/// Mixyard: create the socket's directory as 0700 and refuse one that another user owns, so no
+/// other local user can connect to the control socket or plant one in its place.
+fn prepare_socket_dir(socket_path: &Path) -> Result<()> {
+    let dir = socket_path
+        .parent()
+        .context("IPC socket path has no parent directory")?;
+    match fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e).with_context(|| format!("Cannot create {}", dir.display())),
+    }
+
+    let meta =
+        fs::symlink_metadata(dir).with_context(|| format!("Cannot inspect {}", dir.display()))?;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::geteuid() };
+    if !meta.is_dir() || meta.uid() != uid {
+        bail!(
+            "{} must be a directory owned by the current user (uid {uid})",
+            dir.display()
+        );
+    }
+    if meta.mode() & 0o077 != 0 {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("Cannot restrict {} to 0700", dir.display()))?;
+    }
+    Ok(())
 }
 
 async fn ipc_tidy() -> Result<()> {
@@ -83,11 +100,14 @@ async fn ipc_tidy() -> Result<()> {
 
 pub async fn bind_socket() -> Result<LocalSocketListener> {
     let socket_path = get_socket_path()?;
+    prepare_socket_dir(&socket_path)?;
     ipc_tidy().await?;
 
-    let name = socket_path.to_fs_name::<GenericFilePath>()?;
+    let name = socket_path.clone().to_fs_name::<GenericFilePath>()?;
     let opts = ListenerOptions::new().name(name.clone());
     let listener = opts.create_tokio()?;
+    fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600))
+        .context("Cannot restrict the IPC socket to 0600")?;
 
     info!("Bound IPC Socket @ {:?}", name);
     Ok(listener)
@@ -100,7 +120,8 @@ pub async fn spawn_ipc_server(
     manager_alive: watch::Receiver<bool>,
     mut shutdown_signal: Stop,
 ) {
-    let socket_path = format!("/tmp/{}.socket", APP_NAME);
+    // Upstream removed "/tmp/<name>.socket" here, which is not the socket it bound.
+    let socket_path = get_socket_path();
     debug!("Running IPC Server..");
     loop {
         select! {
@@ -123,7 +144,9 @@ pub async fn spawn_ipc_server(
             }
             () = shutdown_signal.recv() => {
                 info!("[IPC] Stopping");
-                let _ = fs::remove_file(socket_path);
+                if let Ok(socket_path) = &socket_path {
+                    let _ = fs::remove_file(socket_path);
+                }
                 info!("[IPC] Stopped");
                 return;
             }

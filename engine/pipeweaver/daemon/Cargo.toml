@@ -34,6 +34,9 @@ pipeweaver-profile = { package = "mixyard-engine-profile", path = "../profile" }
 pipeweaver-pipewire = { package = "mixyard-engine-pipewire", path = "../pipewire" }
 pipeweaver-shared = { package = "mixyard-engine-shared", path = "../shared", features = ["strum"] }
 
+### Mixyard: effective uid for the IPC socket directory check ###
+libc = "0.2"
+
 ### Ringbuffer for audio assists ###
 rt-ring = "0.2.0"
 

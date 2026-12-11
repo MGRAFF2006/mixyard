@@ -41,3 +41,7 @@ cfg_normal! {
     pub mod commands;
     pub use maybe_async;
 }
+
+// Mixyard: one definition of the socket location for the daemon and its clients.
+#[cfg(feature = "ipc")]
+pub mod socket_path;
