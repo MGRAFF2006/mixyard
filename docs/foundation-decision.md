@@ -36,23 +36,20 @@ The old work is kept under tags; nothing was deleted from history:
 
 ## Why Pipeweaver
 
-We built upstream `b9c1559` and ran it in isolated headless PipeWire sessions on
-PipeWire 1.0.5 (Ubuntu 24.04) and 1.4.2 (Debian 13):
+Pipeweaver already has virtual sources and targets, per-mix routing, a web UI,
+a CLI and a control API. Upstream `b9c1559`, measured in isolated headless
+PipeWire sessions:
 
-- **Gain is exact.** Measured gains are within 1.2 × 10⁻⁷ (relative) of the
-  documented curve (v/100)^3.8. At 100 the output is bit-exact; at 80 it is
-  within 2 ULP.
-- **Mix-minus works.** A source excluded from a mix measures 2 × 10⁻¹⁰ there
-  (−181 dB), which is numerical noise.
-- **Live control is fast.** A volume change reaches the audio in about 21 ms
-  (median) on 1.0.5, with a range of 10–32 ms and one 42 ms outlier. On 1.4.2
-  it takes 21–32 ms.
-- **Teardown is clean.** After SIGTERM, the graph is back to its starting state
-  within 0.3–1.3 s.
-- **Cost is small.** 1–2 % of one CPU core and 22–24 MB resident memory. A cold
-  release build takes 153 s.
-- **It covers what we were still missing.** Pipeweaver already has virtual
-  sources and targets, per-mix routing, a web UI, a CLI and a control API.
+| Property | Result | Conditions |
+| --- | --- | --- |
+| Gain | within 1.2 × 10⁻⁷ (relative) of `(v/100)^3.8`; bit-exact at 100, within 2 ULP at 80 | PipeWire 1.0.5 and 1.4.2 |
+| Mix-minus | excluded source at 2 × 10⁻¹⁰ (−181 dB) | 1.0.5 and 1.4.2 |
+| Live volume change | median 21 ms, 10–32 ms, one 42 ms outlier | 1.0.5 |
+| Live volume change | 21–32 ms | 1.4.2 |
+| Teardown after SIGTERM | graph back to its start in 0.3–1.3 s | 1.0.5 and 1.4.2 |
+| Cost | 1–2 % of one CPU core, 22–24 MB resident | 1.0.5 and 1.4.2 |
+| Cold release build | 153 s | Boat sandbox |
+| Not measured | long-run stability (soak), source loss, real hardware, latency under load | |
 
 ## Alternatives rejected
 
@@ -82,9 +79,10 @@ PipeWire 1.0.5 (Ubuntu 24.04) and 1.4.2 (Debian 13):
   application streams (users pick a Mixyard device in their system's sound
   settings). Consent, arming and foreign-link
   policing follow in separate PRs.
-- **WirePlumber can still pick a Mixyard node as the default** when no other
-  sink or source exists. Mixyard nodes have the lowest priority, so any
-  other device wins.
+- **WirePlumber can use a Mixyard sink as the default** while no other sink
+  exists (accepted for 0.1). Mixyard never writes or configures a default, its
+  nodes have the lowest priority, and a real sink takes over again when it
+  appears; suite case 7 checks both.
 - **Only two mixes (A/B), and gain is an integer 0–100.** There is no boost or
   smoothing. Further mixes and finer gain are separate roadmap items.
 - **Upstream has no tests.** The fork carries its own unit tests and the

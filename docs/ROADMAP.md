@@ -37,6 +37,10 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       tag is the starting point.
 - [ ] Moving applications into Mixyard devices from Mixyard's UI, without
       leaving targets that WirePlumber restores after Mixyard restarts.
+- [ ] No Mixyard sink as the fallback default while no other output exists
+      (accepted for 0.1; suite case 7 checks that Mixyard writes no default and
+      a real sink wins back). Investigate a WirePlumber policy snippet or other
+      priority settings; the sinks stay visible in sound settings.
 - [ ] More than two mixes.
 - [ ] Finer gain with smoothing, including boost.
 - [ ] Access token for the control API, so other local users cannot use it.
