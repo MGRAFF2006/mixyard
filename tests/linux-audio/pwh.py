@@ -790,33 +790,52 @@ def fallback_sink(entry):
 
 def cmd_metadata_changes(args):
     """Checks a `pw-metadata -n default -m` log across the removal and return of
-    every other sink. Each entry must be one in the --baseline snapshot, or the
-    effective default sink falling back to a Mixyard sink; the log must show
-    that fallback (evidence it covers the transition), and its last default
-    sink must be the baseline one again. So nothing wrote another sink, the
-    default source, a configured default or a stream target at any point.
-    When Mixyard sinks are no longer picked as the fallback (ROADMAP), the
-    evidence check needs another transition to look for. Any removal fails
-    too. Not seen: a rewrite of an entry to its baseline value."""
+    every other sink. The window is the part of the log between byte offsets
+    --window-start (just before the other sinks were removed) and --window-end
+    (just before they started to come back); the --window-dump, taken in it,
+    must show no other sink. Rules:
+    - before the window (the monitor's initial listing), every entry must be
+      one in the --baseline snapshot;
+    - in the window, the effective default sink may only fall back to a
+      Mixyard sink present in the window dump;
+    - after it, every entry must be one in the --baseline snapshot (no second
+      fallback), and the last default sink must be the baseline one again;
+    - any other entry, and any removal, fails; the log must show the fallback
+      (evidence it covers the transition).
+    So nothing wrote another sink, the default source, a configured default or
+    a stream target at any point. When Mixyard sinks are no longer picked as
+    the fallback (ROADMAP), the evidence check needs another transition to look
+    for. Not seen: a rewrite of an entry to its baseline value."""
     with open(args.log) as f:
         log = f.read()
-    seen = [[int(m.group(1)), m.group(2), m.group(3), m.group(4)] for m in METADATA_ENTRY.finditer(log)]
+    entries = [([int(m.group(1)), m.group(2), m.group(3), m.group(4)],
+                args.window_start <= m.start() < args.window_end)
+               for m in METADATA_ENTRY.finditer(log)]
+    after_window = [m.start() >= args.window_end for m in METADATA_ENTRY.finditer(log)]
     removals = [[int(m.group(1)), m.group(2) or "*"] for m in METADATA_REMOVAL.finditer(log)]
     with open(args.baseline) as f:
         before = [list(e) for e in json.load(f)]
-    fallbacks = [e for e in seen if fallback_sink(e)]
-    # The fallback must name a Mixyard sink that existed while no other sink
-    # did (the --window-dump), not just any name with the prefix.
     with open(args.window_dump) as f:
-        live = {props(o).get("node.name") for o in nodes(json.load(f))
-                if props(o).get("media.class") == "Audio/Sink"}
-    fallbacks = [e for e in fallbacks if json.loads(e[2]).get("name") in live]
-    unexpected = [e for e in seen if e not in before and e not in fallbacks]
-    sinks = [e for e in seen if e[:2] == [0, "default.audio.sink"]]
-    restored = bool(sinks) and sinks[-1] in before
-    res = {"check": "metadata-changes", "entries": len(seen), "fallbacks": fallbacks,
+        window_sinks = {props(o).get("node.name") for o in nodes(json.load(f))
+                        if props(o).get("media.class") == "Audio/Sink"}
+    other_sinks = sorted(n or "?" for n in window_sinks if not (n or "").startswith("mixyard_"))
+
+    def accepted(entry, in_window):
+        if in_window and entry[:2] == [0, "default.audio.sink"]:
+            # While no other sink exists, only a fallback to a live Mixyard sink.
+            return fallback_sink(entry) and json.loads(entry[2]).get("name") in window_sinks
+        return entry in before
+
+    fallbacks = [e for e, w in entries if w and accepted(e, w)
+                 and e[:2] == [0, "default.audio.sink"]]
+    unexpected = [e for e, w in entries if not accepted(e, w)]
+    sinks_after = [e for (e, _), a in zip(entries, after_window) if a and e[:2] == [0, "default.audio.sink"]]
+    restored = bool(sinks_after) and sinks_after[-1] in before
+    res = {"check": "metadata-changes", "entries": len(entries),
+           "window": [args.window_start, args.window_end],
+           "other_sinks_in_window": other_sinks, "fallbacks": fallbacks,
            "unexpected": unexpected, "removals": removals, "restored": restored}
-    return out(res, bool(fallbacks) and restored and not unexpected and not removals)
+    return out(res, bool(fallbacks) and restored and not other_sinks and not unexpected and not removals)
 
 
 def cmd_metadata(args):
@@ -1158,6 +1177,10 @@ def main():
     p.add_argument("log")
     p.add_argument("--baseline", required=True)
     p.add_argument("--window-dump", required=True, help="pw-dump taken while no other sink existed")
+    p.add_argument("--window-start", type=int, required=True,
+                   help="size of the log in bytes just before the other sinks were removed")
+    p.add_argument("--window-end", type=int, required=True,
+                   help="size of the log in bytes when the other sinks started to come back")
     p.set_defaults(fn=cmd_metadata_changes)
 
     p = sub.add_parser("link", help="link SOURCE outputs (or --monitor ports) to TARGET inputs by channel")

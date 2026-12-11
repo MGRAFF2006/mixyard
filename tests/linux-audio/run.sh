@@ -403,8 +403,9 @@ check "removing it from Mic2 keeps the microphone captured" \
   pwh_ok mic-linked-after-remove links --from ci_hw_source --min-count 2
 check "and the bridge feeds only Mic" pwh_ok bridge-one links --from mixyard.bridge-get.ci_hw_source --expect-count 2
 # An engine reset continues from the session's state in memory: once Mic's
-# attachment is saved, block further saves (a directory where the daemon
-# writes its temporary file), detach, reset, and the microphone stays released.
+# attachment is saved, block further saves (the saved profile is moved aside
+# and a directory takes its place, which rename() cannot replace, even as
+# root), detach, reset, and the microphone stays released.
 PROFILE_FILE="$XDG_CONFIG_HOME/mixyard-daemon/mixyard-profile.json"
 mic_saved() {
   python3 -c '
@@ -414,7 +415,8 @@ sys.exit(not any(x["description"]["name"] == "Mic" and x.get("attached_devices")
 }
 for _ in $(seq 40); do mic_saved 2> /dev/null && break; sleep 0.25; done
 check "the saved profile holds Mic's attachment" mic_saved
-mkdir "${PROFILE_FILE%.json}.tmp"
+mv "$PROFILE_FILE" "$PROFILE_FILE.held"
+mkdir "$PROFILE_FILE"
 cli node edit Mic remove-physical-node 0
 sleep 0.5
 check "detaching Mic releases the microphone" pwh_ok mic-detached links --from ci_hw_source --expect-count 0
@@ -426,11 +428,16 @@ wait_node mixyard_music > /dev/null || fail "mixyard_music not back after the se
 sleep 1
 check "a reset while saving fails does not bring the detached microphone back" \
   pwh_ok mic-detached-after-reset links --from ci_hw_source --expect-count 0
-check "the daemon's save failed meanwhile (the profile still holds Mic's attachment)" mic_saved
+saves_blocked() {
+  [ -d "$PROFILE_FILE" ] && [ -z "$(ls -A "$PROFILE_FILE")" ] \
+    && ! ls "$PROFILE_FILE".tmp-* > /dev/null 2>&1
+}
+check "the daemon's saves failed meanwhile and left no temporary file" saves_blocked
 # A restart that reloaded the file and cleared it again would also keep Mic
 # released; the session's other attachment shows it continued from memory.
 check "the second reset keeps Speakers attached" hw_sink_linked reset-2
-rmdir "${PROFILE_FILE%.json}.tmp"
+rmdir "$PROFILE_FILE"
+mv "$PROFILE_FILE.held" "$PROFILE_FILE"
 cli node edit Mic attach-physical-node "$(pw_id ci_hw_source)"
 cli node edit CallSend attach-physical-node "$(pw_id ci_hw_sink)"
 MUSIC_ID=$(node_id Music)
@@ -509,7 +516,11 @@ note "== 7. no other output: the desktop's fallback ends when a real one returns
 # Every change to the default metadata from here until the real sink is back.
 stdbuf -oL pw-metadata -n default -m > "$CASE_OUT/metadata-monitor.log" 2>&1 &
 METADATA_MONITOR=$!
+# The monitor first lists the current entries; changes start after this offset.
+for _ in $(seq 50); do grep -q "key:'default.audio.sink'" "$CASE_OUT/metadata-monitor.log" && break; sleep 0.1; done
+check "the metadata monitor listed the current default sink" grep -q "key:'default.audio.sink'" "$CASE_OUT/metadata-monitor.log"
 sleep 0.5
+WINDOW_START=$(stat -c %s "$CASE_OUT/metadata-monitor.log")
 pw-cli destroy "$(pw_id harness.app.sink)" > /dev/null
 pw-cli destroy "$(pw_id ci_hw_sink)" > /dev/null
 # A probe error fails here too (--expect-count 0 needs a successful dump).
@@ -532,6 +543,8 @@ configured = lambda path: sorted(e for e in json.load(open(path)) if e[1].starts
 sys.exit(configured(sys.argv[1]) != configured(sys.argv[2]))' \
   "$CASE_OUT/default-metadata-before.json" "$CASE_OUT/default-metadata-no-other-sink.json"
 note "fallback default sink: $(json_get sink.default < "$CASE_OUT/defaults-no-other-sink.json" 2> /dev/null || echo unknown)"
+# Changes logged up to here happened while no other sink existed.
+WINDOW_END=$(stat -c %s "$CASE_OUT/metadata-monitor.log")
 fake_hw_sink_create
 app_sink_create
 wait_node ci_hw_sink > /dev/null || fail "ci_hw_sink did not come back"
@@ -540,9 +553,9 @@ for _ in $(seq 50); do hw_untouched sink-back > /dev/null 2>&1 && break; sleep 0
 check "the real sink is the default again" hw_untouched sink-back
 sleep 0.5
 kill "$METADATA_MONITOR"; wait "$METADATA_MONITOR" 2> /dev/null || true
-check "the default sink only fell back to a live Mixyard sink and returned; nothing else was written or removed" \
+check "the default sink only fell back to a live Mixyard sink while no other sink existed, then returned; nothing else was written or removed" \
   pwh_ok metadata-changes metadata-changes "$CASE_OUT/metadata-monitor.log" --baseline "$CASE_OUT/default-metadata-before.json" \
-  --window-dump "$CASE_OUT/no-other-sink.pw-dump.json"
+  --window-dump "$CASE_OUT/no-other-sink.pw-dump.json" --window-start "$WINDOW_START" --window-end "$WINDOW_END"
 check "default metadata as before" pwh_ok metadata-sink-back metadata --expect "$CASE_OUT/default-metadata-before.json"
 daemon_stop
 check "no Mixyard nodes or links after the second SIGTERM" pwh_ok no-owned-final assert-no-owned --wait 5
