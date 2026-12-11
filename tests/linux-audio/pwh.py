@@ -163,32 +163,71 @@ def cmd_levels(args):
                     errors.append(f"{f} Hz on channel {c} at {m:.6g}, expected {expect:.6g} "
                                   f"(rel tol {args.rel_tol:g})")
                     break
+    # Continuity: where a tone is expected, the signal never goes silent. A
+    # short gap barely moves a one-second level, so it is checked on its own.
+    audible = [float(a) for _, a in (item.split("=") for item in args.expect) if float(a) > 0]
+    res["gaps"] = []
+    if audible:
+        res["gaps"] = silent_gaps(samp, ch, start, start + seconds * rate,
+                                  GAP_LEVEL * min(audible), GAP_FRAMES)
+        if res["gaps"]:
+            errors.append(f"{len(res['gaps'])} silent gap(s), first at frame {res['gaps'][0]['frame']} "
+                          f"on channel {res['gaps'][0]['channel']}")
     if res["non_finite"]:
         errors.append("non-finite samples")
     if errors:
         res["error"] = "; ".join(errors)
-        res["dropout"] = looks_like_dropout(res, seconds, args)
+        res["dropout"] = looks_like_dropout(res, seconds, rate, start, args)
     return out(res, not errors)
 
 
-def looks_like_dropout(res, seconds, args):
-    """True if the only problem is a short dip: every expected tone is at its
-    level in most seconds of every channel, and the seconds that are off read
-    low. A tone that should be absent, a level that is too high or wrong in
-    most seconds, a short capture or non-finite samples are not dropouts
-    (retry_once in lib.sh retries only dropouts)."""
-    if res["non_finite"] or seconds < args.min_seconds:
+# A gap: at least GAP_FRAMES consecutive frames on one channel below GAP_LEVEL
+# times the quietest expected tone. A tone near a zero crossing stays below
+# that level for at most one or two frames.
+GAP_LEVEL = 0.01
+GAP_FRAMES = 8
+
+
+def silent_gaps(samp, ch, begin, end, level, min_frames):
+    gaps = []
+    for c in range(ch):
+        run = 0
+        for frame in range(begin, end + 1):
+            if frame < end and abs(samp[frame * ch + c]) < level:
+                run += 1
+                continue
+            if run >= min_frames:
+                gaps.append({"channel": c, "frame": frame - run, "frames": run})
+            run = 0
+    return gaps[:20]
+
+
+def looks_like_dropout(res, seconds, rate, start, args):
+    """True if the failure is a dropout: the signal has silent gaps, and every
+    second whose level is off contains a gap on that channel and reads low.
+    Every expected tone is at its level in most seconds. A wrong level without
+    a gap (a gain error, even in one second), a level that is too high, a tone
+    that should be absent, a short capture or non-finite samples are not
+    dropouts (retry_once in lib.sh retries only dropouts)."""
+    if not res["gaps"] or res["non_finite"] or seconds < args.min_seconds:
         return False
+    gap_seconds = set()
+    for gap in res["gaps"]:
+        first = (gap["frame"] - start) // rate
+        last = (gap["frame"] + gap["frames"] - 1 - start) // rate
+        gap_seconds.update((gap["channel"], k) for k in range(first, last + 1))
     allowed = max(1, seconds // 3)
     for tone in res["tones"].values():
         expect = tone["expect"]
-        for per_second in tone["measured"]:
+        for c, per_second in enumerate(tone["measured"]):
             if expect == 0.0:
                 if any(m > args.floor for m in per_second):
                     return False
                 continue
-            off = [m for m in per_second if abs(m - expect) > args.rel_tol * expect]
-            if len(off) > allowed or any(m > expect for m in off):
+            off = [k for k, m in enumerate(per_second) if abs(m - expect) > args.rel_tol * expect]
+            if len(off) > allowed:
+                return False
+            if any(per_second[k] > expect or (c, k) not in gap_seconds for k in off):
                 return False
     return True
 
@@ -362,11 +401,17 @@ def cmd_stats(args):
 
 
 def cmd_mutate(args):
-    """Writes a copy with one sample replaced (negative controls only)."""
+    """Writes a copy with --frames samples from --frame replaced by --value or
+    multiplied by --gain, on --channel or every channel (negative controls only)."""
     rate, ch, samp = read_wav(args.captured)
-    samp[args.frame * ch + args.channel] = float(args.value)
+    channels = range(ch) if args.all_channels else [args.channel]
+    for frame in range(args.frame, args.frame + args.frames):
+        for c in channels:
+            i = frame * ch + c
+            samp[i] = samp[i] * args.gain if args.value is None else float(args.value)
     write_wav(args.out, samp, rate, ch)
-    return out({"check": "mutate", "out": args.out, "frame": args.frame, "value": args.value}, True)
+    return out({"check": "mutate", "out": args.out, "frame": args.frame, "frames": args.frames,
+                "value": args.value, "gain": args.gain}, True)
 
 
 # ---------------------------------------------------------------- pw-dump queries
@@ -890,8 +935,12 @@ def main():
     p.add_argument("--captured", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--frame", type=int, required=True)
+    p.add_argument("--frames", type=int, default=1)
     p.add_argument("--channel", type=int, default=0)
-    p.add_argument("--value", required=True, help="float, also 'nan' or 'inf'")
+    p.add_argument("--all-channels", action="store_true")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--value", help="float, also 'nan' or 'inf'")
+    g.add_argument("--gain", type=float, help="multiply the samples")
     p.set_defaults(fn=cmd_mutate)
 
     for name, fn, helptext in (("nodes", cmd_nodes, "list nodes matching --prop key=value"),

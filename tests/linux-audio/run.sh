@@ -270,6 +270,19 @@ expect_fail "levels detects a wrong gain" \
   pwh_quiet negative-wrong-gain levels --captured "$CASE_OUT/stream$ATTEMPT.wav" --expect "$LOW=$(gain 81)"
 expect_fail "levels detects a tone that should be absent" \
   pwh_quiet negative-absent-tone levels --captured "$CASE_OUT/stream$ATTEMPT.wav" --expect "$HIGH=0"
+# Dropout classification: a 24-frame gap fails and counts as a dropout; one
+# second at half gain (no gap) fails and does not.
+is_dropout() { python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])).get("dropout") is not (sys.argv[2] == "yes"))' "$CASE_OUT/$1.json" "$2"; }
+pwh_ok gap-wav mutate --captured "$CASE_OUT/stream$ATTEMPT.wav" --out "$CASE_OUT/stream-gap.wav" \
+  --frame $((RATE + RATE / 2)) --frames 24 --all-channels --value 0
+expect_fail "levels detects a 24-frame silent gap" pwh_quiet negative-gap levels \
+  --captured "$CASE_OUT/stream-gap.wav" --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)"
+check "a short silent gap counts as a dropout" is_dropout negative-gap yes
+pwh_ok half-wav mutate --captured "$CASE_OUT/stream$ATTEMPT.wav" --out "$CASE_OUT/stream-half.wav" \
+  --frame $((RATE / 2)) --frames "$RATE" --all-channels --gain 0.5
+expect_fail "levels detects one second at half gain" pwh_quiet negative-half levels \
+  --captured "$CASE_OUT/stream-half.wav" --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)"
+check "a level error without a gap is not a dropout" is_dropout negative-half no
 kill "$CALL_PLAY"; wait "$CALL_PLAY" 2> /dev/null || true
 
 # capture_level NODE NAME --expect ...: record NODE's monitor and measure it.
@@ -347,6 +360,15 @@ pw-cli destroy "$(pw_id ci_hw_sink_twin)" > /dev/null
 # physical source and virtual target.
 cli node create physical-source Mic
 cli node edit Mic attach-physical-node "$(pw_id ci_hw_source)"
+# The same microphone on a second strip: removing it there keeps Mic's input
+# (both use one capture bridge).
+cli node create physical-source Mic2
+cli node edit Mic2 attach-physical-node "$(pw_id ci_hw_source)"
+sleep 0.5
+check "the microphone is captured" pwh_ok mic-linked-two links --from ci_hw_source --min-count 2
+cli node edit Mic2 remove-physical-node 0
+sleep 0.5
+check "removing it from Mic2 keeps Mic's input" pwh_ok mic-linked-after-remove links --from ci_hw_source --min-count 2
 cli node edit CallSend attach-physical-node "$(pw_id ci_hw_sink)"
 MUSIC_ID=$(node_id Music)
 curl -s -X POST -H 'Content-Type: application/json' \
@@ -415,12 +437,16 @@ for _ in $(seq 50); do other_sinks_gone 2> /dev/null && break; sleep 0.1; done
 check "the other sinks are gone" other_sinks_gone
 sleep 1
 pwh defaults > "$CASE_OUT/defaults-no-other-sink.json" || true # evidence: may name a Mixyard sink
-check "nothing configured while no other sink exists" python3 -c '
+# The metadata must be read in this window (a failed read fails the case), and
+# its configured defaults must be exactly those from the start.
+check "default metadata readable while no other sink exists" \
+  pwh_ok metadata-no-other-sink metadata --save "$CASE_OUT/default-metadata-no-other-sink.json"
+check "configured defaults unchanged while no other sink exists" python3 -c '
 import json, sys
-r = json.load(open(sys.argv[1]))
-sys.exit(not ("sink" in r and "source" in r)
-         or r["sink"]["configured_owned"] or r["source"]["configured_owned"])' "$CASE_OUT/defaults-no-other-sink.json"
-note "fallback default sink: $(json_get sink.default < "$CASE_OUT/defaults-no-other-sink.json")"
+configured = lambda path: sorted(e for e in json.load(open(path)) if e[1].startswith("default.configured."))
+sys.exit(configured(sys.argv[1]) != configured(sys.argv[2]))' \
+  "$CASE_OUT/default-metadata-before.json" "$CASE_OUT/default-metadata-no-other-sink.json"
+note "fallback default sink: $(json_get sink.default < "$CASE_OUT/defaults-no-other-sink.json" 2> /dev/null || echo unknown)"
 fake_hw_sink_create
 app_sink_create
 wait_node ci_hw_sink > /dev/null || fail "ci_hw_sink did not come back"
