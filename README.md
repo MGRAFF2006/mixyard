@@ -6,29 +6,58 @@ several independent mixes from them (one for the call, one for the recording,
 one for your headphones) and send each mix to its own outputs at its own levels.
 You set it up in a local web console or in plain JSON files.
 
+Mixyard is an independently maintained, AI-assisted fork of
+[Pipeweaver](https://github.com/pipeweaver/pipeweaver): its Linux audio engine
+in [`engine/`](engine/README.md) is built on Pipeweaver's code. Pipeweaver's
+authors are not involved: report Mixyard problems and send contributions to this
+repository only, never to Pipeweaver.
+
 > [!WARNING]
-> **Early development: Mixyard cannot route live audio yet.** You can design,
-> validate and store routing setups and try audio processing offline, but no
-> sound is captured from or delivered to your real devices. The native audio
-> engine is the current focus ([#51](https://github.com/MGRAFF2006/mixyard/issues/51)).
+> **Early development.** Live audio routing works on Linux (PipeWire 1.0.5 or
+> newer) through the engine in [`engine/`](engine/README.md), built from
+> source. There is no release yet. Windows and macOS cannot route live audio
+> yet ([#51](https://github.com/MGRAFF2006/mixyard/issues/51)).
 
 ## What works today
 
 | Area | Today | Not yet |
 | --- | --- | --- |
-| Routing setups | Define sources, mixes, sends and outputs in JSON; validate them and plan them against a device inventory; explain why each route was or wasn't planned | Applying a plan to real audio devices |
-| Web console | Edit and save routing drafts, manage named profiles, inspect plans in the browser on your own machine | Controlling live audio; access from other machines |
+| Linux audio engine | Virtual inputs and outputs on your PipeWire session, two mixes (A/B), volume and mute per source and per output, mix-minus routing, built-in filters, a web UI on `127.0.0.1` and a CLI | Microphone consent and output arming, more than two mixes, an access token for the local API |
+| Routing setups | Define sources, mixes, sends and outputs in JSON; validate them and plan them against a device inventory; explain why each route was or wasn't planned | Applying such a plan to the engine |
+| Web console | Edit and save routing drafts, manage named profiles, inspect plans in the browser on your own machine | Controlling live audio (use the engine's UI for that); access from other machines |
 | Audio processing | Gain, EQ (biquads), delay, compressor, expander, FIR and channel matrices, previewed offline with real meters and latency measurement | Processing live audio |
-| Runtime | A background service with private local IPC and read-only device discovery on Linux (PipeWire) | Capturing, mixing and playing audio |
+| Runtime | A background service with private local IPC and read-only device discovery on Linux (PipeWire) | Driving the engine |
 | Desktop app | Tauri prototype that connects read-only to a running runtime | A packaged, finished desktop app and tray controls |
 
-The [roadmap](docs/ROADMAP.md) explains what comes next and in which order.
-[docs/STATUS.md](docs/STATUS.md) records the detailed evidence behind each claim.
+The [roadmap](docs/ROADMAP.md) explains what comes next and in which order;
+the [foundation decision](docs/foundation-decision.md) explains why the engine
+is a Pipeweaver fork. [docs/STATUS.md](docs/STATUS.md) records older detailed
+evidence.
 
 ## Try it
 
-No release has been published yet, so Mixyard currently runs from source. Nothing
-below opens audio devices or changes your system's audio settings.
+No release has been published yet, so Mixyard currently runs from source.
+
+### Linux audio engine
+
+Needs PipeWire 1.0.5 or newer, Rust, `libpipewire-0.3-dev`, `clang`,
+`pkg-config` and Node.js 24 with npm.
+
+```sh
+cd engine/pipeweaver
+cargo build --locked --release
+./target/release/mixyard-daemon
+```
+
+The daemon adds Mixyard's virtual devices to your PipeWire session and opens
+its UI at `http://127.0.0.1:6498`. It starts without any of your real devices
+and never changes your default output or input. Stopping it (Ctrl-C) removes
+everything it created. Details: [engine/README.md](engine/README.md).
+
+### Web console
+
+Nothing in this section opens audio devices or changes your system's audio
+settings.
 
 **Prerequisites:** [Rust](https://rustup.rs/) (stable), [Node.js](https://nodejs.org/) 24
 and [pnpm](https://pnpm.io/installation) 11.
@@ -71,11 +100,12 @@ and [runtime](docs/runtime.md) for details.
 
 | Path | What it is |
 | --- | --- |
+| [`engine/pipeweaver/`](engine/README.md) | Linux audio engine, a fork of Pipeweaver: `mixyard-daemon` (PipeWire graph, control API and web UI) and `mixyard-client` (CLI) |
 | [`src/`](src) | Rust core crate `mixyard`: routing policy and planner, PCM and Float64 DSP engine, profiles, runtime, and the local web service. Binaries: `mixyard` (CLI), `mixyard-runtime`, `mixyard-web` |
 | [`apps/web/`](apps/web) | Vue web console served by `mixyard-web` on loopback |
 | [`apps/desktop/`](apps/desktop) | Tauri desktop prototype |
-| [`adapters/`](adapters) | [Linux](adapters/linux/README.md) (PipeWire) audio adapter and the shared native [engine](adapters/engine) |
-| [`tests/`](tests) | Integration tests, independent policy and PCM [oracles](tests/oracles/README.md), desktop check crates |
+| [`adapters/`](adapters) | The earlier [Linux](adapters/linux/README.md) (PipeWire) adapter and native [engine](adapters/engine) C ABI, to be retired (see the [roadmap](docs/ROADMAP.md)) |
+| [`tests/`](tests) | Integration tests, independent policy and PCM [oracles](tests/oracles/README.md), desktop check crates, and the headless [Linux audio suite](tests/linux-audio/README.md) for the engine |
 
 Design documents live in [`docs/`](docs): start with [STATUS](docs/STATUS.md)
 and the [web service contract](docs/web-service.md).
@@ -90,4 +120,6 @@ Changes are listed in the [changelog](CHANGELOG.md).
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). The engine is based on Pipeweaver and uses a
+fork of the pipewire-rs bindings, both under their own MIT licences; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
