@@ -32,12 +32,14 @@ jobs:
   checks:
     name: Engine fmt, clippy and unit tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: engine/pipeweaver
     steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
     - name: Install build dependencies
       run: |
         sudo apt-get -o Acquire::Retries=5 update
@@ -92,6 +94,8 @@ jobs:
     timeout-minutes: 15
     steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
     - &build-deps
       name: Install build dependencies
       run: |
@@ -137,6 +141,8 @@ jobs:
     timeout-minutes: 15
     steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
     - *build-deps
     - *rust
     - *node
@@ -144,12 +150,16 @@ jobs:
     - *build
     # The binaries built above (glibc 2.39) run on Debian 13 (glibc 2.41) with its PipeWire 1.4.
     - name: Audio acceptance suite (debian:trixie container)
+      # The checkout is mounted read-only; only the output directory and the job summary are
+      # writable. The image is pinned by digest (debian:trixie, 2026-12-11).
       run: |
         summary_dir=$(dirname "$GITHUB_STEP_SUMMARY")
-        docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src \
+        mkdir -p linux-audio-out
+        docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -w /src \
+          -v "$GITHUB_WORKSPACE/linux-audio-out:/src/linux-audio-out" \
           -v "$summary_dir:$summary_dir" \
           -e GITHUB_ACTIONS -e GITHUB_STEP_SUMMARY -e MIXYARD_AUDIO_STRICT -e CAPTURE_SECONDS \
-          debian:trixie bash -c 'tests/linux-audio/install-deps.sh &&
+          debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 bash -c 'tests/linux-audio/install-deps.sh &&
             tests/linux-audio/run.sh --bin engine/pipeweaver/target/release --out linux-audio-out --seconds "$CAPTURE_SECONDS"'
     - uses: actions/upload-artifact@v6
       if: failure() || hashFiles('linux-audio-out/RETRIED') != ''
