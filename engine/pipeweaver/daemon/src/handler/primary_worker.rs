@@ -96,7 +96,18 @@ impl PrimaryWorker {
             }
 
             info!("[PrimaryWorker] Starting Primary Worker");
-            let profile = self.load_profile(&profile_path, &mut forget_on_load);
+            let profile = match self.load_profile(&profile_path, &mut forget_on_load) {
+                Ok(profile) => profile,
+                Err(e) => {
+                    // Mixyard: never start (and later save) over a profile that could not be
+                    // read or kept.
+                    error!(
+                        "[Profile] {:#}; not starting the audio engine, the profile is left as it is",
+                        e
+                    );
+                    return;
+                }
+            };
 
             // Used to pass messages into the Pipewire Manager
             let (command_sender, command_receiver) = mpsc::channel(32);
@@ -319,10 +330,10 @@ impl PrimaryWorker {
         self.last_status = Some(status);
     }
 
-    fn load_profile(&self, path: &PathBuf, forget_on_load: &mut bool) -> Profile {
+    fn load_profile(&self, path: &PathBuf, forget_on_load: &mut bool) -> Result<Profile> {
         info!("[Profile] Loading from {:?}", path);
         // Mixyard: an unreadable profile is moved aside rather than overwritten later.
-        let mut profile = read_profile(path);
+        let mut profile = read_profile(path)?;
 
         // This section primarily fixes historical issues with the profile.
 
@@ -356,7 +367,7 @@ impl PrimaryWorker {
             }
         }
 
-        profile
+        Ok(profile)
     }
 
     fn save_profile(&self, path: &PathBuf, profile: &Profile) -> Result<()> {

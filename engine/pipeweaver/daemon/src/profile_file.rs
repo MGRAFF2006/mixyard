@@ -5,8 +5,8 @@
 //! temporary file and rename it over the old one, so an interrupted save leaves either the old or
 //! the new profile on disk.
 
-use anyhow::{Context, Result};
-use log::{error, info, warn};
+use anyhow::{Context, Result, bail};
+use log::{info, warn};
 use pipeweaver_profile::Profile;
 use std::fs::{self, File};
 use std::io::ErrorKind;
@@ -14,33 +14,32 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Reads the profile at `path`. A missing file gives the default profile. A file that cannot be
-/// opened or parsed is renamed to `<stem>.unreadable-<unix seconds>.json` first.
-pub fn read_profile(path: &Path) -> Profile {
+/// opened or parsed is first preserved as `<stem>.unreadable-<unix seconds>[-<n>].json`; if that
+/// fails, this returns an error and the caller must not save over `path`.
+pub fn read_profile(path: &Path) -> Result<Profile> {
     let error = match File::open(path) {
         Ok(reader) => match serde_json::from_reader(reader) {
-            Ok(profile) => return profile,
+            Ok(profile) => return Ok(profile),
             Err(e) => e.to_string(),
         },
         Err(e) if e.kind() == ErrorKind::NotFound => {
             warn!("[Profile] Not Found, using the default profile");
-            return Profile::base_settings();
+            return Ok(Profile::base_settings());
         }
         Err(e) => e.to_string(),
     };
 
-    match keep_unreadable(path) {
-        Ok(kept) => warn!(
-            "[Profile] Unable to load ({}); kept it as {:?} and using the default profile",
-            error, kept
-        ),
-        Err(e) => error!(
-            "[Profile] Unable to load ({}) or move it aside ({}); using the default profile",
-            error, e
-        ),
-    }
-    Profile::base_settings()
+    let kept = keep_unreadable(path)
+        .with_context(|| format!("unable to load the profile ({error}) or keep a copy of it"))?;
+    warn!(
+        "[Profile] Unable to load ({}); kept it as {:?} and using the default profile",
+        error, kept
+    );
+    Ok(Profile::base_settings())
 }
 
+/// Moves `path` to a new, unused name next to it. hard_link() never replaces an existing file,
+/// so an earlier copy cannot be overwritten.
 fn keep_unreadable(path: &Path) -> Result<PathBuf> {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -50,12 +49,23 @@ fn keep_unreadable(path: &Path) -> Result<PathBuf> {
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("profile");
-    let kept = path.with_file_name(format!("{stem}.unreadable-{seconds}.json"));
-    if kept.exists() {
-        anyhow::bail!("{:?} already exists", kept);
+    for n in 0..100 {
+        let suffix = if n == 0 {
+            format!("{seconds}")
+        } else {
+            format!("{seconds}-{n}")
+        };
+        let kept = path.with_file_name(format!("{stem}.unreadable-{suffix}.json"));
+        match fs::hard_link(path, &kept) {
+            Ok(()) => {
+                fs::remove_file(path).with_context(|| format!("removing {:?}", path))?;
+                return Ok(kept);
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).with_context(|| format!("linking {:?}", kept)),
+        }
     }
-    fs::rename(path, &kept).with_context(|| format!("renaming to {:?}", kept))?;
-    Ok(kept)
+    bail!("no free name for a copy of {:?}", path)
 }
 
 /// Writes `profile` to `path` through a synced temporary file renamed over the old one.
@@ -100,7 +110,7 @@ mod tests {
         let path = dir.join("mixyard-profile.json");
         fs::write(&path, b"{ not json").unwrap();
 
-        let profile = read_profile(&path);
+        let profile = read_profile(&path).unwrap();
         assert!(!path.exists(), "the unreadable profile was not moved aside");
         let kept: Vec<_> = fs::read_dir(&dir)
             .unwrap()
@@ -117,10 +127,64 @@ mod tests {
     }
 
     #[test]
+    fn an_earlier_copy_is_never_overwritten() {
+        let dir = scratch_dir("collision");
+        let path = dir.join("mixyard-profile.json");
+        fs::write(&path, b"second").unwrap();
+        // Occupy every name this second (and the next) could use first.
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        for s in [now, now + 1] {
+            fs::write(
+                dir.join(format!("mixyard-profile.unreadable-{s}.json")),
+                b"first",
+            )
+            .unwrap();
+        }
+
+        read_profile(&path).unwrap();
+        let mut contents: Vec<Vec<u8>> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| fs::read(e.unwrap().path()).unwrap())
+            .collect();
+        contents.sort();
+        assert_eq!(
+            contents,
+            vec![b"first".to_vec(), b"first".to_vec(), b"second".to_vec()]
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_profile_that_cannot_be_kept_is_an_error() {
+        // Permissions do not stop root, so this case needs an ordinary user.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let dir = scratch_dir("readonly");
+        let path = dir.join("mixyard-profile.json");
+        fs::write(&path, b"{ not json").unwrap();
+        let mut perms = fs::metadata(&dir).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o500);
+        fs::set_permissions(&dir, perms).unwrap();
+
+        let result = read_profile(&path);
+
+        let mut perms = fs::metadata(&dir).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o700);
+        fs::set_permissions(&dir, perms).unwrap();
+        assert!(result.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{ not json");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_missing_profile_gives_the_default_and_creates_nothing() {
         let dir = scratch_dir("missing");
         let path = dir.join("mixyard-profile.json");
-        let _ = read_profile(&path);
+        read_profile(&path).unwrap();
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         fs::remove_dir_all(&dir).unwrap();
     }
