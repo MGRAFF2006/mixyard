@@ -119,6 +119,12 @@ impl PhysicalDevices for PipewireManager {
                             };
 
                             self.link_create_filter_to_filter(src, id).await?;
+                            // Mixyard: record the use, so that removing this device from
+                            // another node does not destroy the bridge this one still uses.
+                            let users = self.physical_source.entry(id).or_default();
+                            if !users.contains(&node_id) {
+                                users.push(node_id);
+                            }
                         }
                     }
                 }
@@ -542,6 +548,11 @@ impl PhysicalDevices for PipewireManager {
                     };
 
                     self.link_create_filter_to_filter(src, id).await?;
+                    // Mixyard: record the use (see connect_for_node).
+                    let users = self.physical_source.entry(id).or_default();
+                    if !users.contains(&node_id) {
+                        users.push(node_id);
+                    }
                 }
             }
             NodeType::PhysicalTarget => {
@@ -730,7 +741,8 @@ impl PhysicalDevices for PipewireManager {
             }
         }
 
-        if let Some(desc) = descriptor.description {
+        // Mixyard: never resolve an attachment to another device with the same description.
+        if let Some(desc) = descriptor.description.filter(|_| MATCH_BY_DESCRIPTION) {
             return self
                 .device_nodes
                 .values()
