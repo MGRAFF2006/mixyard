@@ -810,7 +810,20 @@ mod tests {
         };
         let wants = vec![(Kind::Capture, uid(MIC)), (Kind::Playback, uid("gone"))];
         let run = || {
-            let mut job = start_resolve_with(&options, wants.clone()).unwrap();
+            // The helper was just written. Another test thread can fork while
+            // the write fd is open, and until that child execs, exec of the
+            // helper fails with ETXTBSY (reported as helper-unavailable).
+            // Only that spawn error is retried; every case below must start.
+            let mut attempts = 0;
+            let mut job = loop {
+                match start_resolve_with(&options, wants.clone()) {
+                    Err("discovery-helper-unavailable") if attempts < 50 => {
+                        attempts += 1;
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    started => break started.unwrap(),
+                }
+            };
             loop {
                 match job.poll() {
                     Ok(None) => thread::sleep(Duration::from_millis(5)),
