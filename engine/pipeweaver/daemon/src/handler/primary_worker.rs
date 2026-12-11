@@ -68,7 +68,7 @@ impl PrimaryWorker {
         &mut self,
         mut message_receiver: mpsc::Receiver<DaemonMessage>,
         config_path: PathBuf,
-    ) {
+    ) -> Result<()> {
         let profile_path = config_path.join(format!("{}-profile.json", APP_NAME_ID));
         let mut first_run = true;
         // Mixyard: the profile on disk still holds the previous session's device attachments and
@@ -100,12 +100,13 @@ impl PrimaryWorker {
                 Ok(profile) => profile,
                 Err(e) => {
                     // Mixyard: never start (and later save) over a profile that could not be
-                    // read or kept.
+                    // read or kept; stop the daemon so the failure is visible.
                     error!(
                         "[Profile] {:#}; not starting the audio engine, the profile is left as it is",
                         e
                     );
-                    return;
+                    self.shutdown.trigger();
+                    return Err(e.context("the saved profile could not be read or kept"));
                 }
             };
 
@@ -187,6 +188,12 @@ impl PrimaryWorker {
                                 info!("[PrimaryWorker] Pipewire Manager stopped");
                                 let _ = self.manager_alive.send(false);
 
+                                // Mixyard: the restart loads the profile from disk, so save the
+                                // session's current state first; otherwise a detach made since
+                                // the last periodic save would be undone.
+                                if let Some(status) = &self.last_status {
+                                    let _ = self.save_profile(&profile_path, &status.audio.profile);
+                                }
                                 continue 'main;
                             }
                         }
@@ -221,6 +228,7 @@ impl PrimaryWorker {
             let _ = self.save_profile(&profile_path, &status.audio.profile);
         }
         info!("[PrimaryWorker] Stopped");
+        Ok(())
     }
 
     async fn handle_message(&mut self, pw_tx: &Manage, message: DaemonMessage) -> MessageResult {
@@ -517,8 +525,8 @@ pub async fn start_primary_worker(
     manager_alive_tx: watch::Sender<bool>,
     config_path: PathBuf,
     settings: Arc<RwLock<GlobalSettings>>,
-) {
+) -> Result<()> {
     let mut manager =
         PrimaryWorker::new(shutdown, broadcast_tx, meter_tx, manager_alive_tx, settings);
-    manager.run(message_receiver, config_path).await;
+    manager.run(message_receiver, config_path).await
 }

@@ -8,13 +8,14 @@
 use anyhow::{Context, Result, bail};
 use log::{info, warn};
 use pipeweaver_profile::Profile;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Reads the profile at `path`. A missing file gives the default profile. A file that cannot be
-/// opened or parsed is first preserved as `<stem>.unreadable-<unix seconds>[-<n>].json`; if that
+/// Reads the profile at `path`. A missing file gives the default profile. Anything else at `path`
+/// that cannot be opened or parsed (including a symlink to a missing target) is first preserved as `<stem>.unreadable-<unix seconds>[-<n>].json`; if that
 /// fails, this returns an error and the caller must not save over `path`.
 pub fn read_profile(path: &Path) -> Result<Profile> {
     let error = match File::open(path) {
@@ -22,7 +23,8 @@ pub fn read_profile(path: &Path) -> Result<Profile> {
             Ok(profile) => return Ok(profile),
             Err(e) => e.to_string(),
         },
-        Err(e) if e.kind() == ErrorKind::NotFound => {
+        // Only a missing directory entry means "no profile"; a dangling symlink is kept.
+        Err(e) if e.kind() == ErrorKind::NotFound && fs::symlink_metadata(path).is_err() => {
             warn!("[Profile] Not Found, using the default profile");
             return Ok(Profile::base_settings());
         }
@@ -73,7 +75,18 @@ pub fn write_profile(path: &Path, profile: &Profile) -> Result<()> {
     let mut tmp = path.to_path_buf();
     tmp.set_extension("tmp");
 
-    let file = File::create(&tmp).with_context(|| format!("creating {:?}", tmp))?;
+    // A fresh file every time: create_new (O_EXCL) never follows a symlink left at `tmp`.
+    match fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("removing {:?}", tmp)),
+    }
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .with_context(|| format!("creating {:?}", tmp))?;
     serde_json::to_writer_pretty(&file, profile)?;
     file.sync_all()?;
     drop(file);
@@ -177,6 +190,40 @@ mod tests {
         fs::set_permissions(&dir, perms).unwrap();
         assert!(result.is_err());
         assert_eq!(fs::read(&path).unwrap(), b"{ not json");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_dangling_symlink_is_kept_not_replaced() {
+        let dir = scratch_dir("dangling");
+        let path = dir.join("mixyard-profile.json");
+        std::os::unix::fs::symlink(dir.join("unmounted/profile.json"), &path).unwrap();
+
+        read_profile(&path).unwrap();
+        let kept: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].to_string_lossy().contains(".unreadable-"));
+        assert_eq!(
+            fs::read_link(&kept[0]).unwrap(),
+            dir.join("unmounted/profile.json")
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_symlink_at_the_temporary_path_is_not_followed() {
+        let dir = scratch_dir("tmplink");
+        let path = dir.join("mixyard-profile.json");
+        let other = dir.join("other.json");
+        fs::write(&other, b"keep me").unwrap();
+        std::os::unix::fs::symlink(&other, dir.join("mixyard-profile.tmp")).unwrap();
+
+        write_profile(&path, &Profile::base_settings()).unwrap();
+        assert_eq!(fs::read(&other).unwrap(), b"keep me");
+        assert!(read_profile(&path).is_ok());
         fs::remove_dir_all(&dir).unwrap();
     }
 

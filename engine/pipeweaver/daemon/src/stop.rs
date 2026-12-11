@@ -3,46 +3,73 @@
    to trigger async and immediate stops easily
 */
 
-use tokio::sync::broadcast;
+// Mixyard: the stop is a level (a watch channel) rather than a broadcast message, so a copy made
+// after the trigger still sees it. With a broadcast, a task that subscribed after an early
+// trigger (the audio engine refusing an unreadable profile at startup) waited forever.
+
+use std::sync::Arc;
+use tokio::sync::watch;
 
 pub struct Stop {
-    shutdown: bool,
-    sender: broadcast::Sender<()>,
-    receiver: broadcast::Receiver<()>,
+    sender: Arc<watch::Sender<bool>>,
+    receiver: watch::Receiver<bool>,
 }
 
 impl Stop {
     pub fn new() -> Self {
-        let (sender, receiver) = broadcast::channel(1);
+        let (sender, receiver) = watch::channel(false);
         Self {
-            shutdown: false,
-            sender,
+            sender: Arc::new(sender),
             receiver,
         }
     }
 
     pub fn trigger(&self) {
-        let _ = self.sender.send(());
+        self.sender.send_replace(true);
     }
 
     pub async fn recv(&mut self) {
-        if self.shutdown {
-            return;
-        }
-
-        let _ = self.receiver.recv().await;
-        self.shutdown = true;
+        // The sender lives as long as this Stop, so this only returns once triggered.
+        let _ = self.receiver.wait_for(|&stopped| stopped).await;
     }
 }
 
 impl Clone for Stop {
     fn clone(&self) -> Self {
-        let sender = self.sender.clone();
-        let receiver = self.sender.subscribe();
         Self {
-            shutdown: self.shutdown,
-            sender,
-            receiver,
+            sender: self.sender.clone(),
+            receiver: self.sender.subscribe(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Stop;
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn a_copy_made_after_the_trigger_still_stops() {
+        let stop = Stop::new();
+        stop.trigger();
+        let mut late = stop.clone();
+        timeout(Duration::from_secs(1), late.recv())
+            .await
+            .expect("a copy made after the trigger must stop");
+        // And keeps returning, as callers re-enter recv() in select loops.
+        timeout(Duration::from_secs(1), late.recv())
+            .await
+            .expect("recv must keep returning after a stop");
+    }
+
+    #[tokio::test]
+    async fn an_untriggered_stop_waits() {
+        let mut stop = Stop::new();
+        assert!(
+            timeout(Duration::from_millis(50), stop.recv())
+                .await
+                .is_err()
+        );
     }
 }

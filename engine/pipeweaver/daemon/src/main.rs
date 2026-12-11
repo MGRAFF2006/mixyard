@@ -195,7 +195,7 @@ async fn main() -> Result<()> {
     let _ = shutdown.clone().recv().await;
 
     // Join on the Threads until they all end
-    let _ = join!(
+    let (worker, _, _, _, _) = join!(
         task,
         communications_handle,
         runtime,
@@ -203,5 +203,10 @@ async fn main() -> Result<()> {
         http_server.stop(false)
     );
 
+    // Mixyard: a worker that refused to start (its profile could not be read or kept) ends the
+    // daemon with an error instead of leaving it running without an audio engine.
+    if let Ok(Err(e)) = worker {
+        return Err(e);
+    }
     Ok(())
 }
