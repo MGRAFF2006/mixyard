@@ -3,6 +3,7 @@ use crate::handler::pipewire::manager::{PipewireManagerConfig, run_pipewire_mana
 use crate::handler::primary_worker::ManagerMessage::{
     Execute, GetAudioConfiguration, SetAudioQuantum, SetMetering,
 };
+use crate::profile_file::{read_profile, write_profile};
 use crate::servers::http_server::{MeterEvent, PatchEvent};
 use crate::settings::{check_settings_path, save_settings};
 use crate::stop::Stop;
@@ -21,7 +22,7 @@ use pipeweaver_ipc::commands::{
 use pipeweaver_profile::Profile;
 use pipeweaver_shared::Quantum;
 use std::collections::HashSet;
-use std::fs::{File, create_dir_all};
+use std::fs::create_dir_all;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -320,22 +321,8 @@ impl PrimaryWorker {
 
     fn load_profile(&self, path: &PathBuf, forget_on_load: &mut bool) -> Profile {
         info!("[Profile] Loading from {:?}", path);
-        let mut profile = match File::open(path) {
-            Ok(reader) => {
-                let settings = serde_json::from_reader(reader);
-                settings.unwrap_or_else(|e| {
-                    warn!(
-                        "[Profile] Found, but unable to Load ({}), sending default",
-                        e
-                    );
-                    Profile::base_settings()
-                })
-            }
-            Err(_) => {
-                warn!("[Profile] Not Found, sending default");
-                Profile::base_settings()
-            }
-        };
+        // Mixyard: an unreadable profile is moved aside rather than overwritten later.
+        let mut profile = read_profile(path);
 
         // This section primarily fixes historical issues with the profile.
 
@@ -374,44 +361,8 @@ impl PrimaryWorker {
 
     fn save_profile(&self, path: &PathBuf, profile: &Profile) -> Result<()> {
         info!("[Profile] Saving to {:?}", path);
-
         check_settings_path(path)?;
-
-        let mut tmp_file_name = path.to_path_buf();
-        tmp_file_name.set_extension("tmp");
-        if tmp_file_name.exists() {
-            debug!("Temporary file already exists? Removing.");
-            fs::remove_file(&tmp_file_name)?;
-        }
-
-        debug!(
-            "Creating Temporary Save File: {:?}",
-            tmp_file_name
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("UNKNOWN")
-        );
-        let temp_file = File::create(&tmp_file_name)?;
-        serde_json::to_writer_pretty(&temp_file, profile)?;
-
-        // Make sure the file is fully written before proceeding
-        temp_file.sync_all()?;
-
-        debug!(
-            "Save Complete and synced, renaming to {:?}",
-            path.file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("UNKNOWN")
-        );
-        if path.exists() {
-            fs::remove_file(path).unwrap_or_else(|e| {
-                warn!("Error Removing File: {}", e);
-            });
-        }
-        fs::rename(tmp_file_name, path)?;
-
-        info!("[Profile] Saved");
-        Ok(())
+        write_profile(path, profile)
     }
 }
 
