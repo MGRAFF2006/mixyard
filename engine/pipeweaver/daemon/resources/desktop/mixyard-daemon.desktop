@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=Pipeweaver
+Name=Mixyard
 Comment=Audio Control and Routing
 Path=/usr/bin
-Exec=/usr/bin/pipeweaver-daemon
-Icon=pipeweaver
+Exec=/usr/bin/mixyard-daemon
+Icon=mixyard
 Terminal=false
 Categories=Utility
 StartupNotify=false

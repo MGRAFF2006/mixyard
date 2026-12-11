@@ -5,7 +5,7 @@ use pipeweaver_shared::{
 };
 use ulid::Ulid;
 
-/// PipeWeaver CLI
+/// Mixyard daemon control CLI
 #[derive(Parser, Debug)]
 #[command(about, version, author)]
 #[command(arg_required_else_help = true)]

@@ -484,7 +484,7 @@ export default {
       const type = this.activeFilter?.type || '';
       const uri = this.activeFilter?.identifier || '';
 
-      if (type === "PWV") return "Pipeweaver Internal";
+      if (type === "PWV") return "Mixyard Internal";
 
       if (uri.startsWith('http://calf.sourceforge.net')) return 'Calf';
       if (uri.startsWith('http://lsp-plug.in')) return 'LSP Plugins';
@@ -601,7 +601,7 @@ export default {
                 This plugin was not found on your system.
               </div>
               <div v-else-if="filterState.state === 'NotCompatible'" class="error-state">
-                This plugin is not compatible with Pipeweaver
+                This plugin is not compatible with Mixyard
               </div>
               <div v-else-if="filterState.state === 'FeatureMissing'" class="error-state">
                 Feature not enabled: {{ filterState.message }}
@@ -610,7 +610,7 @@ export default {
                 Error: {{ filterState.message }}
               </div>
               <div v-else class="error-state">
-                Internal Pipeweaver Error!
+                Internal Mixyard Error!
               </div>
             </div>
           </div>

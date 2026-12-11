@@ -61,13 +61,13 @@ export default {
     <hr style="margin-bottom: 10px"/>
     Enable<br/>
     <pre>
-      pipeweaver-client filter {{ filterId }} set enabled true
+      mixyard-client filter {{ filterId }} set enabled true
     </pre>
 
     <br/><br/>
     Disable<br/>
     <pre>
-      pipeweaver-client filter {{ filterId }} set enabled false
+      mixyard-client filter {{ filterId }} set enabled false
     </pre>
   </div>
 </template>

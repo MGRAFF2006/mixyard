@@ -1,4 +1,4 @@
-use crate::APP_NAME_ID;
+use crate::{APP_DIRS_ID, APP_NAME_ID};
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
 use log::{info, warn};
@@ -46,7 +46,7 @@ pub fn save_settings(settings: GlobalSettings) -> Result<()> {
 fn get_settings_file() -> PathBuf {
     // We'll never get here if the project dir can't be found, that'll bail in main
     let dirs =
-        ProjectDirs::from("io", "github", APP_NAME_ID).expect("Failed to get project directory");
+        ProjectDirs::from("io", "mixyard", APP_DIRS_ID).expect("Failed to get project directory");
 
     let config_dir = dirs.config_dir().to_path_buf();
     config_dir.join(format!("{}-settings.json", APP_NAME_ID))

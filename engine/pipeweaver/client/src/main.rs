@@ -14,8 +14,8 @@ use std::path::PathBuf;
 use std::{env, fs};
 use ulid::Ulid;
 
-const APP_NAME: &str = "PipeWeaver";
-const APP_NAME_ID: &str = "pipeweaver";
+const APP_NAME: &str = "Mixyard";
+const APP_NAME_ID: &str = "mixyard";
 
 #[tokio::main]
 async fn main() -> Result<()> {

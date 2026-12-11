@@ -1368,10 +1368,7 @@ impl FilterManagementLocal for PipewireManager {
                         (name, rx.recv()??, FilterState::Running)
                     }
                     Err(e) => {
-                        warn!(
-                            "Failed to create Pipeweaver filter '{}': {}",
-                            plugin_name, e
-                        );
+                        warn!("Failed to create Mixyard filter '{}': {}", plugin_name, e);
                         (plugin_name.to_string(), Vec::new(), e)
                     }
                 };

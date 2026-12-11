@@ -34,11 +34,15 @@ const HASH: &str = env!("GIT_HASH");
 const BACKGROUND_PARAM: &str = "--background";
 
 // Definitions used during node / filter declarations
-const APP_ID: &str = "io.github.pipeweaver";
-const APP_NAME: &str = "PipeWeaver";
-const APP_NAME_ID: &str = "pipeweaver";
-const APP_DAEMON_NAME: &str = "pipeweaver-daemon";
-const ICON: &[u8] = include_bytes!("../resources/icons/pipeweaver-large.png");
+// Mixyard identity: node names become `mixyard_<name>`, descriptions "Mixyard <name>".
+const APP_ID: &str = "io.mixyard.daemon";
+const APP_NAME: &str = "Mixyard";
+const APP_NAME_ID: &str = "mixyard";
+const APP_DAEMON_NAME: &str = "mixyard-daemon";
+// Config, data and runtime directories. Distinct from the `mixyard` directories that the
+// Mixyard CLI and profile store use, so the two never share files.
+const APP_DIRS_ID: &str = "mixyard-daemon";
+const ICON: &[u8] = include_bytes!("../resources/icons/mixyard-large.png");
 
 #[derive(Parser, Debug)]
 #[command(about, version, author)]
@@ -52,7 +56,7 @@ pub struct Args {
 async fn main() -> Result<()> {
     let args = Args::parse();
 
-    let dirs = ProjectDirs::from("io", "github", APP_NAME_ID)
+    let dirs = ProjectDirs::from("io", "mixyard", APP_DIRS_ID)
         .ok_or(anyhow!("Unable to locate project directory"))?;
 
     // Set up Logging
@@ -73,7 +77,7 @@ async fn main() -> Result<()> {
     log_config.add_filter_ignore_str("actix_server::builder");
     log_config.add_filter_ignore_str("zbus");
 
-    let log_file = log_dir.join("pipeweaver.log");
+    let log_file = log_dir.join("mixyard-daemon.log");
     println!("Logging to file: {log_file:?}");
 
     let file_rotate = FileRotate::new(
@@ -116,7 +120,7 @@ async fn main() -> Result<()> {
     if let Err(e) = ipc_socket {
         match e.downcast_ref() {
             Some(ErrorState::AlreadyRunning) => {
-                info!("Pipeweaver already running, triggering interface.");
+                info!("{} already running, triggering interface.", APP_NAME);
                 return Ok(());
             }
             _ => {

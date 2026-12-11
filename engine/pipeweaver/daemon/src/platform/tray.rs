@@ -114,7 +114,7 @@ impl Tray for TrayIcon {
     fn tool_tip(&self) -> ToolTip {
         ToolTip {
             title: String::from(APP_NAME),
-            description: String::from("PipeWeaver Audio Mixer"),
+            description: String::from("Mixyard Audio Router"),
             ..Default::default()
         }
     }

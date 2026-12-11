@@ -23,7 +23,7 @@ pub enum ErrorState {
 impl std::fmt::Display for ErrorState {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
-            ErrorState::AlreadyRunning => write!(f, "Pipeweaver Already Running"),
+            ErrorState::AlreadyRunning => write!(f, "{APP_NAME} Already Running"),
         }
     }
 }

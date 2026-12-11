@@ -56,7 +56,7 @@ impl Store {
             *MEDIA_ICON_NAME => &*properties.app_id,
             *DEVICE_ICON_NAME => &*properties.app_id,
 
-            *NODE_GROUP => "pipeweaver-nodes",
+            *NODE_GROUP => "mixyard-nodes",
 
             //*APP_NAME => properties.app_name,
             *OBJECT_LINGER => match properties.linger {

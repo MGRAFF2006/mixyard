@@ -7,7 +7,7 @@
 /// after node removal).
 ///
 /// Messages come in via the Spa:String:JSON type, and look something like this:
-/// { "name": "pipeweaver_system" }
+/// { "name": "mixyard_system" }
 ///
 /// Because the node id / node serial details aren't part of the message, and this data can be
 /// received before the node tree has populated, we can only store the name as a String here,

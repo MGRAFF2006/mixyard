@@ -141,7 +141,7 @@ impl PrimaryWorker {
                                 // Restart the Pipewire Manager, so continue on the main loop
                                 info!("[PrimaryWorker] Restarting Pipewire Manager, Saving Profile");
 
-                                // We should fetch the 'latest' profile from the Pipeweaver runner
+                                // We should fetch the 'latest' profile from the PipeWire runner
                                 self.update_status(&command_sender, false).await;
 
                                 if let Some(status) = &self.last_status {
@@ -428,9 +428,11 @@ impl PrimaryWorker {
     }
 }
 
-static UI_NAME: &str = "pipeweaver-app";
+// Mixyard does not build the Qt wrapper in app/, so no `mixyard-app` exists and the browser UI
+// opens. Never look for `pipeweaver-app`: an installed Pipeweaver UI must not attach to Mixyard.
+static UI_NAME: &str = "mixyard-app";
 pub fn get_ui_app_path() -> Option<PathBuf> {
-    // This simply looks for the Pipeweaver UI App alongside the daemon binary and returns it..
+    // This simply looks for the UI App alongside the daemon binary and returns it..
     let mut path = None;
     let bin_name = UI_NAME;
 
@@ -463,7 +465,7 @@ async fn set_autostart(enabled: bool) -> Result<()> {
     if ashpd::is_sandboxed() {
         println!("Running inside Sandbox, using Background Portal");
 
-        let reason = "Run Pipeweaver on Startup";
+        let reason = "Run Mixyard on Startup";
         let request = Background::request()
             .identifier(None)
             .reason(reason)
@@ -504,7 +506,7 @@ async fn set_autostart(enabled: bool) -> Result<()> {
 
                     conf.with_section(Some("Desktop Entry"))
                         .set("Type", "Application")
-                        .set("Name", "Pipeweaver")
+                        .set("Name", "Mixyard")
                         .set("Comment", "Audio Control and Routing")
                         .set("Path", exe_path)
                         .set("Exec", format!("{exe:?} {BACKGROUND_PARAM}"))

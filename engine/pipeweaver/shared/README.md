@@ -1,4 +1,4 @@
-# Pipeweaver Shared Objects
+# Mixyard engine shared objects (from Pipeweaver)
 
 These objects are used in various places, such as the profile and status to display bits of information.
 

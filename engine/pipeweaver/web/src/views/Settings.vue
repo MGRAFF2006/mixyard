@@ -152,7 +152,7 @@ export default {
         </div>
         <div style="margin-bottom: 10px;">
           The following button will restart the audio engine, disconnecting and destroying all
-          Pipeweaver nodes. After 2 seconds, it will attempt to recreate them again, this may break
+          Mixyard nodes. After 2 seconds, it will attempt to recreate them again, this may break
           stuff.<br/><br/>
           Press this only if you're experiencing issues that cannot be resolved otherwise.<br/>
         </div>
@@ -165,12 +165,11 @@ export default {
       <div class="warning">
         <div style="text-align: center; font-weight: bold;">Audio Buffer Size</div>
         <div style="margin-bottom: 10px;">
-          The setting below adjusts the buffer size PipeWire uses when processing Pipeweaver
+          The setting below adjusts the buffer size PipeWire uses when processing Mixyard
           audio.<br/><br/>
 
           Leave this as <b>“PipeWire Configured”</b> unless you need manual control and understand
-          the impact on latency and CPU usage. Read more in the
-          <a href="https://github.com/pipeweaver/pipeweaver/wiki/Audio-Buffer-Size" target="_blank">documentation</a>.
+          the impact on latency and CPU usage.
 
           <br/><br/>
           Changing this setting will restart the audio engine.

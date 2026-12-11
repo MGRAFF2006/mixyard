@@ -24,7 +24,7 @@ export default {
 
       if (get_device_by_id(device) !== undefined) {
         const node = get_device_by_id(device);
-        return "PipeWeaver " + node?.description?.name ?? "Unknown device (This is a Bug!)";
+        return "Mixyard " + node?.description?.name ?? "Unknown device (This is a Bug!)";
       }
 
       const node = audio.devices[direction].find(dev => dev.id === device);
@@ -66,7 +66,7 @@ export default {
       }
 
       for (let device of get_devices(virtualType)) {
-        list[device.description.id] = "PipeWeaver " + device.description.name;
+        list[device.description.id] = "Mixyard " + device.description.name;
       }
 
       return Object.fromEntries(

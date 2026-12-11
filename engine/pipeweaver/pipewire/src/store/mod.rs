@@ -57,8 +57,8 @@ pub(crate) struct Store {
     factories: HashMap<u32, RegistryFactory>,
 
     // The default Sink / Source
-    default_sink: DefaultDevice,   // (eg pipeweaver_system)
-    default_source: DefaultDevice, // (eg pipeweaver_chat_mic)
+    default_sink: DefaultDevice,   // (eg mixyard_system)
+    default_source: DefaultDevice, // (eg mixyard_chat_mic)
 
     // These are nodes, filters and links created by us
     managed_nodes: HashMap<Ulid, ManagedNode>,
