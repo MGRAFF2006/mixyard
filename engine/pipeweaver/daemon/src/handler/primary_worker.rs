@@ -73,6 +73,9 @@ impl PrimaryWorker {
 
         'main: loop {
             let _ = self.manager_alive.send(false);
+            // Mixyard: true only for the first load after the daemon process started. An engine
+            // reset (buffer size change, "restart audio", manager crash) is the same session.
+            let session_start = first_run;
 
             if !first_run {
                 // We need to wait a couple of seconds to make sure the teardown is complete
@@ -89,7 +92,7 @@ impl PrimaryWorker {
             }
 
             info!("[PrimaryWorker] Starting Primary Worker");
-            let profile = self.load_profile(&profile_path);
+            let profile = self.load_profile(&profile_path, session_start);
 
             // Used to pass messages into the Pipewire Manager
             let (command_sender, command_receiver) = mpsc::channel(32);
@@ -312,7 +315,7 @@ impl PrimaryWorker {
         self.last_status = Some(status);
     }
 
-    fn load_profile(&self, path: &PathBuf) -> Profile {
+    fn load_profile(&self, path: &PathBuf, session_start: bool) -> Profile {
         info!("[Profile] Loading from {:?}", path);
         let mut profile = match File::open(path) {
             Ok(reader) => {
@@ -349,10 +352,14 @@ impl PrimaryWorker {
             dev.attached_devices.retain(|i| seen.insert(i.clone()));
         }
 
-        // Mixyard: attachments to real devices last for one daemon session. A restart (or a crash)
-        // must not silently reconnect a microphone or speakers; the user attaches them again.
-        // This holds until Mixyard's consent and arming model replaces it.
-        profile.forget_device_attachments();
+        // Mixyard: attachments to real devices and application assignments last for one daemon
+        // session. Starting the daemon (also after a crash) must not silently reconnect a
+        // microphone or speakers, or move applications; the user sets them up again. An engine
+        // reset within the session keeps them. This holds until Mixyard's consent and arming
+        // model replaces it.
+        if session_start {
+            profile.forget_session_choices();
+        }
 
         profile
     }
