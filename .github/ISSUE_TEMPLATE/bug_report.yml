@@ -16,11 +16,9 @@ body:
         - CLI (mixyard)
         - Web console / mixyard-web
         - Runtime (mixyard-runtime)
-        - Remote control service (mixyard-control)
         - Offline DSP / processing workbench
         - Desktop prototype (apps/desktop)
-        - Network transport
-        - Platform adapter (Linux / Windows / macOS)
+        - Linux adapter / native engine
         - Documentation
         - Other
     validations:

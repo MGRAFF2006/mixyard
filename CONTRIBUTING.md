@@ -24,8 +24,7 @@ issues.
 
 Prerequisites:
 
-- Current Rust stable with `rustfmt` and `clippy` (most CI lanes use stable;
-  some desktop and control lanes also pin 1.99.0)
+- Current Rust stable with `rustfmt` and `clippy` (releases build with 1.99.0)
 - Node.js 24 and pnpm 11 for the web console (`apps/web`) and desktop
   prototype (`apps/desktop`)
 - Python 3.10+ for the independent verification scripts
@@ -39,21 +38,22 @@ services. All commands run from the repository root.
 cargo fmt --all --check
 cargo build --locked --bins
 cargo test --locked --lib --bins
-cargo clippy --locked --all-targets -- -D warnings -A clippy::result_large_err
+cargo clippy --locked --all-targets -- -D warnings
 ```
 
 The full integration suite (`cargo test --locked`) is large; on a busy or small
-machine limit parallelism with `-j 2`. CI runs individual test targets per
-area, for example `cargo test --locked --test web_service --test profiles_cli`.
-The workflow files in [`.github/workflows`](.github/workflows) list the exact
-targets for each area.
+machine limit parallelism with `-j 2`, or run single targets such as
+`cargo test --locked --test web_service --test profiles_cli`. Pull requests run
+[`ci.yml`](.github/workflows/ci.yml); the fuller matrix (Windows, macOS, beta
+toolchain, browser and desktop shell tests) runs in
+[`nightly.yml`](.github/workflows/nightly.yml).
 
-Independent policy and PCM oracles (see [verification/README.md](verification/README.md)):
+Independent policy and PCM oracles (see [tests/oracles](tests/oracles/README.md)):
 
 ```sh
-python3 -B verification/policy_check.py target/debug/mixyard
-python3 -B verification/policy_selfcheck.py target/debug/mixyard
-python3 -B verification/selfcheck.py
+python3 -B tests/oracles/policy_check.py target/debug/mixyard
+python3 -B tests/oracles/policy_selfcheck.py target/debug/mixyard
+python3 -B tests/oracles/selfcheck.py
 ```
 
 ### Web console
@@ -83,13 +83,10 @@ pnpm build
 The native Tauri shell needs the platform prerequisites listed in
 [apps/desktop/README.md](apps/desktop/README.md).
 
-### Platform adapters and remote control
+### Platform adapters
 
-Each platform adapter documents its own portable checks and prerequisites:
-[Linux](adapters/linux/README.md), [Windows](adapters/windows/README.md) and
-[macOS](adapters/macos/README.md). The remote control service is a separate
-workspace; see [control/README.md](control/README.md) for its build and
-security tests.
+The [Linux adapter](adapters/linux/README.md) documents its own portable checks
+and prerequisites.
 
 ## Pull requests
 
@@ -104,9 +101,8 @@ security tests.
   [`docs/`](docs) when you change a documented contract.
 - Add a line to the `Unreleased` section of [CHANGELOG.md](CHANGELOG.md) for
   user-visible changes.
-- CI must pass. Linux checks run on a self-hosted runner and Windows/macOS checks
-  on GitHub-hosted runners; workflows for first-time contributors may need a
-  maintainer's approval before they start.
+- CI must pass. Checks run on GitHub-hosted runners; workflows for first-time
+  contributors may need a maintainer's approval before they start.
 - Every pull request gets an independent review of its final commit before it is
   merged. Pushing new commits after review means the new head is reviewed again.
 

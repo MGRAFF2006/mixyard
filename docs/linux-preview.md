@@ -12,9 +12,8 @@ Mixyard 0.1 routes live audio on Linux by attaching its engine to the
 earlier private-daemon-only stance. The private PipeWire 1.4.8 daemon with
 generated signals (draft PRs #90, #115, #116) is parked as qualification
 evidence; its companion process, real-time owner and stop/fence code may be
-reused, its pinned-SDK scope is not required. The private-daemon notes in
-[native Linux qualification](native-linux-qualification.md) describe that
-parked path, not 0.1. The in-process null/file PCM helpers in
+reused, its pinned-SDK scope is not required. Its private-daemon qualification notes are in the archive tag
+`archive/pre-pipeweaver-2026-12-11/main`. The in-process null/file PCM helpers in
 `src/runtime/linux_audio.rs` remain test tooling; the 0.1 audio path is the
 worker described here.
 

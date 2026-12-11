@@ -33,16 +33,6 @@ name = "mixyard-web"
 path = "src/bin/mixyard-web.rs"
 required-features = ["desktop"]
 
-[[bin]]
-name = "mixyard-context"
-path = "src/bin/mixyard-context.rs"
-required-features = ["desktop"]
-
-[[bin]]
-name = "mixyard-automation"
-path = "src/bin/mixyard-automation.rs"
-required-features = ["desktop"]
-
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

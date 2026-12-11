@@ -1,11 +1,7 @@
 //! Bounded loopback HTTP transport for the existing core APIs.
-mod activation;
 mod api;
 mod assets;
-mod automation;
 mod processing;
-#[allow(dead_code)] // Also compiled by the independent authenticated control workspace.
-pub mod remote;
 
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
@@ -35,7 +31,6 @@ struct State {
     instance: String,
     store: profiles::Store,
     assets: assets::Assets,
-    activation: activation::Service,
     operations: Arc<Semaphore>,
 }
 
@@ -47,7 +42,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     while let Some(option) = args.next() {
         if option == "--help" || option == "-h" {
-            println!("Usage: mixyard-web [--store DIRECTORY] [--instance NAME] [--port PORT] [--assets DIRECTORY]\nServes http://127.0.0.1:{DEFAULT_PORT} unless --port is given (0 picks a free port).\nLoopback draft editing, read-only diagnostics and explicitly reviewed stored-profile automation; native audio remains unavailable.");
+            println!("Usage: mixyard-web [--store DIRECTORY] [--instance NAME] [--port PORT] [--assets DIRECTORY]\nServes http://127.0.0.1:{DEFAULT_PORT} unless --port is given (0 picks a free port).\nLoopback draft editing and read-only diagnostics; native audio remains unavailable.");
             return Ok(());
         }
         if !["--store", "--instance", "--port", "--assets"].contains(&option.as_str()) {
@@ -76,7 +71,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let store = profiles::Store::new(&profile_path)?;
     // Fail before serving instead of answering every request with HTTP 500.
     store.check_location()?;
-    let activation = activation::Service::start(&profile_path, instance.clone());
     let assets = assets::Assets::load(&assets)?;
     let mut random = [0u8; 32];
     getrandom::fill(&mut random).map_err(|e| io::Error::other(e.to_string()))?;
@@ -99,7 +93,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 instance,
                 store,
                 assets,
-                activation,
                 operations: Arc::new(Semaphore::new(4)),
             });
             let connections = Arc::new(Semaphore::new(32));
@@ -321,8 +314,4 @@ fn json(value: &impl Serialize) -> Reply {
             "Cannot serialize result within the 8 MiB limit; reread before retrying a write",
         ),
     }
-}
-
-fn activation_route(path: &str, bytes: &[u8], state: &State) -> Reply {
-    state.activation.route(path, bytes)
 }
