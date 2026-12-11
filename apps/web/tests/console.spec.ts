@@ -47,8 +47,6 @@ async function gain(page: Page, label: string, value: string) {
 
 test('first run shows only local guidance and reachable import actions', async ({ page }) => {
   await mockApi(page, true); await start(page)
-  // Remote/device authority detail is only for hosts that supply management targets.
-  await expect(page.getByRole('region', { name: 'Management target' })).toHaveCount(0)
   await expect(page.getByText('Stored draft refreshed.')).toHaveCount(0)
   await expect(page.getByRole('heading', { name: 'Start with a configuration' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Open profiles' })).toHaveCount(0)

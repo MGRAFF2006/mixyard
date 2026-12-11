@@ -1,10 +1,10 @@
 # Mixyard desktop
 
 The Tauri 2 shell mounts the current `apps/web` Vue console and its routing,
-profiles, DSP/channel/delay and situation workflows. There is no second desktop
-mixer model. The desktop supplies a bounded native transport through `Api(fetcher)`;
-the console owns its selected management target, session epochs, revisions and
-stored-intent guards. Management targets are separate from audio destinations.
+profiles, inspection and DSP/channel/delay workflows. There is no second desktop
+mixer model. The desktop supplies a bounded native transport to the local service
+through `Api(fetcher)`; the console owns its session epochs, revisions and
+stored-intent guards.
 
 ## Run
 
@@ -18,23 +18,21 @@ fixture state when the service is absent.
 
 The native bridge permits exact local console API routes, bounded JSON strings
 and the local CSRF token. It rejects arbitrary origins, redirects, bearer headers,
-remote-control routes, shell commands and filesystem paths. Request serialization
+other routes, shell commands and filesystem paths. Request serialization
 is preserved, including DSP integer precision. At most four blocking operations
 are admitted, with bounded response/header sizes and a ten-second transport
 deadline. A timeout or cancelled completion never causes an automatic write retry;
 refresh and review the owning store first.
 
-**Paired remote TLS transport is not implemented in this shell.** The shared
-console supports trusted transport injection, but this native adapter must not
-send `/control/*` credentials to the local CSRF service or invent device identity.
-Legacy local sessions show identity unavailable. Live native audio mute is disabled;
-all editable routing/profile levels are stored intent, not applied audio.
+The shell manages only the local service; there is no remote or paired device
+control. Live native audio mute is disabled; all editable routing/profile levels
+are stored intent, not applied audio.
 
 ## Windows, macOS and Linux lifecycle
 
-The tray/menu bar offers target/status labels, Open Mixer, a compact window,
-Profiles (opening the same shared console), unavailable live mute, Close and Quit
-UI. Compact/full use the same webview, preserving the selected target and draft.
+The tray/menu bar offers a local service status label, Open Mixer, a compact
+window, Profiles (opening the same shared console), unavailable live mute, Close
+and Quit UI. Compact/full use the same webview, preserving the draft.
 Closing or quitting is checked against unsaved drafts before the UI exits.
 A separate read-only local lifecycle diagnostics subscription never retargets
 console edits or grants audio control.
@@ -75,10 +73,9 @@ These are CI artifacts for qualification, not published releases.
 A prepared workflow is not an executed pass. Current run results and raw evidence
 belong on the PR. Local verification can reuse compatible read-only dependencies;
 SDK/native builds must respect the task's disk budget. Native audio, hardware
-capture/render, gap-free runtime survival, physical presentation, remote desktop
-pairing and mobile support are separate gates. See
+capture/render, gap-free runtime survival, physical presentation and mobile
+support are separate gates. See
 [the native harness](../../verification/desktop-native/README.md).
 
-Paired native TLS management and the OOB invitation / platform-vault flow are
-specified in [desktop paired control](../../docs/desktop-paired-control.md).
-The local loopback CSRF target and independent lifecycle diagnostics stay separate.
+The local loopback console session and the independent lifecycle diagnostics stay
+separate.

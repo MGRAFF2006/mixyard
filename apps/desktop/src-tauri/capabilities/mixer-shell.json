@@ -1,6 +1,6 @@
 {
   "identifier": "mixer-shell",
-  "description": "Shared console over distinct local CSRF or native paired TLS transports. Native credentials stay in the platform vault. Only bounded canonical management commands; no remote origins or generic shell/filesystem bridge.",
+  "description": "Shared console over the local CSRF loopback transport. Only bounded canonical management commands; no remote origins or generic shell/filesystem bridge.",
   "local": true,
   "windows": [
     "main"
@@ -14,15 +14,6 @@
     "allow-console-request",
     "allow-set-compact",
     "allow-update-tray-context",
-    "allow-take-ui-action",
-    "allow-paired-list",
-    "allow-paired-pair",
-    "allow-paired-prepare-open",
-    "allow-paired-cancel-open",
-    "allow-paired-open",
-    "allow-paired-request",
-    "allow-paired-disconnect",
-    "allow-paired-forget",
-    "allow-paired-revoke"
+    "allow-take-ui-action"
   ]
 }
