@@ -15,16 +15,18 @@ graph:
 | 2. Control surface | Socket directory 0700 and socket 0600, owned by the user; the daemon's only listener is `127.0.0.1:6498`; a connection to a non-loopback address is refused; a foreign `Host` (DNS rebinding, or `localhost`) and a command or WebSocket upgrade from another origin (including another loopback address) get 403; responses forbid framing; the client refuses a runtime directory other users can write | `stat`, `ss`, `curl` |
 | 3. Gain and mix-minus | Tones played into two virtual sinks arrive on two virtual sources at the expected gain (relative error under 1e-3 in every second); the tone without a route is below 1e-5 | per-frequency correlation of the captures (`pwh.py levels`) |
 | 4. Live control | A volume change takes effect; source mute and target mute give exact zeros; unmute restores the level | `levels`, `silence` |
-| 5. Explicit attach | A physical target attached by the user plays into the fake sink at the expected gain and stays attached across an engine reset (which recreates the Mixyard nodes); a second sink with the same description is not linked in its place; removing a microphone from one of two strips keeps the other's input; requests to change the default output or input are refused and the `default` metadata stays | monitor capture, `pw-dump`, `pw-metadata` |
+| 5. Explicit attach | A physical target attached by the user plays into the fake sink at the expected gain and stays attached across an engine reset (which recreates the Mixyard nodes); a second sink with the same description is not linked in its place; removing a microphone from one of two strips keeps the other's input, and deleting the last strip that uses it releases it; requests to change the default output or input are refused and the `default` metadata stays | monitor capture, `pw-dump`, `pw-metadata` |
 | 6. Teardown and restart | SIGTERM leaves no Mixyard nodes or links; after a restart all three kinds of attachment and a seeded application assignment are gone, in the saved profile too, so nothing links to the fake hardware | `pw-dump`, profile file |
-| 7. No other output | With every other sink removed, WirePlumber may fall back to a Mixyard sink, but the configured defaults, read during the fallback, stay as at the start; once the real sink is back it is the default again and the `default` metadata matches the start; after the final SIGTERM the graph's nodes match the baseline | `pw-metadata`, `pw-dump` |
+| 7. No other output | With every other sink removed, WirePlumber may fall back to a Mixyard sink, but from removal to return the `default` metadata changes only in the effective default sink and source (monitored), and the configured defaults read during the fallback stay as at the start; once the real sink is back it is the default again and the `default` metadata matches the start; after the final SIGTERM the graph's nodes match the baseline | `pw-metadata`, `pw-dump` |
 
 Negative controls check that `levels` and `silence` detect a wrong gain, a
 tone that should be absent, and sound where silence is expected.
 
 The engine's audio callback is not real-time safe yet, so a capture can
-contain a dropout: a short dip below the expected level in a minority of
-seconds (`levels` reports `"dropout": true`). On pull requests only such a
+contain a dropout: a skipped or repeated buffer (a phase jump in the tone) or
+a silence of at most 100 ms, with every other 100 ms block of the affected
+seconds at the expected level (`levels` reports `"dropout": true`). Negative
+controls check that a wrong gain, with or without such a gap, is not a dropout. On pull requests only such a
 failure is retried, once; the retry is logged as a warning (a GitHub
 annotation, and a line in the job summary with what was measured), and the
 run keeps its captures. The nightly run sets `MIXYARD_AUDIO_STRICT=1`, so a

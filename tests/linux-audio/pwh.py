@@ -163,21 +163,30 @@ def cmd_levels(args):
                     errors.append(f"{f} Hz on channel {c} at {m:.6g}, expected {expect:.6g} "
                                   f"(rel tol {args.rel_tol:g})")
                     break
-    # Continuity: where a tone is expected, the signal never goes silent. A
-    # short gap barely moves a one-second level, so it is checked on its own.
-    audible = [float(a) for _, a in (item.split("=") for item in args.expect) if float(a) > 0]
-    res["gaps"] = []
+    # Continuity, checked on its own because a short glitch barely moves a
+    # one-second level: where a tone is expected the signal never goes silent,
+    # and each 100 ms block keeps the tone's level and phase (a skipped or
+    # repeated buffer shifts the phase).
+    audible = {float(f): float(a) for f, a in (item.split("=") for item in args.expect) if float(a) > 0}
+    res["gaps"], res["discontinuities"] = [], []
     if audible:
         res["gaps"] = silent_gaps(samp, ch, start, start + seconds * rate,
-                                  GAP_LEVEL * min(audible), GAP_FRAMES)
+                                  GAP_LEVEL * min(audible.values()), GAP_FRAMES)
         if res["gaps"]:
             errors.append(f"{len(res['gaps'])} silent gap(s), first at frame {res['gaps'][0]['frame']} "
                           f"on channel {res['gaps'][0]['channel']}")
+        res["blocks"] = block_levels(samp, ch, rate, start, seconds, audible)
+        res["discontinuities"] = discontinuities(res["blocks"], audible)
+        if res["discontinuities"]:
+            first = res["discontinuities"][0]
+            errors.append(f"{len(res['discontinuities'])} discontinuities, first in block {first['block']} "
+                          f"on channel {first['channel']} at {first['freq']:g} Hz")
     if res["non_finite"]:
         errors.append("non-finite samples")
     if errors:
         res["error"] = "; ".join(errors)
         res["dropout"] = looks_like_dropout(res, seconds, rate, start, args)
+    res.pop("blocks", None)
     return out(res, not errors)
 
 
@@ -186,6 +195,57 @@ def cmd_levels(args):
 # that level for at most one or two frames.
 GAP_LEVEL = 0.01
 GAP_FRAMES = 8
+
+
+# Blocks of 100 ms: whole cycles of every integer multiple of 10 Hz, so other
+# tones do not leak in and a continuous tone keeps the same phase in every
+# block. A discontinuity is a block whose phase moved by more than
+# BLOCK_PHASE_TOL radians from the previous block: a skipped or repeated frame
+# moves a 300 Hz tone by 0.04 rad, while a gain change keeps the phase.
+BLOCKS_PER_SECOND = 10
+BLOCK_LEVEL_TOL = 0.01
+BLOCK_PHASE_TOL = 0.01
+# Longer silences are lost audio, not a dropout.
+MAX_DROPOUT_GAP_SECONDS = 0.1
+
+
+def block_levels(samp, ch, rate, start, seconds, tones):
+    """{freq: [[(amplitude, phase) per block] per channel]}; frequencies without
+    whole cycles per block are left out (not checked for continuity)."""
+    n = rate // BLOCKS_PER_SECOND
+    out_ = {}
+    for freq in tones:
+        if (freq * n / rate) % 1 or rate % BLOCKS_PER_SECOND:
+            continue
+        w = 2 * math.pi * freq / rate
+        per_channel = []
+        for c in range(ch):
+            blocks = []
+            for b in range(seconds * BLOCKS_PER_SECOND):
+                first = start + b * n
+                i_sum = q_sum = 0.0
+                for k in range(first, first + n):
+                    v = samp[k * ch + c]
+                    i_sum += v * math.cos(w * k)
+                    q_sum += v * math.sin(w * k)
+                blocks.append((2 * math.hypot(i_sum, q_sum) / n, math.atan2(q_sum, i_sum)))
+            per_channel.append(blocks)
+        out_[freq] = per_channel
+    return out_
+
+
+def discontinuities(blocks, tones):
+    found = []
+    for freq, per_channel in blocks.items():
+        expect = tones[freq]
+        for c, values in enumerate(per_channel):
+            for b in range(1, len(values)):
+                amp, phase = values[b]
+                moved = abs((phase - values[b - 1][1] + math.pi) % (2 * math.pi) - math.pi)
+                if moved > BLOCK_PHASE_TOL:
+                    found.append({"freq": freq, "channel": c, "block": b,
+                                  "level": amp / expect, "phase_step": moved})
+    return found[:50]
 
 
 def silent_gaps(samp, ch, begin, end, level, min_frames):
@@ -203,32 +263,46 @@ def silent_gaps(samp, ch, begin, end, level, min_frames):
 
 
 def looks_like_dropout(res, seconds, rate, start, args):
-    """True if the failure is a dropout: the signal has silent gaps, and every
-    second whose level is off contains a gap on that channel and reads low.
-    Every expected tone is at its level in most seconds. A wrong level without
-    a gap (a gain error, even in one second), a level that is too high, a tone
-    that should be absent, a short capture or non-finite samples are not
-    dropouts (retry_once in lib.sh retries only dropouts)."""
-    if not res["gaps"] or res["non_finite"] or seconds < args.min_seconds:
+    """True if the failure is a dropout: every second whose level is off
+    contains a discontinuity or a short silent gap on that channel, and every
+    100 ms block of that second away from them has the expected level (so the
+    gain itself is right). A level error in a continuous second (a gain error), a gain error
+    with a glitch in it, a level that is too high, a tone that should be
+    absent, a short capture or non-finite samples are not dropouts (retry_once
+    in lib.sh retries only dropouts)."""
+    if not (res["gaps"] or res["discontinuities"]) or res["non_finite"] or seconds < args.min_seconds:
         return False
-    gap_seconds = set()
+    if any(gap["frames"] > MAX_DROPOUT_GAP_SECONDS * rate for gap in res["gaps"]):
+        return False
+    per_block = rate // BLOCKS_PER_SECOND
+    glitched = set()  # (channel, block)
+    for d in res["discontinuities"]:
+        glitched.add((d["channel"], d["block"]))
     for gap in res["gaps"]:
-        first = (gap["frame"] - start) // rate
-        last = (gap["frame"] + gap["frames"] - 1 - start) // rate
-        gap_seconds.update((gap["channel"], k) for k in range(first, last + 1))
-    allowed = max(1, seconds // 3)
-    for tone in res["tones"].values():
+        first = (gap["frame"] - start) // per_block
+        last = (gap["frame"] + gap["frames"] - 1 - start) // per_block
+        glitched.update((gap["channel"], b) for b in range(first, last + 1))
+    for freq, tone in res["tones"].items():
         expect = tone["expect"]
         for c, per_second in enumerate(tone["measured"]):
             if expect == 0.0:
                 if any(m > args.floor for m in per_second):
                     return False
                 continue
-            off = [k for k, m in enumerate(per_second) if abs(m - expect) > args.rel_tol * expect]
-            if len(off) > allowed:
-                return False
-            if any(per_second[k] > expect or (c, k) not in gap_seconds for k in off):
-                return False
+            for k, m in enumerate(per_second):
+                if abs(m - expect) <= args.rel_tol * expect:
+                    continue
+                if m > expect:
+                    return False
+                blocks = range(k * BLOCKS_PER_SECOND, (k + 1) * BLOCKS_PER_SECOND)
+                if not any((c, b) in glitched for b in blocks):
+                    return False
+                levels = res.get("blocks", {}).get(float(freq))
+                if levels is None:
+                    return False
+                if any(abs(levels[c][b][0] - expect) > BLOCK_LEVEL_TOL * expect
+                       for b in blocks if not any((c, g) in glitched for g in (b - 1, b, b + 1))):
+                    return False
     return True
 
 
@@ -401,9 +475,15 @@ def cmd_stats(args):
 
 
 def cmd_mutate(args):
-    """Writes a copy with --frames samples from --frame replaced by --value or
-    multiplied by --gain, on --channel or every channel (negative controls only)."""
+    """Writes a copy with --frames samples from --frame replaced by --value,
+    multiplied by --gain, or removed (--skip, every channel), on --channel or
+    every channel (negative controls only)."""
     rate, ch, samp = read_wav(args.captured)
+    if args.skip:
+        del samp[args.frame * ch:(args.frame + args.frames) * ch]
+        write_wav(args.out, samp, rate, ch)
+        return out({"check": "mutate", "out": args.out, "frame": args.frame,
+                    "frames": args.frames, "skip": True}, True)
     channels = range(ch) if args.all_channels else [args.channel]
     for frame in range(args.frame, args.frame + args.frames):
         for c in channels:
@@ -650,8 +730,33 @@ def default_metadata_entries():
     text = proc.stdout + proc.stderr
     if 'Found "default" metadata' not in text:
         raise LookupError("no default metadata")
-    return sorted([int(m.group(1)), m.group(2), m.group(3), m.group(4)]
-                  for m in METADATA_ENTRY.finditer(text))
+    entries = sorted([int(m.group(1)), m.group(2), m.group(3), m.group(4)]
+                     for m in METADATA_ENTRY.finditer(text))
+    if not entries:
+        # WirePlumber always keeps the effective defaults here; none means a failed read.
+        raise LookupError("default metadata has no entries")
+    return entries
+
+
+# Keys WirePlumber itself rewrites when the available devices change.
+EFFECTIVE_DEFAULT_KEYS = ("default.audio.sink", "default.audio.source")
+
+
+def cmd_metadata_changes(args):
+    """Checks a `pw-metadata -n default -m` log: it must show the effective
+    default sink changing (evidence the log covers the transition), and every
+    other entry must be one already in the --baseline snapshot, so nothing
+    wrote configured defaults or stream targets at any point in between."""
+    with open(args.log) as f:
+        seen = [[int(m.group(1)), m.group(2), m.group(3), m.group(4)]
+                for m in METADATA_ENTRY.finditer(f.read())]
+    with open(args.baseline) as f:
+        before = [list(e) for e in json.load(f)]
+    sink_changes = [e for e in seen if e[1] == "default.audio.sink" and e not in before]
+    unexpected = [e for e in seen if e[1] not in EFFECTIVE_DEFAULT_KEYS and e not in before]
+    res = {"check": "metadata-changes", "entries": len(seen), "sink_changes": sink_changes,
+           "unexpected": unexpected}
+    return out(res, bool(sink_changes) and not unexpected)
 
 
 def cmd_metadata(args):
@@ -941,6 +1046,7 @@ def main():
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--value", help="float, also 'nan' or 'inf'")
     g.add_argument("--gain", type=float, help="multiply the samples")
+    g.add_argument("--skip", action="store_true", help="remove the frames (a skipped buffer)")
     p.set_defaults(fn=cmd_mutate)
 
     for name, fn, helptext in (("nodes", cmd_nodes, "list nodes matching --prop key=value"),
@@ -985,6 +1091,11 @@ def main():
     g.add_argument("--save")
     g.add_argument("--expect")
     p.set_defaults(fn=cmd_metadata)
+
+    p = sub.add_parser("metadata-changes", help="a pw-metadata -m log shows only effective-default changes")
+    p.add_argument("log")
+    p.add_argument("--baseline", required=True)
+    p.set_defaults(fn=cmd_metadata_changes)
 
     p = sub.add_parser("link", help="link SOURCE outputs (or --monitor ports) to TARGET inputs by channel")
     p.add_argument("source")

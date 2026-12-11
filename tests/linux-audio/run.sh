@@ -125,11 +125,13 @@ pwh_ok metadata-baseline metadata --save "$CASE_OUT/default-metadata-before.json
 # fake_app BINARY NAME: a playback stream into harness.app.sink whose client
 # reports application.process.binary=BINARY and application.name=NAME, the
 # keys the daemon uses to recognise applications. PipeWire takes the binary name from
-# the executable's real path, so this is a copy of pw-cat, not a symlink.
-mkdir -p "$CASE_OUT/fake-apps"
+# the executable's real path, so this is a copy of pw-cat, not a symlink. The
+# copies stay in the session directory, out of the uploaded artifacts.
+FAKE_APPS=$SESSION_DIR/fake-apps
+mkdir -p "$FAKE_APPS"
 fake_app() {
-  cp "$(command -v pw-cat)" "$CASE_OUT/fake-apps/$1"
-  "$CASE_OUT/fake-apps/$1" --playback -P "{ application.name=\"$2\" node.name=harness.app.$1 node.autoconnect=false }" \
+  cp "$(command -v pw-cat)" "$FAKE_APPS/$1"
+  "$FAKE_APPS/$1" --playback -P "{ application.name=\"$2\" node.name=harness.app.$1 node.autoconnect=false }" \
     "$CASE_OUT/low.wav" > "$CASE_OUT/app-$1.log" 2>&1 &
   wait_node "harness.app.$1" > /dev/null || fail "fake $2 stream did not appear"
   pwh link "harness.app.$1" harness.app.sink > "$CASE_OUT/app-$1.link.json" ||
@@ -260,31 +262,45 @@ capture_mixes() {
   record_stop "$CAPTURE_FRAMES"
   REC_PID=$callsend_rec REC_WAV=$callsend_wav
   record_stop "$CAPTURE_FRAMES"
+  # Both captures are analysed, so a mix-minus leak is seen even if Stream fails.
+  local rc=0
   LEVELS_JSON+=("$CASE_OUT/levels-stream$ATTEMPT.json")
   pwh_ok levels-stream$ATTEMPT levels --captured "$CASE_OUT/stream$ATTEMPT.wav" \
-    --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)" --min-seconds "$SECONDS_PER_CAPTURE" || return 1
+    --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)" --min-seconds "$SECONDS_PER_CAPTURE" || rc=1
   LEVELS_JSON+=("$CASE_OUT/levels-callsend$ATTEMPT.json")
   pwh_ok levels-callsend$ATTEMPT levels --captured "$CASE_OUT/callsend$ATTEMPT.wav" \
-    --expect "$LOW=$(gain 80)" --expect "$HIGH=0" --min-seconds "$SECONDS_PER_CAPTURE"
+    --expect "$LOW=$(gain 80)" --expect "$HIGH=0" --min-seconds "$SECONDS_PER_CAPTURE" || rc=1
+  return $rc
 }
 retry_once "Stream carries Music at volume 80 and Call at 100; CallSend carries Music and not Call (mix-minus)" capture_mixes
 expect_fail "levels detects a wrong gain" \
   pwh_quiet negative-wrong-gain levels --captured "$CASE_OUT/stream$ATTEMPT.wav" --expect "$LOW=$(gain 81)"
 expect_fail "levels detects a tone that should be absent" \
   pwh_quiet negative-absent-tone levels --captured "$CASE_OUT/stream$ATTEMPT.wav" --expect "$HIGH=0"
-# Dropout classification: a 24-frame gap fails and counts as a dropout; one
-# second at half gain (no gap) fails and does not.
+# Dropout classification: a 24-frame gap or a skipped 1024-frame buffer fails
+# and counts as a dropout; one second at half gain, with or without a gap in
+# it, fails and does not.
 is_dropout() { python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])).get("dropout") is not (sys.argv[2] == "yes"))' "$CASE_OUT/$1.json" "$2"; }
 pwh_ok gap-wav mutate --captured "$CASE_OUT/stream$ATTEMPT.wav" --out "$CASE_OUT/stream-gap.wav" \
   --frame $((RATE + RATE / 2)) --frames 24 --all-channels --value 0
 expect_fail "levels detects a 24-frame silent gap" pwh_quiet negative-gap levels \
   --captured "$CASE_OUT/stream-gap.wav" --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)"
 check "a short silent gap counts as a dropout" is_dropout negative-gap yes
+pwh_ok skip-wav mutate --captured "$CASE_OUT/stream$ATTEMPT.wav" --out "$CASE_OUT/stream-skip.wav" \
+  --frame $((RATE + RATE / 2)) --frames 1024 --skip
+expect_fail "levels detects a skipped buffer" pwh_quiet negative-skip levels \
+  --captured "$CASE_OUT/stream-skip.wav" --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)"
+check "a skipped buffer counts as a dropout" is_dropout negative-skip yes
 pwh_ok half-wav mutate --captured "$CASE_OUT/stream$ATTEMPT.wav" --out "$CASE_OUT/stream-half.wav" \
   --frame $((RATE / 2)) --frames "$RATE" --all-channels --gain 0.5
 expect_fail "levels detects one second at half gain" pwh_quiet negative-half levels \
   --captured "$CASE_OUT/stream-half.wav" --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)"
 check "a level error without a gap is not a dropout" is_dropout negative-half no
+pwh_ok half-gap-wav mutate --captured "$CASE_OUT/stream-half.wav" --out "$CASE_OUT/stream-half-gap.wav" \
+  --frame "$RATE" --frames 24 --all-channels --value 0
+expect_fail "levels detects half gain with a short gap in it" pwh_quiet negative-half-gap levels \
+  --captured "$CASE_OUT/stream-half-gap.wav" --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)"
+check "a short gap does not excuse a level error" is_dropout negative-half-gap no
 kill "$CALL_PLAY"; wait "$CALL_PLAY" 2> /dev/null || true
 
 # capture_level NODE NAME --expect ...: record NODE's monitor and measure it.
@@ -360,17 +376,31 @@ check "the attached device stays linked" hw_sink_linked twin
 pw-cli destroy "$(pw_id ci_hw_sink_twin)" > /dev/null
 # One attachment of each kind the profile stores: physical target (Speakers),
 # physical source and virtual target.
+# A microphone feeds its strips through one capture bridge (bridge-put/-get).
+# Deleting the only strip that uses it releases the microphone.
+cli node create physical-source MicTmp
+cli node edit MicTmp attach-physical-node "$(pw_id ci_hw_source)"
+sleep 0.5
+check "the microphone is captured for MicTmp" pwh_ok mic-linked-tmp links --from ci_hw_source --min-count 2
+cli node edit MicTmp remove
+sleep 0.5
+check "deleting the last strip that uses the microphone unlinks it" \
+  pwh_ok mic-released links --from ci_hw_source --expect-count 0
+check "and removes its capture bridge" \
+  pwh_ok bridge-gone nodes --prop node.name=bridge-get.ci_hw_source --expect-count 0
+# The same microphone on two strips: removing it from Mic2 keeps Mic's input.
 cli node create physical-source Mic
 cli node edit Mic attach-physical-node "$(pw_id ci_hw_source)"
-# The same microphone on a second strip: removing it there keeps Mic's input
-# (both use one capture bridge).
 cli node create physical-source Mic2
 cli node edit Mic2 attach-physical-node "$(pw_id ci_hw_source)"
 sleep 0.5
 check "the microphone is captured" pwh_ok mic-linked-two links --from ci_hw_source --min-count 2
+check "the bridge feeds both strips" pwh_ok bridge-two links --from bridge-get.ci_hw_source --expect-count 4
 cli node edit Mic2 remove-physical-node 0
 sleep 0.5
-check "removing it from Mic2 keeps Mic's input" pwh_ok mic-linked-after-remove links --from ci_hw_source --min-count 2
+check "removing it from Mic2 keeps the microphone captured" \
+  pwh_ok mic-linked-after-remove links --from ci_hw_source --min-count 2
+check "and the bridge feeds only Mic" pwh_ok bridge-one links --from bridge-get.ci_hw_source --expect-count 2
 cli node edit CallSend attach-physical-node "$(pw_id ci_hw_sink)"
 MUSIC_ID=$(node_id Music)
 curl -s -X POST -H 'Content-Type: application/json' \
@@ -443,6 +473,10 @@ note "== 7. no other output: the desktop's fallback ends when a real one returns
 # the lowest priority, so with no other sink it may pick one of them (as when
 # the only headphones are unplugged). Mixyard writes nothing: once a real sink
 # is back it is the default again, and no configured default names Mixyard.
+# Every change to the default metadata from here until the real sink is back.
+stdbuf -oL pw-metadata -n default -m > "$CASE_OUT/metadata-monitor.log" 2>&1 &
+METADATA_MONITOR=$!
+sleep 0.5
 pw-cli destroy "$(pw_id harness.app.sink)" > /dev/null
 pw-cli destroy "$(pw_id ci_hw_sink)" > /dev/null
 # A probe error fails here too (--expect-count 0 needs a successful dump).
@@ -470,6 +504,10 @@ wait_node ci_hw_sink > /dev/null || fail "ci_hw_sink did not come back"
 wait_node harness.app.sink > /dev/null || fail "harness.app.sink did not come back"
 for _ in $(seq 50); do hw_untouched sink-back > /dev/null 2>&1 && break; sleep 0.2; done
 check "the real sink is the default again" hw_untouched sink-back
+sleep 0.5
+kill "$METADATA_MONITOR"; wait "$METADATA_MONITOR" 2> /dev/null || true
+check "only WirePlumber's effective defaults changed during the transition" \
+  pwh_ok metadata-changes metadata-changes "$CASE_OUT/metadata-monitor.log" --baseline "$CASE_OUT/default-metadata-before.json"
 check "default metadata as before" pwh_ok metadata-sink-back metadata --expect "$CASE_OUT/default-metadata-before.json"
 daemon_stop
 check "no Mixyard nodes or links after the second SIGTERM" pwh_ok no-owned-final assert-no-owned --wait 5
