@@ -50,7 +50,10 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
 - [ ] Soak test: 30–60 minutes with bounded xruns and memory.
 - [ ] Source loss gives silence and leaves no nodes or links behind. (Done:
       removing a source leaves the other sources in every mix untouched.)
-- [ ] Microphone consent and output arming, both forgotten on restart.
+- [ ] Microphone consent and output arming, both forgotten on restart. This
+      also closes the detach race in
+      [#153](https://github.com/MGRAFF2006/mixyard/issues/153): a dropped link
+      is recovered only while its strip still lists the device.
 - [ ] Foreign-link policing: links into Mixyard's inputs or from its outputs to
       real sinks that Mixyard did not create are removed. The old contract in
       the [`archive/pre-pipeweaver-2026-12-11/main`](https://github.com/MGRAFF2006/mixyard/blob/archive/pre-pipeweaver-2026-12-11/main/docs/linux-preview.md)
