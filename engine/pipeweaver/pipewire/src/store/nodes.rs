@@ -89,6 +89,11 @@ impl Store {
             // https://gitlab.freedesktop.org/pipewire/pipewire/-/wikis/Virtual-Devices
             "audio.position" => "FL,FR",
 
+            // Mixyard: lowest priority, so WirePlumber picks any other sink or source as the
+            // default before one of ours. If no other device exists it may still fall back to a
+            // Mixyard node; Mixyard itself never writes the default.
+            "priority.session" => "-1000",
+
             // If upstream is managing the volumes via a filter, we don't want Pipewire interfering
             "monitor.channel-volumes" => match properties.managed_volume {
                 true => "false",

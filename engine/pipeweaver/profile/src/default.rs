@@ -111,18 +111,30 @@ impl Profile {
             routes: HashMap::new(),
 
             audio_node_quantum: None,
+            // Upstream pre-assigned Firefox, Chromium and Chrome to Browser, which moves those
+            // streams by writing their target into the `default` metadata as soon as they
+            // appear. Mixyard moves an application only after the user assigns it.
             application_mapping: enum_map! {
-                DeviceType::Source => {
-                    HashMap::from([
-                        ("firefox".into(), HashMap::from([("Firefox".into(), browser_id)])),
-                        ("chromium".into(), HashMap::from([("Chromium".into(), browser_id)])),
-                        ("chrome".into(), HashMap::from([("Google Chrome".into(), browser_id)])),
-                    ])
-                },
-                DeviceType::Target => {
-                    Default::default()
-                }
+                DeviceType::Source => Default::default(),
+                DeviceType::Target => Default::default(),
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Profile;
+
+    #[test]
+    fn first_start_touches_nothing_outside_mixyard() {
+        let profile = Profile::base_settings();
+        let devices = &profile.devices;
+        assert!(devices.sources.physical_devices.is_empty());
+        assert!(devices.targets.physical_devices.is_empty());
+        assert!(profile.routes.is_empty());
+        for mapping in profile.application_mapping.values() {
+            assert!(mapping.is_empty(), "{mapping:?}");
         }
     }
 }
