@@ -51,7 +51,8 @@ cargo build --locked --release
 
 The daemon adds Mixyard's virtual devices to your PipeWire session and opens
 its UI at `http://127.0.0.1:6498`. It starts without any of your real devices
-and never changes your default output or input. Stopping it (Ctrl-C) removes
+and never changes your default output or input (if you have no other audio
+device at all, your desktop may still pick a Mixyard device as the default). Stopping it (Ctrl-C) removes
 everything it created. Details: [engine/README.md](engine/README.md).
 
 ### Web console
