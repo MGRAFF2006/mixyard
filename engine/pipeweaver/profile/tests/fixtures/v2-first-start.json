@@ -1,0 +1,103 @@
+{
+  "application_mapping": {
+    "Source": {},
+    "Target": {}
+  },
+  "audio_node_quantum": null,
+  "devices": {
+    "physical_device_port_maps": {
+      "Source": [],
+      "Target": []
+    },
+    "sources": {
+      "device_order": {
+        "Default": [
+          "01J000000000000000000000C1",
+          "01J000000000000000000000C2"
+        ],
+        "Hidden": [],
+        "Pinned": []
+      },
+      "physical_devices": [],
+      "virtual_devices": [
+        {
+          "description": {
+            "colour": {
+              "blue": 30,
+              "green": 20,
+              "red": 10
+            },
+            "id": "01J000000000000000000000C1",
+            "name": "System"
+          },
+          "filters": [],
+          "mute_states": {
+            "mute_state": [],
+            "mute_targets": {
+              "TargetA": [],
+              "TargetB": []
+            }
+          },
+          "volume": 100
+        },
+        {
+          "description": {
+            "colour": {
+              "blue": 30,
+              "green": 20,
+              "red": 10
+            },
+            "id": "01J000000000000000000000C2",
+            "name": "Browser"
+          },
+          "filters": [],
+          "mute_states": {
+            "mute_state": [],
+            "mute_targets": {
+              "TargetA": [],
+              "TargetB": []
+            }
+          },
+          "volume": 100
+        }
+      ]
+    },
+    "targets": {
+      "device_order": {
+        "Default": [
+          "01J000000000000000000000D1"
+        ],
+        "Hidden": [],
+        "Pinned": []
+      },
+      "physical_devices": [],
+      "virtual_devices": [
+        {
+          "attached_devices": [],
+          "attached_port_maps": [],
+          "description": {
+            "colour": {
+              "blue": 30,
+              "green": 20,
+              "red": 10
+            },
+            "id": "01J000000000000000000000D1",
+            "name": "Chat Mic"
+          },
+          "filters": [],
+          "mix": "00000000000000000000000001",
+          "mute_state": "Unmuted",
+          "volume": 100
+        }
+      ]
+    }
+  },
+  "mixes": [
+    {
+      "id": "00000000000000000000000001",
+      "name": "Chat Mic"
+    }
+  ],
+  "sends": [],
+  "version": 2
+}

@@ -1,0 +1,108 @@
+{
+  "devices": {
+    "sources": {
+      "physical_devices": [],
+      "virtual_devices": [
+        {
+          "description": {
+            "id": "01J000000000000000000000C1",
+            "name": "System",
+            "colour": {
+              "red": 10,
+              "green": 20,
+              "blue": 30
+            }
+          },
+          "mute_states": {
+            "mute_state": [],
+            "mute_targets": {
+              "TargetA": [],
+              "TargetB": []
+            }
+          },
+          "volumes": {
+            "volume": {
+              "A": 100,
+              "B": 100
+            },
+            "volumes_linked": 1.0
+          },
+          "filters": []
+        },
+        {
+          "description": {
+            "id": "01J000000000000000000000C2",
+            "name": "Browser",
+            "colour": {
+              "red": 10,
+              "green": 20,
+              "blue": 30
+            }
+          },
+          "mute_states": {
+            "mute_state": [],
+            "mute_targets": {
+              "TargetA": [],
+              "TargetB": []
+            }
+          },
+          "volumes": {
+            "volume": {
+              "A": 100,
+              "B": 100
+            },
+            "volumes_linked": 1.0
+          },
+          "filters": []
+        }
+      ],
+      "device_order": {
+        "Default": [
+          "01J000000000000000000000C1",
+          "01J000000000000000000000C2"
+        ],
+        "Pinned": [],
+        "Hidden": []
+      }
+    },
+    "targets": {
+      "physical_devices": [],
+      "virtual_devices": [
+        {
+          "description": {
+            "id": "01J000000000000000000000D1",
+            "name": "Chat Mic",
+            "colour": {
+              "red": 10,
+              "green": 20,
+              "blue": 30
+            }
+          },
+          "mute_state": "Unmuted",
+          "volume": 100,
+          "mix": "A",
+          "filters": [],
+          "attached_devices": [],
+          "attached_port_maps": []
+        }
+      ],
+      "device_order": {
+        "Default": [
+          "01J000000000000000000000D1"
+        ],
+        "Pinned": [],
+        "Hidden": []
+      }
+    },
+    "physical_device_port_maps": {
+      "Source": [],
+      "Target": []
+    }
+  },
+  "routes": {},
+  "audio_node_quantum": null,
+  "application_mapping": {
+    "Source": {},
+    "Target": {}
+  }
+}

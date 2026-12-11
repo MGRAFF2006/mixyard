@@ -20,6 +20,9 @@ pipeweaver-shared = { package = "mixyard-engine-shared", path = "../shared" }
 pipewire = { git = "https://github.com/FrostyCoolSlug/pipewire-rs.git", rev = "4d2195fb6677cf0f106b0f32fd1284c27d2c6a4c", features = ["v0_3_45"] }
 oneshot = { version = "0.2", features = ["std", "async"] }
 
+# The N-mix matrix rendered inside one filter (see src/store/matrix.rs)
+mixyard-engine-matrix = { path = "../matrix" }
+
 enum-map = { workspace = true }
 strum = { workspace = true }
 strum_macros = { workspace = true }

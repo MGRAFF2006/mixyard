@@ -13,21 +13,32 @@ graph:
 | --- | --- | --- |
 | 1. First start | Nodes say Mixyard, never Pipeweaver; every node the daemon creates is named `mixyard_…` or `mixyard.…` (also filters and capture bridges, checked again after an attach); Mixyard devices have the lowest default priority; no physical devices in the default layout; streams that identify as Firefox and Chromium get no links from Mixyard and no stream targets, and assigning one is refused; the `default` metadata (defaults and stream targets) is unchanged; nothing linked to the fake hardware | `pw-dump`, `pw-metadata`, daemon status |
 | 2. Control surface | Socket directory 0700 and socket 0600, owned by the user; the daemon's only listener is `127.0.0.1:6498`; a connection to a non-loopback address is refused; a foreign `Host` (DNS rebinding, or `localhost`) and a command or WebSocket upgrade from another origin (including another loopback address) get 403; responses forbid framing; the client refuses a runtime directory other users can write | `stat`, `ss`, `curl` |
-| 3. Gain and mix-minus | Tones played into two virtual sinks arrive on two virtual sources at the expected gain (relative error under 1e-3 in every second and every 10 ms block, with no glitch); the tone without a route is below 1e-5 | per-frequency correlation of the captures (`pwh.py levels`) |
-| 4. Live control | A volume change takes effect; source mute and target mute give exact zeros; unmute restores the level | `levels`, `silence` |
-| 5. Explicit attach | A physical target attached by the user plays into the fake sink at the expected gain and stays attached across an engine reset (which recreates the Mixyard nodes); a second sink with the same description is not linked in its place; removing a microphone from one of two strips keeps the other's input, and deleting the last strip that uses it releases it; a detached microphone stays released through an engine reset even while saving the profile fails, and the other attachments stay; requests to change the default output or input are refused and the `default` metadata stays | monitor capture, `pw-dump`, `pw-metadata` |
-| 6. Teardown and restart | SIGTERM leaves no Mixyard nodes or links; after a restart all three kinds of attachment and a seeded application assignment are gone, in the saved profile too, so nothing links to the fake hardware | `pw-dump`, profile file |
-| 7. No other output | With every other sink removed, WirePlumber may fall back to a Mixyard sink, but from removal to return the `default` metadata (monitored) changes only in the effective default sink, to a Mixyard sink that exists at that moment and back, and nothing is removed, and the configured defaults read during the fallback stay as at the start; once the real sink is back it is the default again and the `default` metadata matches the start; after the final SIGTERM the graph's nodes match the baseline | `pw-metadata`, `pw-dump` |
+| 3. Mix matrix | Four sources (one tone each) into three mixes: every tone at `AMP · 10^(dB/20)` of its send within 0.01 dB in every second and every 10 ms block, with no glitch, sends from −40 to +12 dB; a tone without a send below −90 dB in every block | per-frequency correlation of the captures (`pwh.py levels`) |
+| 4. One send change | Changing one send moves only that tone, only in that mix | `levels` on all three mixes |
+| 5. Mutes | A send muted mid-capture fades on both channels: full level until 10 ms before the end, then a linear 10 ms fade (the peak of each 2.5 ms quarter inside the linear envelope), no step above twice the bound of a 10 ms fade, then exact zeros; so does a send removed mid-capture; a mute button and a target mute give exact zeros; unmute restores the level | `pwh.py click`, `silence`, `levels` |
+| 6. Live add | Adding a source and a mix while a mix plays: no run of exact zeros and every level held in that mix; a tone then played into the new source is in that mix at its send level; the new mix plays at once | `levels`, `pwh.py zero-runs` |
+| 7. Source loss | Removing a source while two mixes play: the other tones keep their levels, with no run of zeros; afterwards the lost tone is absent | `levels`, `zero-runs` |
+| 8. Latency | A 0 dB send through the matrix and target node is a bit-exact copy, in the same cycle (lag 0), of the signal entering the matrix | `pwh.py lag`: index-coded ramp, the source's monitor and the target's in one recording |
+| 9. Explicit attach | A physical target attached by the user plays its mix into the fake sink at the send level and stays attached across an engine reset (which recreates the Mixyard nodes), after which the matrix plays again; a second sink with the same description is not linked in its place; removing a microphone from one of two strips keeps the other's input, and deleting the last strip that uses it releases it; a detached microphone stays released through an engine reset even while saving the profile fails, and the other attachments stay; requests to change the default output or input are refused and the `default` metadata stays | monitor capture, `pw-dump`, `pw-metadata` |
+| 10. Teardown and restart | SIGTERM leaves no Mixyard nodes or links; after a restart all three kinds of attachment and a seeded application assignment are gone, in the saved profile too, so nothing links to the fake hardware; mixes, sends and each target's mix are kept | `pw-dump`, profile file, daemon status |
+| 11. No other output | With every other sink removed, WirePlumber may fall back to a Mixyard sink, but from removal to return the `default` metadata (monitored) changes only in the effective default sink, to a Mixyard sink that exists at that moment and back, and nothing is removed, and the configured defaults read during the fallback stay as at the start; once the real sink is back it is the default again and the `default` metadata matches the start; after the final SIGTERM the graph's nodes match the baseline | `pw-metadata`, `pw-dump` |
 
-Negative controls check that `levels` and `silence` detect a wrong gain, a
-tone that should be absent, and sound where silence is expected.
+Expected levels come from the dB values the test sets, not from the daemon.
+Cases 3–8 also run on their own at 44.1 kHz (`--rate 44100 --matrix-only`).
 
 `levels` checks each tone in every second and in every 10 ms block: the
 signal must be exactly the expected tones, without silence, clicks or a phase
 jump (a skipped or repeated buffer), and an absent tone stays below its floor
-in every block, so a gain or routing fault of 10 ms fails. Negative controls
-check that a short gap, a skipped buffer, one second at half gain, another
-tone mixed in, and 10 ms at 95 % gain all fail.
+in every block, so a gain or routing fault of 10 ms fails. Only case 7 allows
+a few glitched blocks, where the removed source's tone stops.
+
+Negative controls check that `levels`, `silence` and `click` detect a 0.02 dB
+error, a tone that should be absent, a short gap, a skipped buffer, one second
+at half gain, another tone mixed in, 10 ms at 95 % gain, an absent send heard
+for 10 ms, sound where silence is expected, an unramped cut (also one at a
+zero crossing with a silent channel), and fades ten times or 20 % too long or
+of the wrong shape. `lag` and `zero-runs` were checked against synthetic
+signals with a one-quantum delay, silent channels and a gap.
 
 Any deviation fails the run. The engine's audio callback is not real-time
 safe yet, so a capture can contain a dropout; a flaky hosted run is rerun by
@@ -35,8 +46,10 @@ hand, and GitHub records the rerun on the pull request. A failed level check
 writes what was measured to the log and the job summary, and CI keeps the
 captures.
 
-Gains follow the daemon's current volume curve, `(volume / 100) ^ 3.8`.
-When Mixyard's dB gain model replaces it, `gain()` in `run.sh` changes with it.
+Case 8 measures from the source node's monitor, not from the player: on
+PipeWire 1.4 the hop from a client stream into a virtual source node can add
+one quantum (2048 frames in CI), on 1.0 it does not. That hop is PipeWire's
+scheduling of the source node, before the matrix.
 
 ## Run it
 
@@ -62,4 +75,6 @@ machine. Logs, captures, `pw-dump` snapshots and each check's JSON land in
   standard library only). Every check prints one JSON line and exits 0 (pass),
   1 (fail) or 2 (error).
 - `lib.sh`: shell helpers for playing, recording and checks.
-- `run.sh`: the cases above.
+- `matrix.sh`: the mix matrix cases (3–8).
+- `run.sh`: the cases above; `--rate HZ` sets the graph rate and
+  `--matrix-only` runs cases 3–8 alone.

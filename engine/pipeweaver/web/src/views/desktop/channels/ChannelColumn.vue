@@ -6,7 +6,7 @@ import {websocket} from "@/app/sockets.js";
 import {FontAwesomeIcon} from "@fortawesome/vue-fontawesome";
 import PopupBox from "@/views/desktop/inputs/PopupBox.vue";
 import MuteTargetSelector from "@/views/desktop/channels/MuteTargetSelector.vue";
-import MixAssignment from "@/views/desktop/channels/MixAssignment.vue";
+import MixSelector from "@/views/desktop/channels/MixSelector.vue";
 import PhysicalDeviceSelector from "@/views/desktop/channels/DevicePopup.vue";
 import DevicePopup from "@/views/desktop/channels/DevicePopup.vue";
 import ColourPicker from "@/views/desktop/components/ColourPicker.vue";
@@ -20,7 +20,7 @@ export default {
     ColourPicker,
     DevicePopup,
     PhysicalDeviceSelector,
-    MixAssignment,
+    MixSelector,
     MuteTargetSelector, PopupBox, FontAwesomeIcon, ChannelColumnVolume, ColourSettings
   },
   props: {
@@ -72,17 +72,16 @@ export default {
     },
 
     getVolume: function () {
-      if (!is_source(this.type)) {
+      // Targets: output volume. Virtual sources: input trim. Physical sources have no
+      // fader of their own; their level is set per mix in the matrix.
+      if (this.hasFader()) {
         return this.getDevice().volume;
       }
-
-      return this.getDevice().volumes.volume.A
+      return 100;
     },
-    getMixVolume: function () {
-      if (!is_source(this.type)) {
-        return 0;
-      }
-      return this.getDevice().volumes.volume.B
+
+    hasFader: function () {
+      return !(is_source(this.type) && this.is_physical());
     },
 
     getMuteState: function () {
@@ -116,24 +115,6 @@ export default {
     getChannelName: function () {
       return this.getDevice().description.name;
     },
-    hasMix: function () {
-      return is_source(this.type)
-    },
-    isLinked: function () {
-      if (!this.hasMix()) {
-        return false;
-      }
-      return this.getDevice().volumes.volumes_linked !== null;
-    },
-    toggleLinked: function () {
-      // SetSourceVolumeLinked(Ulid, bool),
-      let new_state = !this.isLinked();
-      let command = {
-        "SetSourceVolumeLinked": [this.getId(), new_state]
-      };
-      websocket.send_command(command);
-
-    },
     hasBasicMute: function () {
       return true;
     },
@@ -158,27 +139,15 @@ export default {
       };
     },
 
-    isActiveMix: function (mix) {
-      return this.getDevice().mix === mix;
-    },
-
-    getMixAColour: function () {
-      // If the channel doesn't have a Mix B, check it's assigned mix
-      if (!this.hasMix() && this.isActiveMix("B")) {
-        return Theme.orange;
-      }
-      return Theme.cyan;
-    },
-
-    volume_changed: function (mix, force, e) {
+    volume_changed: function (force, e) {
       if ((!force && !this.update_locked) || force) {
         this.update_locked = true;
 
-        // SetVolume(DeviceType, Ulid, Mix, u8),
+        // SetSourceVolume(Ulid, u8) / SetTargetVolume(Ulid, u8)
         let command = null;
         if (is_source(this.type)) {
           command = {
-            "SetSourceVolume": [this.getId(), mix, parseInt(e.target.value)]
+            "SetSourceVolume": [this.getId(), parseInt(e.target.value)]
           };
         } else {
           command = {
@@ -221,14 +190,6 @@ export default {
         }
         websocket.send_command(command);
       }
-    },
-
-    target_change: function (target, e) {
-      // SetTargetMix(Ulid, Mix),
-      let command = {
-        "SetTargetMix": [this.getId(), target]
-      };
-      websocket.send_command(command);
     },
 
     colour_clicked: function (e) {
@@ -377,32 +338,19 @@ export default {
       <div class="fader_child">
         <ChannelColumnVolume
           :id="this.id"
-          :colour1="getMixAColour()"
+          :colour1="Theme.cyan"
           :current-value="getVolume()"
           :colour2="Theme.meter_base"
-          @change="event => volume_changed('A', true, event)"
-          @input="event => volume_changed('A', false, event)"
-        />
-        <ChannelColumnVolume
-          v-if="hasMix()"
-          :id="this.id"
-          :current-value="getMixVolume()"
-          :colour1="Theme.orange"
-          :colour2="Theme.meter_base"
-
-          @change="event => volume_changed('B', true, event)"
-          @input="event => volume_changed('B', false, event)"
+          :disabled="!hasFader()"
+          @change="event => volume_changed(true, event)"
+          @input="event => volume_changed(false, event)"
         />
       </div>
     </div>
-    <div v-if="hasMix()" class="link" @click="toggleLinked">
-      <img v-if="isLinked()" alt="Linked" src="/images/submix/linked-white.png"/>
-      <img v-else alt="Unlinked" src="/images/submix/unlinked-dimmed.png"/>
-    </div>
     <div class="bottom"></div>
     <div v-if="hasMute()" class="mute">
-      <div v-if="!hasMix()">
-        <MixAssignment :is-mix-a="isActiveMix('A')" @target-change="target_change"/>
+      <div v-if="isOutput()">
+        <MixSelector :target_id="id"/>
       </div>
 
       <div v-if="hasBasicMute()" :class="{active: isMuteA()}" class="buttons">
@@ -560,15 +508,6 @@ export default {
 
   width: 20px;
   gap: 35px;
-}
-
-.link {
-  text-align: center;
-  height: 30px;
-}
-
-.link img {
-  height: 20px;
 }
 
 .assignment {

@@ -1,5 +1,6 @@
 use crate::handler::pipewire::manager::PipewireManager;
-use anyhow::Result;
+use anyhow::{Result, bail};
+use log::warn;
 use pipeweaver_pipewire::{LinkPorts, oneshot};
 use pipeweaver_pipewire::{LinkType, PipewireMessage};
 use ulid::Ulid;
@@ -11,6 +12,8 @@ use ulid::Ulid;
 #[rustfmt::skip]
 pub(crate) trait LinkManagement {
     async fn link_create_type_to_type(&self, source: LinkType, target: LinkType) -> Result<()>;
+    /// Like `link_create_type_to_type`, but fails when PipeWire refuses a port link.
+    async fn link_create_type_to_type_checked(&self, source: LinkType, target: LinkType) -> Result<()>;
 
     async fn link_create_node_to_node(&self, source: Ulid, target: Ulid) -> Result<()>;
     async fn link_create_node_to_filter(&self, source: Ulid, target: Ulid) -> Result<()>;
@@ -54,6 +57,19 @@ pub(crate) trait LinkManagement {
 impl LinkManagement for PipewireManager {
     async fn link_create_type_to_type(&self, source: LinkType, target: LinkType) -> Result<()> {
         self.create_link(source, target).await
+    }
+    async fn link_create_type_to_type_checked(
+        &self,
+        source: LinkType,
+        target: LinkType,
+    ) -> Result<()> {
+        if !self
+            .create_link_acked(source.clone(), target.clone())
+            .await?
+        {
+            bail!("PipeWire refused the link from {source:?} to {target:?}");
+        }
+        Ok(())
     }
     async fn link_create_node_to_node(&self, source: Ulid, target: Ulid) -> Result<()> {
         self.create_link(LinkType::Node(source), LinkType::Node(target))
@@ -331,17 +347,29 @@ impl LinkManagement for PipewireManager {
 
 trait LinkManagementLocal {
     async fn create_link(&self, source: LinkType, target: LinkType) -> Result<()>;
+    /// Whether PipeWire created every port link.
+    async fn create_link_acked(&self, source: LinkType, target: LinkType) -> Result<bool>;
     async fn remove_link(&self, source: LinkType, target: LinkType) -> Result<()>;
 }
 
 impl LinkManagementLocal for PipewireManager {
     async fn create_link(&self, source: LinkType, target: LinkType) -> Result<()> {
+        // Upstream callers carry on when a port link fails (PipeWire reports
+        // an existing link as an error too); the drop handler retries.
+        if !self
+            .create_link_acked(source.clone(), target.clone())
+            .await?
+        {
+            warn!("PipeWire refused a port link from {source:?} to {target:?}");
+        }
+        Ok(())
+    }
+
+    async fn create_link_acked(&self, source: LinkType, target: LinkType) -> Result<bool> {
         let (send, recv) = oneshot::channel();
         let message = PipewireMessage::CreateDeviceLink(source, target, send);
         self.pipewire().send_message(message)?;
-        recv.await?;
-
-        Ok(())
+        Ok(recv.await?)
     }
 
     async fn remove_link(&self, source: LinkType, target: LinkType) -> Result<()> {

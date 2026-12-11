@@ -361,8 +361,17 @@ impl PrimaryWorker {
 
     fn load_profile(&self, path: &PathBuf) -> Result<Profile> {
         info!("[Profile] Loading from {:?}", path);
-        // Mixyard: an unreadable profile is moved aside rather than overwritten later.
-        let mut profile = read_profile(path)?;
+        // Mixyard: an unreadable profile is moved aside rather than overwritten later; an A/B
+        // profile is backed up and migrated to the mix matrix.
+        let (mut profile, migrated) = read_profile(path)?;
+        if migrated {
+            info!("[Profile] Migrated from A/B mixes; saving the result");
+        }
+
+        // Mixyard: make the mix matrix consistent (dangling sends, orphan targets, ...).
+        for note in profile.repair_matrix() {
+            warn!("[Profile] {}", note);
+        }
 
         // This section primarily fixes historical issues with the profile.
 
@@ -385,8 +394,9 @@ impl PrimaryWorker {
         // Mixyard: attachments to real devices and application assignments last for one daemon
         // session. Starting the daemon (also after a crash) must not silently reconnect a
         // microphone or speakers, or move applications; the user sets them up again. The result
-        // is written back at once, so the file no longer holds the old choices. This holds until
-        // Mixyard's consent and arming model replaces it.
+        // is written back at once, so the file no longer holds the old choices (and a migrated
+        // A/B profile is read only once). This holds until Mixyard's consent and arming model
+        // replaces it.
         profile.forget_session_choices();
         if let Err(e) = self.save_profile(path, &profile) {
             warn!("[Profile] Unable to save the new session's profile: {}", e);

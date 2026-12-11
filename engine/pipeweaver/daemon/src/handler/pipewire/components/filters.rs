@@ -8,8 +8,8 @@ use crate::handler::pipewire::components::audio_filters::pwv::bleep::filter_blee
 use crate::handler::pipewire::components::audio_filters::pwv::gain::filter_gain;
 use crate::handler::pipewire::components::audio_filters::pwv::rnnoise::filter_rnnoise;
 use crate::handler::pipewire::components::links::LinkManagement;
+use crate::handler::pipewire::components::matrix::MatrixManagement;
 use crate::handler::pipewire::components::node::NodeManagement;
-use crate::handler::pipewire::components::routing::RoutingManagement;
 use crate::handler::pipewire::manager::PipewireManager;
 use crate::{APP_ID, APP_NAME, APP_NAME_ID};
 use anyhow::{Result, anyhow, bail};
@@ -17,7 +17,7 @@ use log::{debug, warn};
 use pipeweaver_pipewire::oneshot;
 use pipeweaver_pipewire::{FilterProperties, MediaClass, PipewireMessage};
 use pipeweaver_profile::{Filter, FilterType, PWVFilters};
-use pipeweaver_shared::{FilterConfig, FilterState, FilterValue, FilterValueSet, Mix, NodeType};
+use pipeweaver_shared::{FilterConfig, FilterState, FilterValue, FilterValueSet, NodeType};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use ulid::Ulid;
@@ -294,37 +294,23 @@ impl FilterManagement for PipewireManager {
                             self.link_create_filter_to_filter(pass_id, meter).await?;
                         }
 
-                        // Now we need to link our node to the Mixes
-                        let mix_a = self.source_map[&target][Mix::A];
-                        let mix_b = self.source_map[&target][Mix::B];
+                        // The matrix input now comes from the pass-through
+                        self.matrix_rewire_source(device_id).await?;
 
-                        self.link_create_filter_to_filter(pass_id, mix_a).await?;
-                        self.link_create_filter_to_filter(pass_id, mix_b).await?;
-
-                        // Now we need to drop the original links
-                        if node_type == NodeType::VirtualSource {
-                            if self.meter_enabled {
+                        // Now we need to drop the original meter link
+                        if self.meter_enabled {
+                            if node_type == NodeType::VirtualSource {
                                 self.link_remove_node_to_filter(device_id, meter).await?;
-                            }
-                            self.link_remove_node_to_filter(device_id, mix_a).await?;
-                            self.link_remove_node_to_filter(device_id, mix_b).await?;
-                        } else {
-                            if self.meter_enabled {
+                            } else {
                                 self.link_remove_filter_to_filter(device_id, meter).await?;
                             }
-                            self.link_remove_filter_to_filter(device_id, mix_a).await?;
-                            self.link_remove_filter_to_filter(device_id, mix_b).await?;
                         }
                     }
                     NodeType::PhysicalTarget | NodeType::VirtualTarget => {
-                        // We need reload the routing for this node..
-                        self.routing_clear_target(&target).await?;
-
-                        // Set our routing target
+                        // The mix now feeds the pass-through instead of the target
+                        self.matrix_detach_target(target).await?;
                         self.target_filter_start.insert(device_id, pass_id);
-
-                        // Now reload the routing :)
-                        self.routing_load_target(&target).await?;
+                        self.matrix_attach_target(target).await?;
                     }
                 }
 

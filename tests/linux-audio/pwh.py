@@ -108,12 +108,31 @@ def frames_of(samples, channels):
 
 
 def cmd_tone(args):
-    """Stereo (L = R) sum of sines: --tone FREQ=AMPLITUDE, repeatable."""
+    """Stereo (L = R) sum of sines: --tone FREQ=AMPLITUDE, repeatable.
+
+    Negative controls for `click`: --cut-frame ends the tone in zeros, after a
+    fade of --fade-ms (0 = an unramped cut), linear or, with --fade-power P,
+    shaped as ((cut - i) / fade) ** P; --cut-zero moves the cut to the next
+    sign change, where an unramped cut makes no large step."""
     tones = [(float(f), float(a)) for f, a in (t.split("=") for t in args.tone)]
     n = int(args.seconds * args.rate)
+
+    def tone(i):
+        return sum(a * math.sin(2 * math.pi * f * i / args.rate) for f, a in tones)
+
+    cut = args.cut_frame
+    if cut is not None and args.cut_zero:
+        while cut + 1 < n and (tone(cut) > 0) == (tone(cut + 1) > 0):
+            cut += 1
+        cut += 1
+    fade = round(args.fade_ms * args.rate / 1000)
     data = array.array("f")
     for i in range(n):
-        v = sum(a * math.sin(2 * math.pi * f * i / args.rate) for f, a in tones)
+        v = tone(i)
+        if cut is not None and i >= cut:
+            v = 0.0
+        elif cut is not None and fade and i >= cut - fade:
+            v *= ((cut - i) / fade) ** args.fade_power
         data.extend((v, v))
     write_wav(args.out, data, args.rate)
     return out({"check": "tone", "path": args.out, "tones": tones, "frames": n}, True)
@@ -178,6 +197,10 @@ def cmd_levels(args):
             errors.append(f"{len(res['gaps'])} silent gap(s), first at frame {res['gaps'][0]['frame']} "
                           f"on channel {res['gaps'][0]['channel']}")
         tones = {float(item.split("=")[0]): float(item.split("=")[1]) for item in args.expect}
+        # --fit: tones that are fitted (so they are not residual) but not checked, such as
+        # one that stops mid-capture.
+        for freq in args.fit:
+            tones.setdefault(float(freq), 0.0)
         res["blocks"] = block_analysis(samp, ch, rate, start, seconds, tones, audible)
         if res["blocks"] is not None:
             # A block that is silent throughout fits "no tone" exactly; count
@@ -188,13 +211,15 @@ def cmd_levels(args):
                     res["blocks"][gap["channel"]][b]["glitched"] = True
             res["glitches"] = glitches(res["blocks"])
             # A short gain or routing fault barely moves a one-second level, so
-            # every clean block must hold each tone at its level too.
-            res["block_errors"] = block_errors(res["blocks"], tones, args)
+            # every clean block must hold each tone at its level too (--fit
+            # tones are fitted only).
+            checked = {f: a for f, a in tones.items() if f in {float(x.split("=")[0]) for x in args.expect}}
+            res["block_errors"] = block_errors(res["blocks"], checked, args)
             if res["block_errors"]:
                 first = res["block_errors"][0]
                 errors.append(f"{len(res['block_errors'])} block level error(s), first {first['freq']:g} Hz "
                               f"in block {first['block']} on channel {first['channel']} at {first['level']:.6g}")
-            if res["glitches"]:
+            if len(res["glitches"]) > args.allow_glitches:
                 first = res["glitches"][0]
                 errors.append(f"{len(res['glitches'])} glitched 10 ms block(s), first block {first['block']} "
                               f"on channel {first['channel']}")
@@ -494,6 +519,144 @@ def cmd_mutate(args):
     write_wav(args.out, samp, rate, ch)
     return out({"check": "mutate", "out": args.out, "frame": args.frame, "frames": args.frames,
                 "value": args.value, "gain": args.gain, "add_tone": args.add_tone}, True)
+
+
+def cmd_lag(args):
+    """Channel 1 must be an exact copy of channel 0 at lag 0 (no added latency).
+
+    Channel 0 carries the index-coded ramp straight from the player, channel 1 the
+    same ramp after the engine. The ramp's left channel is unique within its period,
+    so each channel-1 value names the channel-0 frame it came from: the lag is
+    measured per frame, not guessed from a correlation peak."""
+    rate, ch, samp = read_wav(args.captured)
+    res = {"check": "lag", "captured": args.captured, "rate": rate, "channels": ch}
+    if ch != 2:
+        return out({**res, "error": f"need 2 channels, got {ch}"}, False)
+    left, right = samp[0::2], samp[1::2]
+    onset = next((i for i, v in enumerate(right) if v != 0.0), None)
+    if onset is None:
+        return out({**res, "error": "channel 1 is silent"}, False)
+    start = onset + int(args.settle * rate)
+    stop = min(len(right), start + args.frames)
+    where = {}
+    for i, v in enumerate(left):
+        where.setdefault(v, []).append(i)
+    lags, unmatched = {}, 0
+    for n in range(start, stop):
+        found = where.get(right[n])
+        if not found:
+            unmatched += 1
+            continue
+        lag = n - min(found, key=lambda m: abs(n - m))
+        lags[lag] = lags.get(lag, 0) + 1
+    checked = stop - start
+    # A copy only proves something if the reference moves: silent or stuck
+    # channels match each other at lag 0 too.
+    distinct = len(set(left[start:stop]))
+    zeros = sum(1 for n in range(start, stop) if right[n] == 0.0)
+    res.update(onset_frame=onset, checked_frames=checked, unmatched_frames=unmatched,
+               distinct_reference_values=distinct, zero_frames=zeros,
+               lags={str(k): v for k, v in sorted(lags.items())})
+    errors = []
+    if checked < args.frames:
+        errors.append(f"only {checked} frames after settle, need {args.frames}")
+    if distinct < 0.99 * checked:
+        errors.append(f"channel 0 is not a progressing ramp ({distinct} distinct values in {checked} frames)")
+    if zeros > 0.01 * checked:
+        errors.append(f"channel 1 is silent in {zeros} of {checked} frames")
+    if unmatched:
+        errors.append(f"{unmatched} frames are not an exact copy of channel 0")
+    if set(lags) - {0}:
+        errors.append(f"lag other than 0: {sorted(set(lags) - {0})}")
+    if errors:
+        res["error"] = "; ".join(errors)
+    return out(res, not errors)
+
+
+def cmd_click(args):
+    """A send muted mid-capture fades out linearly over --ramp-ms on every channel,
+    then stays exact zeros to the end.
+
+    Per channel: no step larger than --max-ratio times the bound of the fade,
+    A * 2 * pi * f / rate (steepest slope of the tone) + A / ramp frames (the
+    fade itself); the tone at full level (at least 0.9 A) in the period before
+    the fade, so the fade is no longer than the ramp; and the fade linear: in
+    each quarter q (0..3) of the ramp the peak lies within
+    [1 - q / 4 - h - 0.03, 1 - q / 4 + 0.03] x A, where h is half a period over
+    the ramp (|sin| peaks within the first half period of a quarter), so the
+    tone did fade (an unramped cut at a zero crossing passes the step bound,
+    not this) and did not fade too early, too late or in another shape. All
+    channels end within a frame of each other."""
+    rate, ch, samp = read_wav(args.captured)
+    ramp = max(1, round(args.ramp_ms * rate / 1000))
+    period = max(1, round(rate / args.freq))
+    bound = args.amplitude * (2 * math.pi * args.freq / rate + 1 / ramp)
+    res = {"check": "click", "captured": args.captured, "rate": rate, "ramp_frames": ramp, "bound": bound,
+           "non_finite": non_finite(samp)}
+    errors = []
+    channels = []
+    half = rate / (2 * args.freq)
+    if ramp // 4 < half:
+        return out({**res, "error": f"a quarter of the ramp is shorter than half a period of {args.freq} Hz"}, False)
+    for c in range(ch):
+        x = samp[c::ch]
+        last = next((i for i in range(len(x) - 1, -1, -1) if x[i] != 0.0), None)
+        if last is None:
+            errors.append(f"channel {c} is silent")
+            continue
+        fade_start = last + 1 - ramp
+        window = range(max(1, fade_start - 4 * ramp), min(len(x), last + 2))
+        step = max((abs(x[i] - x[i - 1]) for i in window), default=0.0)
+        before = [abs(v) for v in x[max(0, fade_start - period):max(0, fade_start)]]
+        quarters = []
+        for q in range(4):
+            lo, hi = fade_start + q * ramp // 4, fade_start + (q + 1) * ramp // 4
+            quarters.append(max((abs(v) for v in x[max(0, lo):max(0, hi)]), default=0.0))
+        info = {"channel": c, "last_sounding_frame": last, "zero_tail_frames": len(x) - last - 1,
+                "max_step": step, "ratio": step / bound,
+                "level_before_fade": max(before, default=0.0), "quarter_peaks": quarters}
+        channels.append(info)
+        if info["zero_tail_frames"] < args.min_zero_frames:
+            errors.append(f"channel {c}: zero tail {info['zero_tail_frames']} < {args.min_zero_frames} frames")
+        if step > args.max_ratio * bound:
+            errors.append(f"channel {c}: step {step:.4g} > {args.max_ratio} x bound {bound:.4g}")
+        if info["level_before_fade"] < 0.9 * args.amplitude:
+            errors.append(f"channel {c}: level {info['level_before_fade']:.4g} before the fade, "
+                          f"below 0.9 x {args.amplitude}: the fade is longer than {args.ramp_ms} ms")
+        for q, peak in enumerate(quarters):
+            lo, hi = (1 - q / 4 - half / ramp - 0.03) * args.amplitude, (1 - q / 4 + 0.03) * args.amplitude
+            if not lo <= peak <= hi:
+                errors.append(f"channel {c}: peak {peak:.4g} in quarter {q} of the fade, outside "
+                              f"[{lo:.4g}, {hi:.4g}]: not a linear {args.ramp_ms} ms fade")
+                break
+    lasts = [info["last_sounding_frame"] for info in channels]
+    if lasts and max(lasts) - min(lasts) > 1:
+        errors.append(f"channels end at different frames: {lasts}")
+    if res["non_finite"]:
+        errors.append("non-finite samples")
+    res["channels"] = channels
+    if errors:
+        res["error"] = "; ".join(errors)
+    return out(res, not errors)
+
+
+def cmd_zero_runs(args):
+    """After the first sound, no run of all-zero frames longer than --max-run
+    (a dropout shows up as exact zeros in a mix of steady tones)."""
+    _, ch, samp = read_wav(args.captured)
+    frames = frames_of(samp, ch)
+    onset = first_sound(frames)
+    res = {"check": "zero-runs", "captured": args.captured, "frames": len(frames), "onset_frame": onset}
+    if onset is None:
+        return out({**res, "error": "captured is silent"}, False)
+    longest = run = 0
+    at = None
+    for i in range(onset, len(frames)):
+        run = run + 1 if silent(frames[i]) else 0
+        if run > longest:
+            longest, at = run, i - run + 1
+    res.update(longest_zero_run=longest, at_frame=at)
+    return out(res, longest <= args.max_run)
 
 
 # ---------------------------------------------------------------- pw-dump queries
@@ -1057,6 +1220,10 @@ def main():
     p.add_argument("--tone", action="append", required=True, help="FREQ=AMPLITUDE, repeatable")
     p.add_argument("--seconds", type=float, default=10.0)
     p.add_argument("--rate", type=int, default=48000)
+    p.add_argument("--cut-frame", type=int, help="zeros from this frame on")
+    p.add_argument("--cut-zero", action="store_true", help="move the cut to the next sign change")
+    p.add_argument("--fade-ms", type=float, default=0.0, help="linear fade ending at the cut")
+    p.add_argument("--fade-power", type=float, default=1.0, help="fade shape exponent (1 = linear)")
     p.set_defaults(fn=cmd_tone)
 
     p = sub.add_parser("levels", help="tone amplitudes per second match expectations")
@@ -1066,6 +1233,10 @@ def main():
     p.add_argument("--floor", type=float, default=1e-5, help="max amplitude of an absent tone")
     p.add_argument("--skip", type=float, default=0.25, help="seconds ignored at the start")
     p.add_argument("--min-seconds", type=int, default=1)
+    p.add_argument("--fit", action="append", default=[],
+                   help="FREQ fitted in the 10 ms blocks but not checked (repeatable)")
+    p.add_argument("--allow-glitches", type=int, default=0,
+                   help="glitched 10 ms blocks accepted, such as where a --fit tone stops")
     p.set_defaults(fn=cmd_levels)
 
     p = sub.add_parser("stream", help="endless raw Float32 stereo signal on stdout")
@@ -1091,6 +1262,26 @@ def main():
     p.add_argument("--captured", required=True)
     p.add_argument("--min-frames", type=int, default=48000)
     p.set_defaults(fn=cmd_silence)
+
+    p = sub.add_parser("lag", help="channel 1 is an exact copy of channel 0 at lag 0")
+    p.add_argument("--captured", required=True)
+    p.add_argument("--settle", type=float, default=0.5, help="seconds ignored after channel 1's onset")
+    p.add_argument("--frames", type=int, default=24000, help="frames that must match")
+    p.set_defaults(fn=cmd_lag)
+
+    p = sub.add_parser("click", help="a mute fades within the step bound, then exact zeros")
+    p.add_argument("--captured", required=True)
+    p.add_argument("--freq", type=float, required=True)
+    p.add_argument("--amplitude", type=float, required=True, help="tone amplitude before the mute")
+    p.add_argument("--ramp-ms", type=float, default=10)
+    p.add_argument("--max-ratio", type=float, default=2)
+    p.add_argument("--min-zero-frames", type=int, default=24000)
+    p.set_defaults(fn=cmd_click)
+
+    p = sub.add_parser("zero-runs", help="no run of all-zero frames after the onset")
+    p.add_argument("--captured", required=True)
+    p.add_argument("--max-run", type=int, default=1)
+    p.set_defaults(fn=cmd_zero_runs)
 
     p = sub.add_parser("stats", help="frames, peak, rms, onset, non-finite count")
     p.add_argument("--captured", required=True)

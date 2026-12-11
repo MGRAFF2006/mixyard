@@ -5,6 +5,7 @@ use crate::handler::pipewire::components::defaults::DefaultHandlers;
 use crate::handler::pipewire::components::filters::FilterManagement;
 use crate::handler::pipewire::components::links::LinkManagement;
 use crate::handler::pipewire::components::load_profile::LoadProfile;
+use crate::handler::pipewire::components::matrix::{MatrixManagement, MatrixState};
 use crate::handler::pipewire::components::physical::PhysicalDevices;
 use crate::handler::pipewire::components::volume::VolumeManager;
 use crate::handler::pipewire::ipc::IPCHandler;
@@ -21,7 +22,7 @@ use pipeweaver_pipewire::{
     PipewireReceiver, PipewireRunner,
 };
 use pipeweaver_profile::Profile;
-use pipeweaver_shared::{AppTarget, DeviceType, FilterConfig, Mix, PortDirection};
+use pipeweaver_shared::{AppTarget, DeviceType, FilterConfig, PortDirection};
 use std::collections::HashMap;
 use std::future::Future;
 use std::thread;
@@ -77,7 +78,8 @@ pub(crate) struct PipewireManager {
     pub(crate) default_target: Option<NodeTarget>,
 
     pub(crate) profile: Profile,
-    pub(crate) source_map: HashMap<Ulid, EnumMap<Mix, Ulid>>,
+    /// The N-mix matrix filter and its wiring.
+    pub(crate) matrix: MatrixState,
 
     // Maps the connection of a PassThrough filter to a Physical Source id
     pub(crate) physical_source: HashMap<Ulid, Vec<u32>>,
@@ -131,7 +133,7 @@ impl PipewireManager {
 
             profile: config.profile,
 
-            source_map: HashMap::default(),
+            matrix: MatrixState::new(),
 
             physical_source: HashMap::default(),
             physical_target: HashMap::default(),
@@ -317,6 +319,10 @@ impl PipewireManager {
         // Pull out the Meter Receiver
         let mut meter_receiver = self.meter_receiver.take().unwrap();
         let mut meter_buffer: Vec<(Ulid, u8)> = Vec::with_capacity(64);
+
+        // Mix meters come from the matrix callback's peak atomics.
+        let mut mix_meter_tick = tokio::time::interval(Duration::from_millis(100));
+        mix_meter_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         let mut pipewire_exited = false;
 
@@ -682,6 +688,13 @@ impl PipewireManager {
                                 break;
                             }
 
+                            // The wiring may have moved on while we waited (a
+                            // target switched mixes); don't bring an old route back.
+                            if !self.matrix_link_wanted(&source, &target) {
+                                debug!("Dropped link is no longer wanted, not reestablishing");
+                                continue;
+                            }
+
                             if let Err(e) = guard!(
                                 &mut exit_rx,
                                 self.link_create_type_to_type(source, target),
@@ -822,6 +835,11 @@ impl PipewireManager {
                         if self.worker_sender.capacity() > 0 {
                             let _ = self.worker_sender.send(TransientChange).await;
                         }
+                    }
+                }
+                _ = mix_meter_tick.tick(), if self.meter_enabled && loaded_profile => {
+                    for (id, percent) in self.matrix_meters() {
+                        let _ = self.meter_broadcast.send(MeterEvent { id, percent });
                     }
                 }
                 result = meter_receiver.recv_many(&mut meter_buffer, 64) => {

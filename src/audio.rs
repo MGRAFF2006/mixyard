@@ -556,6 +556,16 @@ impl<S: Sample> TypedProcessor<S> {
         Ok(())
     }
 
+    /// The gain one compiled send renders at now: mid-ramp, the point the ramp
+    /// has reached. `None` for an index that is not compiled.
+    /// No allocation, locks or I/O.
+    pub fn send_gain(&mut self, send: usize) -> Option<f64> {
+        self.settle_levels();
+        self.sends
+            .get(send)
+            .map(|send| send.level.value(send.level.position))
+    }
+
     /// Retarget one output's effective gain, indexed like `plan().outputs`.
     /// Same ramp semantics as `set_send_gain`.
     pub fn set_output_gain(

@@ -1,8 +1,6 @@
 use clap::ArgAction;
 use clap::{Parser, Subcommand};
-use pipeweaver_shared::{
-    Colour, DeviceType, Mix, MuteState, MuteTarget, NodeType, OrderGroup, Quantum,
-};
+use pipeweaver_shared::{Colour, DeviceType, MuteState, MuteTarget, NodeType, OrderGroup, Quantum};
 use ulid::Ulid;
 
 /// Mixyard daemon control CLI
@@ -35,10 +33,10 @@ pub enum Commands {
         #[command(subcommand)]
         command: FilterCommands,
     },
-    /// Route-related commands
-    Route {
+    /// Mix matrix commands: mixes and the sends from sources into them
+    Mix {
         #[command(subcommand)]
-        command: RouteCommands,
+        command: MixCommands,
     },
     /// Application-related commands
     App {
@@ -79,21 +77,15 @@ pub enum NodeIdCommands {
         colour: Colour,
     },
     Remove,
+    /// Set a target's output volume, or a virtual source's input trim
     SetVolume {
         /// Volume as a percentage (0-100)
         #[arg(value_parser = percent_value)]
         volume: u8,
-
-        /// The Mix to be adjusted
-        mix: Option<Mix>,
     },
-    SetSourceVolumeLinked {
-        #[arg(value_parser, action = ArgAction::Set)]
-        linked: bool,
-    },
+    /// Choose the mix a target plays (mix name or ID)
     SetTargetMix {
-        #[arg(value_enum)]
-        mix: Mix,
+        mix: String,
     },
     AddSourceMuteTarget {
         #[arg(value_enum)]
@@ -103,15 +95,17 @@ pub enum NodeIdCommands {
         #[arg(value_enum)]
         target: MuteTarget,
     },
-    AddMuteTargetNode {
+    /// Make a mute button silence this source in a mix (mix name or ID)
+    AddMuteTargetMix {
         #[arg(value_enum)]
         target: MuteTarget,
-        node: String,
+        mix: String,
     },
-    DelMuteTargetNode {
+    /// Stop a mute button from silencing this source in a mix (mix name or ID)
+    DelMuteTargetMix {
         #[arg(value_enum)]
         target: MuteTarget,
-        node: String,
+        mix: String,
     },
     ClearMuteTargetNodes {
         #[arg(value_enum)]
@@ -144,17 +138,36 @@ pub enum FilterCommands {
 
 #[derive(Subcommand, Debug)]
 #[command(arg_required_else_help = true)]
-pub enum RouteCommands {
-    Set {
+pub enum MixCommands {
+    /// Create an empty mix; prints its ID
+    Create { name: String },
+    /// Rename a mix (mix name or ID)
+    Rename { mix: String, name: String },
+    /// Delete a mix; refused while a target plays it
+    Delete { mix: String },
+    /// Send a source into a mix
+    AddSend {
         source: String,
-        target: String,
-
-        #[arg(value_parser, action = ArgAction::Set)]
-        enabled: bool,
+        mix: String,
+        /// Send gain in dB (-90 to +12)
+        #[arg(default_value_t = 0.0, allow_negative_numbers = true)]
+        gain_db: f32,
     },
-    Toggle {
+    /// Remove a source's send from a mix (the mix no longer contains the source)
+    RemoveSend { source: String, mix: String },
+    /// Set a send's gain in dB (-90 to +12)
+    SetSendGain {
         source: String,
-        target: String,
+        mix: String,
+        #[arg(allow_negative_numbers = true)]
+        gain_db: f32,
+    },
+    /// Mute or unmute a send
+    SetSendMute {
+        source: String,
+        mix: String,
+        #[arg(value_parser, action = ArgAction::Set)]
+        muted: bool,
     },
 }
 

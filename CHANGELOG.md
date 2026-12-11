@@ -37,9 +37,35 @@ branch provides today.
   local runtime and show a labelled demo ([desktop](apps/desktop/README.md)).
 - Linux (PipeWire) adapter groundwork and a shared native engine, with
   synthetic and fixture-based verification ([Linux adapter](adapters/linux/README.md)).
+- **Mix matrix in the Linux engine.** Up to 32 mixes from up to 64 sources,
+  rendered in one PipeWire filter in the engine daemon. Each source has a send
+  into each mix, with a level from −90 to +12 dB and a mute; a source without
+  a send is not in that mix (mix-minus). Level changes and mutes ramp over
+  10 ms. Each target plays one mix. Mixes and sends can be managed with
+  `mixyard-client mix …` and the control API; the web UI shows a source × mix
+  grid, a mix choice per target and a meter per mix
+  ([decision](docs/foundation-decision.md#mix-matrix-one-engine-filter-for-all-mixes-2026-12-11)).
 
 ### Changed
 
+- **Microphone mute sync in the Linux engine** follows the matrix: with
+  "sync with device" on, the microphone hardware is muted when the source is
+  silent in every mix (all sends muted, at −90 dB or absent) and unmuted when
+  it becomes audible again. Only such a change touches the hardware, after
+  the 10 ms fade; other commands leave a device mute alone.
+- **Sends can boost by up to +12 dB,** in the planner and in the Linux
+  engine. A mix whose peak can exceed full scale gets a warning, not an
+  error; nothing limits it.
+- **Linux engine profiles move from mixes A/B to the mix matrix** on the
+  first start of this version. Every target keeps what it heard: targets that
+  heard the same thing share a mix, and each A/B volume becomes the send level
+  in dB that gives the same gain. The original file is kept as
+  `<profile>.ab-backup`, written completely before the profile is migrated;
+  if it cannot be written, the daemon does not start and the file is left as
+  it was. A profile that would need more than 64 sources or 32 mixes is
+  refused. Linked A/B volumes are not carried over. A profile
+  from a newer version is set aside like any unreadable profile, as
+  `<name>.unreadable-<time>.json`, before the defaults replace it.
 - **Desktop runtime diagnostics** show the runtime's own status at connect
   (backend, reason, applied and desired revisions, endpoint counts) and accept
   the Linux preview's PipeWire session status while still rejecting

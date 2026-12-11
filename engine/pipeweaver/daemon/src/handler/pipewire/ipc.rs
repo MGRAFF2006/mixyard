@@ -2,16 +2,17 @@ use crate::handler::pipewire::components::application::ApplicationManagement;
 use crate::handler::pipewire::components::defaults::DefaultHandlers;
 use crate::handler::pipewire::components::filters::FilterManagement;
 use crate::handler::pipewire::components::load_profile::LoadProfile;
+use crate::handler::pipewire::components::matrix::MatrixManagement;
 use crate::handler::pipewire::components::mute::MuteManager;
 use crate::handler::pipewire::components::node::NodeManagement;
 use crate::handler::pipewire::components::physical::PhysicalDevices;
-use crate::handler::pipewire::components::routing::RoutingManagement;
 use crate::handler::pipewire::components::volume::VolumeManager;
 use crate::handler::pipewire::manager::PipewireManager;
-use anyhow::{Error, bail};
+use anyhow::{Error, anyhow, bail};
+use log::warn;
 use pipeweaver_ipc::commands::{APICommand, PWCommandResponse};
 use pipeweaver_shared::MuteState::{Muted, Unmuted};
-use pipeweaver_shared::{Mix, NodeType};
+use ulid::Ulid;
 
 type Cmd = APICommand;
 type Resp = PWCommandResponse;
@@ -21,6 +22,64 @@ pub(crate) trait IPCHandler {
 
 impl IPCHandler for PipewireManager {
     async fn handle_command(&mut self, command: Cmd) -> Result<Resp, Error> {
+        let silent_before = self.synced_source_silence();
+        let response = self.handle_command_inner(command).await?;
+        // Sends, levels and mutes live in the profile; push them to the matrix
+        // after every change (the matrix ignores what did not change).
+        self.matrix_apply().await?;
+        self.sync_device_mutes(&silent_before).await?;
+        Ok(response)
+    }
+}
+
+/// Profile matrix errors are plain strings.
+fn profile_err(e: String) -> Error {
+    anyhow!(e)
+}
+
+trait IPCHandlerLocal {
+    async fn handle_command_inner(&mut self, command: Cmd) -> Result<Resp, Error>;
+    async fn set_target_mix(&mut self, target: Ulid, mix: Ulid) -> Result<(), Error>;
+    async fn delete_mix(&mut self, mix: Ulid) -> Result<(), Error>;
+}
+
+impl IPCHandlerLocal for PipewireManager {
+    async fn set_target_mix(&mut self, target: Ulid, mix: Ulid) -> Result<(), Error> {
+        if self.profile.target_mix(target) == Some(mix) {
+            bail!("Target already plays this mix");
+        }
+        if !self.profile.is_target(target) {
+            bail!("Target not found");
+        }
+        if self.profile.mix(mix).is_none() {
+            bail!("Mix not found");
+        }
+        let Some(previous) = self.profile.target_mix(target) else {
+            bail!("Target has no mix");
+        };
+        self.matrix_detach_target(target).await?;
+        self.profile
+            .set_target_mix(target, mix)
+            .map_err(profile_err)?;
+        if let Err(e) = self.matrix_attach_target(target).await {
+            // Put the target back on the mix it played.
+            self.profile
+                .set_target_mix(target, previous)
+                .map_err(profile_err)?;
+            if let Err(restore) = self.matrix_attach_target(target).await {
+                warn!("Could not restore target {target} to its mix: {restore}");
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    async fn delete_mix(&mut self, mix: Ulid) -> Result<(), Error> {
+        self.profile.delete_mix(mix).map_err(profile_err)?;
+        self.matrix_sync_mixes().await
+    }
+
+    async fn handle_command_inner(&mut self, command: Cmd) -> Result<Resp, Error> {
         match command {
             Cmd::CreateNode(node_type, id) => self.node_new(node_type, id).await.map(Resp::Id),
 
@@ -29,76 +88,71 @@ impl IPCHandler for PipewireManager {
                 self.node_set_colour(id, colour).await.map(|_| Resp::Ok)
             }
             Cmd::RemoveNode(id) => self.node_remove(id).await.map(|_| Resp::Ok),
-            Cmd::SetSourceVolume(id, mix, volume) => self
-                .set_source_volume(id, mix, volume, true)
+            Cmd::SetSourceVolume(id, volume) => self
+                .set_source_volume(id, volume, true)
                 .await
                 .map(|_| Resp::Ok),
             Cmd::SetTargetVolume(id, volume) => self
                 .set_target_volume(id, volume, true)
                 .await
                 .map(|_| Resp::Ok),
-            Cmd::SetVolume(id, mix, volume) => {
-                let mix = if let Some(mix) = mix { mix } else { Mix::A };
-                if let Some(node_type) = self.get_node_type(id) {
-                    if matches!(
-                        node_type,
-                        NodeType::PhysicalSource | NodeType::VirtualSource
-                    ) {
-                        self.set_source_volume(id, mix, volume, true)
-                            .await
-                            .map(|_| Resp::Ok)
-                    } else {
-                        self.set_target_volume(id, volume, true)
-                            .await
-                            .map(|_| Resp::Ok)
-                    }
-                } else {
-                    bail!("Node type for id {} not found", id);
-                }
+            Cmd::CreateMix(name) => {
+                let id = self.profile.create_mix(&name).map_err(profile_err)?;
+                self.matrix_sync_mixes().await?;
+                Ok(Resp::Id(id))
+            }
+            Cmd::RenameMix(id, name) => self
+                .profile
+                .rename_mix(id, &name)
+                .map(|_| Resp::Ok)
+                .map_err(profile_err),
+            Cmd::DeleteMix(id) => self.delete_mix(id).await.map(|_| Resp::Ok),
+            Cmd::AddSend(source, mix, gain_db) => self
+                .profile
+                .add_send(source, mix, gain_db)
+                .map(|_| Resp::Ok)
+                .map_err(profile_err),
+            Cmd::RemoveSend(source, mix) => self
+                .profile
+                .remove_send(source, mix)
+                .map(|_| Resp::Ok)
+                .map_err(profile_err),
+            Cmd::SetSendGain(source, mix, gain_db) => self
+                .profile
+                .set_send_gain(source, mix, gain_db)
+                .map(|_| Resp::Ok)
+                .map_err(profile_err),
+            Cmd::SetSendMute(source, mix, muted) => self
+                .profile
+                .set_send_mute(source, mix, muted)
+                .map(|_| Resp::Ok)
+                .map_err(profile_err),
+            Cmd::SetTargetMix(target, mix) => {
+                self.set_target_mix(target, mix).await.map(|_| Resp::Ok)
             }
 
-            Cmd::SetSourceVolumeLinked(id, linked) => self
-                .set_source_volume_linked(id, linked)
-                .await
-                .map(|_| Resp::Ok),
-
-            Cmd::SetTargetMix(target, mix) => self
-                .routing_set_target_mix(target, mix)
-                .await
-                .map(|_| Resp::Ok),
-
-            Cmd::SetRoute(source, target, enabled) => self
-                .routing_set_route(source, target, enabled)
-                .await
-                .map(|_| Resp::Ok),
-
-            Cmd::ToggleRoute(source, target) => self
-                .routing_toggle_route(source, target)
-                .await
-                .map(|_| Resp::Ok),
-
             Cmd::AddSourceMuteTarget(id, target) => self
-                .set_source_mute_state(id, target, Muted, true)
+                .set_source_mute_state(id, target, Muted)
                 .await
                 .map(|_| Resp::Ok),
 
             Cmd::DelSourceMuteTarget(id, target) => self
-                .set_source_mute_state(id, target, Unmuted, true)
+                .set_source_mute_state(id, target, Unmuted)
                 .await
                 .map(|_| Resp::Ok),
 
-            Cmd::AddMuteTargetNode(id, target, target_id) => self
-                .add_target_mute_node(id, target, target_id)
+            Cmd::AddMuteTargetMix(id, button, mix) => self
+                .set_mute_button_mix(id, button, mix, true)
                 .await
                 .map(|_| Resp::Ok),
 
-            Cmd::DelMuteTargetNode(id, target, target_id) => self
-                .del_target_mute_node(id, target, target_id)
+            Cmd::DelMuteTargetMix(id, button, mix) => self
+                .set_mute_button_mix(id, button, mix, false)
                 .await
                 .map(|_| Resp::Ok),
 
             Cmd::ClearMuteTargetNodes(id, target) => self
-                .clear_target_mute_nodes(id, target)
+                .clear_mute_button_mixes(id, target)
                 .await
                 .map(|_| Resp::Ok),
 

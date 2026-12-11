@@ -126,17 +126,23 @@ jobs:
       if: failure()
       with:
         name: linux-audio-pipewire-1-0
-        # The test tones are regenerated on every run; leave them out (captures stay).
+        # The test signals are regenerated on every run; leave them out (captures stay).
         path: |
           linux-audio-out/
-          !linux-audio-out/low.wav
-          !linux-audio-out/high.wav
+          !linux-audio-out/**/low.wav
+          !linux-audio-out/**/tone-*.wav
+          !linux-audio-out/**/ramp.wav
+          !linux-audio-out/**/hard-cut.wav
+          !linux-audio-out/**/*-fade.wav
+          !linux-audio-out/**/zero-cut*.wav
+          !linux-audio-out/**/mon-*.wav
         retention-days: 14
 
   audio-pipewire-1-4:
     name: 'Linux audio: PipeWire 1.4 (Debian 13)'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Two runs: the full suite, then the matrix cases at 44.1 kHz.
+    timeout-minutes: 20
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -158,13 +164,21 @@ jobs:
           -v "$summary_dir:$summary_dir" \
           -e GITHUB_ACTIONS -e GITHUB_STEP_SUMMARY -e CAPTURE_SECONDS \
           debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 bash -c 'tests/linux-audio/install-deps.sh &&
-            tests/linux-audio/run.sh --bin engine/pipeweaver/target/release --out linux-audio-out --seconds "$CAPTURE_SECONDS"'
+            tests/linux-audio/run.sh --bin engine/pipeweaver/target/release --out linux-audio-out --seconds "$CAPTURE_SECONDS" &&
+            tests/linux-audio/run.sh --bin engine/pipeweaver/target/release --out linux-audio-out/44100 \
+              --seconds "$CAPTURE_SECONDS" --rate 44100 --matrix-only'
     - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
       if: failure()
       with:
         name: linux-audio-pipewire-1-4
+        # The test signals are regenerated on every run; leave them out (captures stay).
         path: |
           linux-audio-out/
-          !linux-audio-out/low.wav
-          !linux-audio-out/high.wav
+          !linux-audio-out/**/low.wav
+          !linux-audio-out/**/tone-*.wav
+          !linux-audio-out/**/ramp.wav
+          !linux-audio-out/**/hard-cut.wav
+          !linux-audio-out/**/*-fade.wav
+          !linux-audio-out/**/zero-cut*.wav
+          !linux-audio-out/**/mon-*.wav
         retention-days: 14

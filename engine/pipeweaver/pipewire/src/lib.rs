@@ -11,12 +11,17 @@ use log::{info, trace, warn};
 use oneshot::TryRecvError;
 use pipeweaver_shared::{FilterProperty, FilterValue};
 use std::fmt::Debug;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
 use strum_macros::EnumIter;
 use ulid::Ulid;
+
+pub use mixyard_engine_matrix::{
+    MAX_MIXES as MATRIX_MAX_MIXES, MAX_SOURCES as MATRIX_MAX_SOURCES, RAMP_MS as MATRIX_RAMP_MS,
+    SendSpec as MatrixSend, Shared as MatrixShared, Slot as MatrixSlot, Spec as MatrixSpec,
+};
 
 type PWSender = pipewire::channel::Sender<PipewireInternalMessage>;
 type PWReceiver = pipewire::channel::Receiver<PipewireInternalMessage>;
@@ -28,7 +33,16 @@ type Receiver = mpsc::Receiver<PipewireInternalMessage>;
 pub enum PipewireMessage {
     CreateDeviceNode(NodeProperties),
     CreateFilterNode(FilterProperties),
-    CreateDeviceLink(LinkType, LinkType, oneshot::Sender<()>),
+    /// The sender reports whether PipeWire created every port link.
+    CreateDeviceLink(LinkType, LinkType, oneshot::Sender<bool>),
+
+    /// Create the matrix filter; its `ready_sender` fires once it has a node id.
+    CreateMatrix(MatrixProperties),
+    /// Make sure input pairs `0..sources` and output pairs `0..mixes` exist;
+    /// the sender fires once they can be linked.
+    MatrixPorts(Ulid, u16, u16, oneshot::Sender<()>),
+    /// Make this the rendered matrix (gains ramp; topology changes swap in).
+    MatrixApply(Ulid, MatrixSpec),
 
     RemoveDeviceNode(Ulid),
     RemoveFilterNode(Ulid),
@@ -63,9 +77,19 @@ pub enum PipewireInternalMessage {
     CreateDeviceLink(
         LinkType,
         LinkType,
+        oneshot::Sender<bool>,
+        oneshot::Sender<Result<()>>,
+    ),
+
+    CreateMatrix(MatrixProperties, oneshot::Sender<Result<()>>),
+    MatrixPorts(
+        Ulid,
+        u16,
+        u16,
         oneshot::Sender<()>,
         oneshot::Sender<Result<()>>,
     ),
+    MatrixApply(Ulid, MatrixSpec, oneshot::Sender<Result<()>>),
 
     RemoveDeviceNode(Ulid, oneshot::Sender<Result<()>>),
     RemoveFilterNode(Ulid, oneshot::Sender<Result<()>>),
@@ -193,6 +217,15 @@ impl PipewireRunner {
             }
             PipewireMessage::CreateDeviceLink(lt, lt2, cb) => {
                 PipewireInternalMessage::CreateDeviceLink(lt, lt2, cb, tx)
+            }
+            PipewireMessage::CreateMatrix(props) => {
+                PipewireInternalMessage::CreateMatrix(props, tx)
+            }
+            PipewireMessage::MatrixPorts(id, sources, mixes, done) => {
+                PipewireInternalMessage::MatrixPorts(id, sources, mixes, done, tx)
+            }
+            PipewireMessage::MatrixApply(id, spec) => {
+                PipewireInternalMessage::MatrixApply(id, spec, tx)
             }
             PipewireMessage::RemoveDeviceNode(id) => {
                 PipewireInternalMessage::RemoveDeviceNode(id, tx)
@@ -377,6 +410,31 @@ impl Debug for FilterProperties {
     }
 }
 
+/// The N-mix matrix filter.
+pub struct MatrixProperties {
+    pub matrix_id: Ulid,
+    pub name: String,
+    pub description: String,
+    pub app_id: String,
+
+    /// The graph rate to compile for first; the matrix follows the real one.
+    pub rate: u32,
+    /// Meters and counters the process callback publishes.
+    pub shared: Arc<MatrixShared>,
+
+    pub ready_sender: Option<oneshot::Sender<()>>,
+}
+
+impl Debug for MatrixProperties {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MatrixProperties")
+            .field("matrix_id", &self.matrix_id)
+            .field("name", &self.name)
+            .field("rate", &self.rate)
+            .finish()
+    }
+}
+
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub enum MediaClass {
     Source,
@@ -394,6 +452,9 @@ pub enum Direction {
 pub enum LinkType {
     Node(Ulid),
     Filter(Ulid),
+    /// A port pair of the matrix filter: a source slot as a link target, a
+    /// mix slot as a link source.
+    Matrix(Ulid, MatrixSlot),
     UnmanagedNode(u32, Option<LinkPorts>),
 }
 

@@ -1,8 +1,8 @@
 use crate::registry::PipewireRegistry;
 use crate::store::{Store, create_port_link};
 use crate::{
-    FilterHandler, FilterProperties, FilterProperty, FilterValue, LinkType, NodeProperties,
-    NodeTarget, PipewireInternalMessage, PipewireReceiver,
+    FilterHandler, FilterProperties, FilterProperty, FilterValue, LinkType, MatrixProperties,
+    MatrixSpec, NodeProperties, NodeTarget, PipewireInternalMessage, PipewireReceiver,
 };
 use crate::{MediaClass, PWReceiver};
 use anyhow::Result;
@@ -30,6 +30,10 @@ const ALLOW_STREAM_TARGET_WRITES: bool = false;
 /// The daemon gates its only caller too; this keeps a future caller from writing them.
 const ALLOW_DEFAULT_DEVICE_WRITES: bool = false;
 
+/// How often the main loop services the matrix (frees returned cores,
+/// follows rate changes, retries commands a full ring held back).
+const MATRIX_TICK: Duration = Duration::from_millis(20);
+
 pub(crate) struct FilterData {
     pub callback: Box<dyn FilterHandler>,
 }
@@ -42,6 +46,7 @@ struct PipewireManager {
     mainloop: MainLoopRc,
 
     _core_listener: Option<Listener>,
+    matrix_timer_started: bool,
 }
 
 impl PipewireManager {
@@ -61,6 +66,7 @@ impl PipewireManager {
 
             mainloop,
             _core_listener: None,
+            matrix_timer_started: false,
         }
     }
 
@@ -87,6 +93,11 @@ impl PipewireManager {
                 };
 
                 let mut store_ref = store_rc.borrow_mut();
+
+                // New matrix ports are known to the server
+                if store_ref.matrix_sync_done(seq.raw()) {
+                    return;
+                }
 
                 // Pending Links
                 if let Some(parent) = store_ref.get_pending_link_parent_id_by_seq(seq.raw())
@@ -135,6 +146,45 @@ impl PipewireManager {
             .create_node(&self.core, properties, listener_store)
     }
 
+    pub fn create_matrix(&mut self, props: MatrixProperties) -> Result<()> {
+        let listener_store = Rc::downgrade(&self.store);
+        self.store
+            .borrow_mut()
+            .create_matrix(props, &self.core, listener_store)?;
+
+        if !self.matrix_timer_started {
+            let timer_store = Rc::downgrade(&self.store);
+            let timer = self.mainloop.loop_().add_timer(move |_| {
+                if let Some(store) = timer_store.upgrade()
+                    && let Ok(mut store) = store.try_borrow_mut()
+                {
+                    store.matrix_tick();
+                }
+            });
+            timer.update_timer(Some(MATRIX_TICK), Some(MATRIX_TICK));
+            // Lives as long as the main loop, like the matrix itself.
+            std::mem::forget(timer);
+            self.matrix_timer_started = true;
+        }
+        Ok(())
+    }
+
+    pub fn matrix_ports(
+        &mut self,
+        id: Ulid,
+        sources: u16,
+        mixes: u16,
+        done: Sender<()>,
+    ) -> Result<()> {
+        self.store
+            .borrow_mut()
+            .matrix_ensure_ports(id, sources, mixes, &self.core, done)
+    }
+
+    pub fn matrix_apply(&mut self, id: Ulid, spec: MatrixSpec) -> Result<()> {
+        self.store.borrow_mut().matrix_apply(id, spec)
+    }
+
     pub fn remove_node(&mut self, id: Ulid) -> Result<()> {
         self.store.borrow_mut().managed_node_remove(id);
         Ok(())
@@ -174,7 +224,7 @@ impl PipewireManager {
         &mut self,
         source: LinkType,
         dest: LinkType,
-        sender: Sender<()>,
+        sender: Sender<bool>,
     ) -> Result<()> {
         let listener_store = Rc::downgrade(&self.store);
         self.store.borrow_mut().create_link(
@@ -399,6 +449,16 @@ pub fn run_pw_main_loop(
                         .borrow_mut()
                         .create_link(source, destination, sender),
                 );
+            }
+
+            PipewireInternalMessage::CreateMatrix(props, result) => {
+                let _ = result.send(manager.borrow_mut().create_matrix(props));
+            }
+            PipewireInternalMessage::MatrixPorts(id, sources, mixes, done, result) => {
+                let _ = result.send(manager.borrow_mut().matrix_ports(id, sources, mixes, done));
+            }
+            PipewireInternalMessage::MatrixApply(id, spec, result) => {
+                let _ = result.send(manager.borrow_mut().matrix_apply(id, spec));
             }
 
             PipewireInternalMessage::RemoveDeviceNode(id, result) => {

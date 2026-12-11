@@ -16,6 +16,7 @@ separate commit on top. Why we forked and what we accepted:
 | `daemon/` | `mixyard-daemon` | PipeWire graph, filters, control API and the embedded web UI (`web/`, built by `build.rs` with `npm ci`) |
 | `client/` | `mixyard-client` | CLI over the local socket, or `--use-http` |
 | `ipc/`, `pipewire/`, `profile/`, `shared/` | `mixyard-engine-*` | Libraries. Dependents alias them to the upstream crate names, so the source keeps `use pipeweaver_*` |
+| `matrix/` | `mixyard-engine-matrix` | Mixyard's mix matrix: the real-time renderer and its lock-free control, wrapping the root crate's audio core (path dependency). Not from upstream |
 | `app/` | not built | Upstream's Qt WebEngine wrapper; not a workspace member |
 
 The LV2 plugin host (`lv2` feature) is off by default. Upstream's workflows in
@@ -25,6 +26,13 @@ repository root, and Mixyard's checks are in
 
 What differs from upstream at runtime:
 
+- **Mixes:** upstream's two mixes (A/B) with per-source volume filters and
+  routing links are replaced by a mix matrix in one `pw_filter` node
+  (`mixyard_matrix`). Each source chain ends in a matrix input and each mix
+  output feeds the targets that play it; sends, mutes and new mixes change
+  data inside the filter, not links. Profiles are version 2; an A/B profile
+  migrates on first start and is kept as `<profile>.ab-backup`
+  ([decision](../docs/foundation-decision.md#mix-matrix-one-engine-filter-for-all-mixes-2026-12-11)).
 - **Names:** nodes `mixyard_<name>` ("Mixyard <name>"), application id
   `io.mixyard.daemon`, config and logs in `~/.config/mixyard-daemon` and
   `~/.local/share/mixyard-daemon`.

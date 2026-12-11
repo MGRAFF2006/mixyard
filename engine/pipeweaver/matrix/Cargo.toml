@@ -1,0 +1,17 @@
+[package]
+name = "mixyard-engine-matrix"
+description = "N-mix matrix for the Mixyard engine daemon: Mixyard's audio core rendering every mix in one PipeWire filter"
+
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Mixyard's own audio core (the repository root crate), without desktop services.
+mixyard = { path = "../../..", default-features = false }
+# Wait-free single-producer rings between the PipeWire main loop and the audio callback.
+rtrb = "0.3"

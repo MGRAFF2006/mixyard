@@ -4,29 +4,47 @@
 //! default profile, so a later save cannot overwrite the user's routing. Saves write a synced
 //! temporary file and rename it over the old one, so an interrupted save leaves either the old or
 //! the new profile on disk.
+//!
+//! A profile from before the mix matrix (A/B mixes) is kept once as `<file>.ab-backup` and
+//! migrated; the caller saves the result so the old file is only ever read once. The backup is
+//! written to a synced temporary file first and only then given its name, so the name never
+//! holds a partial copy. If the backup cannot be written, reading fails and the old file stays.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use log::{info, warn};
-use pipeweaver_profile::Profile;
+use pipeweaver_profile::{
+    AB_BACKUP_SUFFIX, MigrateError, PROFILE_VERSION, Profile, migrate_to_current,
+};
 use std::fs::{self, File, OpenOptions};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Reads the profile at `path`. A missing file gives the default profile. Anything else at `path`
-/// that cannot be opened or parsed (including a symlink to a missing target) is first preserved as `<stem>.unreadable-<unix seconds>[-<n>].json`; if that
-/// fails, this returns an error and the caller must not save over `path`.
-pub fn read_profile(path: &Path) -> Result<Profile> {
-    let error = match File::open(path) {
-        Ok(reader) => match serde_json::from_reader(reader) {
-            Ok(profile) => return Ok(profile),
-            Err(e) => e.to_string(),
-        },
+/// Reads the profile at `path`, and whether it was migrated from an older version. A missing
+/// file gives the default profile. Anything else at `path` that cannot be opened or parsed
+/// (including a symlink to a missing target, or a profile from a newer Mixyard) is first
+/// preserved as `<stem>.unreadable-<unix seconds>[-<n>].json`; if that fails, this returns an
+/// error and the caller must not save over `path`. An A/B profile that cannot be backed up, or
+/// does not fit the mix matrix, is also an error, and stays where it is (with its backup).
+pub fn read_profile(path: &Path) -> Result<(Profile, bool)> {
+    let error = match fs::read(path) {
+        Ok(bytes) => {
+            keep_ab_backup(path, &bytes)
+                .context("unable to back up the A/B profile before migrating it")?;
+            match parse_profile(&bytes) {
+                Ok(result) => return Ok(result),
+                Err(ParseError::Migration(e)) => {
+                    return Err(anyhow!("{e}"))
+                        .context("the A/B profile was left as it is; its backup is next to it");
+                }
+                Err(ParseError::Unreadable(e)) => e,
+            }
+        }
         // Only a missing directory entry means "no profile"; a dangling symlink is kept.
         Err(e) if e.kind() == ErrorKind::NotFound && fs::symlink_metadata(path).is_err() => {
             warn!("[Profile] Not Found, using the default profile");
-            return Ok(Profile::base_settings());
+            return Ok((Profile::base_settings(), false));
         }
         Err(e) => e.to_string(),
     };
@@ -37,7 +55,94 @@ pub fn read_profile(path: &Path) -> Result<Profile> {
         "[Profile] Unable to load ({}); kept it as {:?} and using the default profile",
         error, kept
     );
-    Ok(Profile::base_settings())
+    Ok((Profile::base_settings(), false))
+}
+
+/// Keeps the original bytes of a profile older than the mix matrix as `<path>.ab-backup`,
+/// unless that file already exists. Returns whether a backup was written. Bytes that are not
+/// JSON are left to the parser, which reports them.
+fn keep_ab_backup(path: &Path, bytes: &[u8]) -> Result<bool> {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return Ok(false);
+    };
+    let version = value.get("version").and_then(|v| v.as_u64()).unwrap_or(1);
+    if version >= u64::from(PROFILE_VERSION) {
+        return Ok(false);
+    }
+    let mut backup = path.as_os_str().to_owned();
+    backup.push(AB_BACKUP_SUFFIX);
+    let backup = PathBuf::from(backup);
+    // An earlier start wrote it, completely (see below). Anything but a file there is not a
+    // backup, and migrating without one would lose the A/B profile.
+    match fs::symlink_metadata(&backup) {
+        Ok(meta) if meta.is_file() => return Ok(false),
+        Ok(_) => bail!("{:?} exists but is not a file", backup),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("checking {:?}", backup)),
+    }
+    let mut tmp = backup.clone().into_os_string();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+
+    // A temporary file left by an interrupted start is replaced; create_new (O_EXCL) never
+    // follows a symlink left at `tmp`.
+    match fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("removing {:?}", tmp)),
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .with_context(|| format!("creating {:?}", tmp))?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .with_context(|| format!("writing {:?}", tmp))?;
+    drop(file);
+    // hard_link() never replaces a backup that appeared meanwhile.
+    let written = match fs::hard_link(&tmp, &backup) {
+        Ok(()) => true,
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
+        Err(e) => return Err(e).with_context(|| format!("linking {:?}", backup)),
+    };
+    fs::remove_file(&tmp).with_context(|| format!("removing {:?}", tmp))?;
+    // The backup must be durable before the migrated profile replaces the A/B file.
+    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        File::open(dir)
+            .and_then(|d| d.sync_all())
+            .with_context(|| format!("syncing {:?}", dir))?;
+    }
+    if written {
+        info!("[Profile] Saved the A/B profile to {:?}", backup);
+    }
+    Ok(written)
+}
+
+enum ParseError {
+    /// Not a profile this build can read: set it aside.
+    Unreadable(String),
+    /// A valid A/B profile that does not fit the matrix: leave it in place, so a build with
+    /// more room (or a hand edit) can still migrate it.
+    Migration(MigrateError),
+}
+
+/// Parses a profile file, migrating an older version to the current one.
+fn parse_profile(bytes: &[u8]) -> Result<(Profile, bool), ParseError> {
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|e| ParseError::Unreadable(e.to_string()))?;
+    let (value, migrated) = match migrate_to_current(value, &mut ulid::Ulid::generate) {
+        Ok(result) => result,
+        Err(e @ MigrateError::TooLarge(_)) => return Err(ParseError::Migration(e)),
+        Err(e) => return Err(ParseError::Unreadable(e.to_string())),
+    };
+    if migrated {
+        info!("[Profile] Migrated A/B volumes and routes to the mix matrix");
+    }
+    let profile =
+        serde_json::from_value(value).map_err(|e| ParseError::Unreadable(e.to_string()))?;
+    Ok((profile, migrated))
 }
 
 /// Moves `path` to a new, unused name next to it. hard_link() never replaces an existing file,
@@ -123,7 +228,7 @@ mod tests {
         let path = dir.join("mixyard-profile.json");
         fs::write(&path, b"{ not json").unwrap();
 
-        let profile = read_profile(&path).unwrap();
+        let (profile, _) = read_profile(&path).unwrap();
         assert!(!path.exists(), "the unreadable profile was not moved aside");
         let kept: Vec<_> = fs::read_dir(&dir)
             .unwrap()
@@ -247,6 +352,135 @@ mod tests {
         let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved, serde_json::to_value(&profile).unwrap());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    const V1: &str = include_str!("../../profile/tests/fixtures/v1-four-banks.json");
+
+    #[test]
+    fn an_ab_profile_is_backed_up_once_then_migrated() {
+        let dir = scratch_dir("ab-backup");
+        let path = dir.join("mixyard-profile.json");
+        let backup = dir.join("mixyard-profile.json.ab-backup");
+        fs::write(&path, V1).unwrap();
+
+        let (profile, migrated) = read_profile(&path).unwrap();
+        assert!(migrated);
+        assert_eq!(profile.version, PROFILE_VERSION);
+        assert!(!profile.mixes.is_empty());
+        assert_eq!(
+            fs::read_to_string(&backup).unwrap(),
+            V1,
+            "backup holds the original bytes"
+        );
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            V1,
+            "reading never writes the profile"
+        );
+
+        // A later A/B file (say, restored by hand) is migrated, but the first backup stays.
+        fs::write(&path, V1.replace("Headphones", "Phones")).unwrap();
+        let (_, migrated) = read_profile(&path).unwrap();
+        assert!(migrated);
+        assert_eq!(
+            fs::read_to_string(&backup).unwrap(),
+            V1,
+            "an existing backup is kept"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_interrupted_backup_is_redone_in_full() {
+        let dir = scratch_dir("ab-interrupted");
+        let path = dir.join("mixyard-profile.json");
+        let backup = dir.join("mixyard-profile.json.ab-backup");
+        let tmp = dir.join("mixyard-profile.json.ab-backup.tmp");
+        fs::write(&path, V1).unwrap();
+        // A start that stopped while writing left only part of the copy.
+        fs::write(&tmp, &V1[..V1.len() / 2]).unwrap();
+
+        let (_, migrated) = read_profile(&path).unwrap();
+        assert!(migrated);
+        assert_eq!(fs::read_to_string(&backup).unwrap(), V1);
+        assert!(!tmp.exists(), "the temporary copy is removed");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_ab_profile_beyond_the_matrix_stays_in_place() {
+        let dir = scratch_dir("ab-too-large");
+        let path = dir.join("mixyard-profile.json");
+        let device = |_| serde_json::json!({ "description": { "id": ulid::Ulid::generate().to_string(), "name": "D" } });
+        let v1 = serde_json::json!({
+            "devices": {
+                "sources": { "virtual_devices": (0..65).map(device).collect::<Vec<_>>() },
+                "targets": { "virtual_devices": [device(0)] },
+            },
+        })
+        .to_string();
+        fs::write(&path, &v1).unwrap();
+
+        assert!(read_profile(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), v1, "not set aside");
+        assert_eq!(
+            fs::read_to_string(dir.join("mixyard-profile.json.ab-backup")).unwrap(),
+            v1
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn something_else_at_the_backup_path_is_an_error() {
+        let dir = scratch_dir("ab-backup-dir");
+        let path = dir.join("mixyard-profile.json");
+        fs::write(&path, V1).unwrap();
+        fs::create_dir(dir.join("mixyard-profile.json.ab-backup")).unwrap();
+
+        assert!(read_profile(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), V1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_backup_keeps_the_ab_profile_in_place() {
+        let dir = scratch_dir("ab-backup-fails");
+        let path = dir.join("mixyard-profile.json");
+        fs::write(&path, V1).unwrap();
+        // A directory where the temporary copy would go makes the backup fail.
+        fs::create_dir(dir.join("mixyard-profile.json.ab-backup.tmp")).unwrap();
+
+        assert!(read_profile(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), V1);
+        assert!(!dir.join("mixyard-profile.json.ab-backup").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_current_profile_needs_no_backup() {
+        let dir = scratch_dir("current");
+        let path = dir.join("mixyard-profile.json");
+        write_profile(&path, &Profile::base_settings()).unwrap();
+
+        let (_, migrated) = read_profile(&path).unwrap();
+        assert!(!migrated);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_profile_from_a_newer_mixyard_is_kept_aside() {
+        let dir = scratch_dir("newer");
+        let path = dir.join("mixyard-profile.json");
+        let mut newer = serde_json::to_value(Profile::base_settings()).unwrap();
+        newer["version"] = serde_json::json!(PROFILE_VERSION + 1);
+        fs::write(&path, newer.to_string()).unwrap();
+
+        let (profile, migrated) = read_profile(&path).unwrap();
+        assert!(!migrated);
+        assert_eq!(profile.version, PROFILE_VERSION, "the defaults");
+        assert!(!path.exists(), "the newer profile was not moved aside");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

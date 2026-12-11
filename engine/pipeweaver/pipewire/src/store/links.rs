@@ -47,7 +47,7 @@ impl Store {
         registry: &RegistryRc,
         source: LinkType,
         dest: LinkType,
-        sender: Sender<()>,
+        sender: Sender<bool>,
         listener_store: Weak<RefCell<Store>>,
     ) -> Result<()> {
         // Fetch the details of the links that need creating
@@ -74,7 +74,7 @@ impl Store {
         &mut self,
         source: LinkType,
         dest: LinkType,
-        sender: Sender<()>,
+        sender: Sender<bool>,
         registry: &RegistryRc,
     ) -> Result<ManagedLink> {
         // First, check if a managed link already exists and remove it
@@ -177,6 +177,7 @@ impl Store {
 
                 Ok((id, port))
             }
+            LinkType::Matrix(id, slot) => self.matrix_port(*id, *slot, direction, location),
             LinkType::UnmanagedNode(id, port_map) => {
                 let node = self
                     .unmanaged_device_node_get(*id)
@@ -354,7 +355,7 @@ impl Store {
             let pending = self.pending_link_syncs.remove(idx);
             warn!("Link creation failed while pending: {}", link_id);
             if let Some(sender) = pending.group.ready_sender {
-                let _ = sender.send(());
+                let _ = sender.send(false);
             }
             return;
         }
@@ -371,7 +372,7 @@ impl Store {
 
             if let Some(sender) = link.ready_sender.take() {
                 warn!("Link creation failed for parent {}", parent_id);
-                let _ = sender.send(());
+                let _ = sender.send(false);
             } else {
                 warn!("Link creation failed for parent {}", parent_id);
                 if let Some(link) = self.managed_links.remove(&parent_id) {
@@ -402,7 +403,7 @@ impl Store {
 
             // Ok, we get here, we're ready
             let sender = link.ready_sender.take();
-            let _ = sender.unwrap().send(());
+            let _ = sender.unwrap().send(true);
         }
     }
 }

@@ -2,7 +2,7 @@ use enum_map::EnumMap;
 use json_patch::Patch;
 use pipeweaver_profile::{Filter, Profile};
 use pipeweaver_shared::{
-    AppDefinition, AppTarget, Colour, DeviceType, FilterConfig, FilterValue, FilterValueSet, Mix,
+    AppDefinition, AppTarget, Colour, DeviceType, FilterConfig, FilterValue, FilterValueSet,
     MuteState, MuteTarget, NodeType, OrderGroup, PortDirection, Quantum,
 };
 use serde::{Deserialize, Serialize};
@@ -60,21 +60,32 @@ pub enum APICommand {
     SetNodeColour(Ulid, Colour),
     RemoveNode(Ulid),
 
-    SetSourceVolume(Ulid, Mix, u8),
+    /// Input trim of a virtual source (its PipeWire volume), 0-100.
+    SetSourceVolume(Ulid, u8),
     SetTargetVolume(Ulid, u8),
-    SetVolume(Ulid, Option<Mix>, u8),
 
-    SetSourceVolumeLinked(Ulid, bool),
-    SetTargetMix(Ulid, Mix),
+    // The N-mix matrix. Mixes are rendered by the engine; every target plays
+    // one mix; a source reaches a mix only through a send.
+    /// Name -> the new mix's id.
+    CreateMix(String),
+    RenameMix(Ulid, String),
+    /// Rejected while a target plays the mix.
+    DeleteMix(Ulid),
+    /// Source, mix, level in dB (-90 to +12).
+    AddSend(Ulid, Ulid, f32),
+    RemoveSend(Ulid, Ulid),
+    SetSendGain(Ulid, Ulid, f32),
+    SetSendMute(Ulid, Ulid, bool),
+    /// Target, mix.
+    SetTargetMix(Ulid, Ulid),
 
-    SetRoute(Ulid, Ulid, bool),
-    ToggleRoute(Ulid, Ulid),
-
+    /// Press or release a source's mute button.
     AddSourceMuteTarget(Ulid, MuteTarget),
     DelSourceMuteTarget(Ulid, MuteTarget),
 
-    AddMuteTargetNode(Ulid, MuteTarget, Ulid),
-    DelMuteTargetNode(Ulid, MuteTarget, Ulid),
+    /// Source, button, mix: which mixes a mute button silences (none = all).
+    AddMuteTargetMix(Ulid, MuteTarget, Ulid),
+    DelMuteTargetMix(Ulid, MuteTarget, Ulid),
 
     ClearMuteTargetNodes(Ulid, MuteTarget),
     SetTargetMuteState(Ulid, MuteState),

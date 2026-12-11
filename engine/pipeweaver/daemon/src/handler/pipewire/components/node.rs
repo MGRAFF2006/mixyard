@@ -2,22 +2,22 @@ use crate::handler::pipewire::components::application::ApplicationManagement;
 use crate::handler::pipewire::components::filters::FilterManagement;
 use crate::handler::pipewire::components::links::LinkManagement;
 use crate::handler::pipewire::components::load_profile::LoadProfile;
+use crate::handler::pipewire::components::matrix::MatrixManagement;
 use crate::handler::pipewire::components::physical::PhysicalDevices;
 use crate::handler::pipewire::components::profile::ProfileManagement;
-use crate::handler::pipewire::components::routing::RoutingManagement;
 use crate::handler::pipewire::components::volume::VolumeManager;
 use crate::handler::pipewire::manager::PipewireManager;
 use crate::{APP_ID, APP_NAME};
 use anyhow::{Result, anyhow, bail};
-use enum_map::{EnumMap, enum_map};
+use enum_map::EnumMap;
+use log::warn;
 use pipeweaver_pipewire::oneshot;
 use pipeweaver_pipewire::{MediaClass, NodeProperties, PipewireMessage};
 use pipeweaver_profile::{
-    DeviceDescription, PhysicalSourceDevice, PhysicalTargetDevice, VirtualSourceDevice,
-    VirtualTargetDevice,
+    DeviceDescription, MAX_MIX_NAME_LENGTH, MAX_MIXES, MAX_SOURCES, PhysicalSourceDevice,
+    PhysicalTargetDevice, VirtualSourceDevice, VirtualTargetDevice,
 };
-use pipeweaver_shared::{Colour, Mix, MuteTarget, NodeType, OrderGroup};
-use strum::IntoEnumIterator;
+use pipeweaver_shared::{Colour, NodeType, OrderGroup};
 use ulid::Ulid;
 
 type GroupList = EnumMap<OrderGroup, Vec<Ulid>>;
@@ -94,15 +94,31 @@ impl NodeManagement for PipewireManager {
             );
         }
 
+        // Mixyard: refuse before changing anything when the matrix is full.
+        match node_type {
+            NodeType::PhysicalSource | NodeType::VirtualSource => {
+                let sources = &self.profile.devices.sources;
+                if sources.physical_devices.len() + sources.virtual_devices.len() >= MAX_SOURCES {
+                    bail!("At most {MAX_SOURCES} sources; remove one first");
+                }
+            }
+            NodeType::PhysicalTarget | NodeType::VirtualTarget => {
+                if self.profile.mixes.len() >= MAX_MIXES {
+                    bail!("All {MAX_MIXES} mixes are in use; delete a mix before adding an output");
+                }
+            }
+        }
+
         // This is relatively simple, firstly generate the ID, and build the description
         let id = Ulid::generate();
         let description = DeviceDescription {
             id,
             name: name.clone(),
-            colour: self.get_colour(name),
+            colour: self.get_colour(name.clone()),
         };
 
         // Store this in the profile, and setup default blank routing table
+        let mut new_mix = None;
         match node_type {
             NodeType::PhysicalSource => {
                 self.profile
@@ -113,7 +129,6 @@ impl NodeManagement for PipewireManager {
                         description: description.clone(),
                         ..Default::default()
                     });
-                self.profile.routes.insert(id, Default::default());
                 self.profile.devices.sources.device_order[OrderGroup::default()].push(id);
             }
             NodeType::VirtualSource => {
@@ -125,38 +140,56 @@ impl NodeManagement for PipewireManager {
                         description: description.clone(),
                         ..Default::default()
                     });
-                self.profile.routes.insert(id, Default::default());
                 self.profile.devices.sources.device_order[OrderGroup::default()].push(id);
             }
             NodeType::PhysicalTarget => {
+                let mix = self.mix_for_new_target(&name).await?;
+                new_mix = Some(mix);
                 self.profile
                     .devices
                     .targets
                     .physical_devices
                     .push(PhysicalTargetDevice {
                         description: description.clone(),
+                        mix,
                         ..Default::default()
                     });
                 self.profile.devices.targets.device_order[OrderGroup::default()].push(id);
             }
             NodeType::VirtualTarget => {
+                let mix = self.mix_for_new_target(&name).await?;
+                new_mix = Some(mix);
                 self.profile
                     .devices
                     .targets
                     .virtual_devices
                     .push(VirtualTargetDevice {
                         description: description.clone(),
+                        mix,
                         ..Default::default()
                     });
                 self.profile.devices.targets.device_order[OrderGroup::default()].push(id);
             }
         }
 
-        // Create the Nodes and Filters associated with this
-        self.node_create(node_type, &description).await?;
-
-        // Load the initial volumes onto the node
-        self.load_initial_volume(id).await?;
+        // Create the Nodes and Filters associated with this, and load the initial volumes.
+        // Mixyard: on failure, undo what was added so the profile never keeps a half-made node.
+        let created = match self.node_create(node_type, &description).await {
+            Ok(()) => self.load_initial_volume(id).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = created {
+            warn!("[Node] Creating {name} failed, removing it again: {e}");
+            if let Err(e) = self.node_remove(id).await {
+                warn!("[Node] Unable to remove the failed node {name}: {e}");
+            }
+            if let Some(mix) = new_mix
+                && self.profile.delete_mix(mix).is_ok()
+            {
+                let _ = self.matrix_sync_mixes().await;
+            }
+            return Err(e);
+        }
 
         Ok(id)
     }
@@ -222,16 +255,7 @@ impl NodeManagement for PipewireManager {
         self.load_initial_volume(id).await?;
         self.sync_pipewire_volume(id).await;
 
-        // Re-load the routes
-        match node_type {
-            NodeType::PhysicalSource | NodeType::VirtualSource => {
-                self.routing_load_source(&id).await?;
-            }
-            NodeType::PhysicalTarget | NodeType::VirtualTarget => {
-                self.routing_load_target(&id).await?
-            }
-        }
-
+        // node_create wired the node back into the matrix.
         self.refresh_applications(id).await?;
         if node_type == NodeType::PhysicalSource || node_type == NodeType::PhysicalTarget {
             self.connect_for_node(id).await?;
@@ -347,7 +371,7 @@ trait NodeManagementLocal {
     async fn node_create_virtual_source(&mut self, desc: &DeviceDescription) -> Result<()>;
     async fn node_create_physical_target(&mut self, desc: &DeviceDescription) -> Result<()>;
     async fn node_create_virtual_target(&mut self, desc: &DeviceDescription) -> Result<()>;
-    async fn node_create_a_b_volumes(&mut self, desc: &DeviceDescription) -> Result<(Ulid, Ulid)>;
+    async fn mix_for_new_target(&mut self, name: &str) -> Result<Ulid>;
     async fn node_pw_create(&mut self, props: NodeProperties) -> Result<()>;
 
     async fn node_remove_physical_source(&mut self, id: Ulid, profile_remove: bool) -> Result<()>;
@@ -355,9 +379,6 @@ trait NodeManagementLocal {
     async fn node_remove_physical_target(&mut self, id: Ulid, profile_remove: bool) -> Result<()>;
     async fn node_remove_virtual_target(&mut self, id: Ulid, profile_remove: bool) -> Result<()>;
     async fn node_pw_remove(&mut self, id: Ulid) -> Result<()>;
-
-    /// Used to Remove all Links from a Filter
-    async fn remove_routes(&mut self, source: Ulid, target: Ulid) -> Result<()>;
 
     /// Used to set up the parameters needed for a Pipewire Node
     fn create_node_props(&self, class: MediaClass, desc: &DeviceDescription) -> NodeProperties;
@@ -379,8 +400,6 @@ impl NodeManagementLocal for PipewireManager {
         let meter = self.filter_meter_create(desc.id, filter_name).await?;
         self.meter_map.insert(desc.id, meter);
 
-        let (mix_a, mix_b) = self.node_create_a_b_volumes(desc).await?;
-
         let source = self
             .source_filter_end
             .get(&desc.id)
@@ -391,10 +410,6 @@ impl NodeManagementLocal for PipewireManager {
             self.link_create_filter_to_filter(source, meter).await?;
         }
 
-        // Now we need to link our filter to the Mixes
-        self.link_create_filter_to_filter(source, mix_a).await?;
-        self.link_create_filter_to_filter(source, mix_b).await?;
-
         if source != desc.id {
             // We need to attach this to our filter tree
             self.source_link_to_filters(desc.id, false).await?;
@@ -403,9 +418,8 @@ impl NodeManagementLocal for PipewireManager {
         // Add this for mapping physical devices
         self.physical_source.insert(desc.id, vec![]);
 
-        // Create a map for this ID to the mixes
-        self.source_map
-            .insert(desc.id, enum_map! { Mix::A => mix_a, Mix::B => mix_b });
+        // The end of the chain feeds this source's matrix input
+        self.matrix_attach_source(desc.id).await?;
 
         // And we're done :)
         Ok(())
@@ -416,53 +430,25 @@ impl NodeManagementLocal for PipewireManager {
         let properties = self.create_node_props(MediaClass::Sink, desc);
         self.node_pw_create(properties).await?;
 
-        // Set the initial Mute State of the node
-        if let Some(node) = self
-            .profile
-            .devices
-            .sources
-            .virtual_devices
-            .iter()
-            .find(|device| device.description.id == desc.id)
-            && node.mute_states.mute_state.contains(&MuteTarget::TargetA)
-        {
-            let message = PipewireMessage::SetNodeMute(desc.id, true);
-            self.pipewire().send_message(message)?;
-        }
-
         // Create a Meter
         let filter_name = format!("{}-meter", desc.name);
         let meter = self.filter_meter_create(desc.id, filter_name).await?;
         self.meter_map.insert(desc.id, meter);
 
-        // Generate the A/B Mixes
-        let (mix_a, mix_b) = self.node_create_a_b_volumes(desc).await?;
-
-        if let Some(id) = self.source_filter_end.get(&desc.id) {
+        if let Some(id) = self.source_filter_end.get(&desc.id).copied() {
             // If we have a filter end point, we're joining on filters and not on nodes
             if self.meter_enabled {
-                self.link_create_filter_to_filter(*id, meter).await?;
+                self.link_create_filter_to_filter(id, meter).await?;
             }
-
-            // Now we need to link our node to the Mixes
-            self.link_create_filter_to_filter(*id, mix_a).await?;
-            self.link_create_filter_to_filter(*id, mix_b).await?;
 
             // Ok, we need to attach ourselves to the main filter tree
             self.source_link_to_filters(desc.id, true).await?;
-        } else {
-            if self.meter_enabled {
-                self.link_create_node_to_filter(desc.id, meter).await?;
-            }
+        } else if self.meter_enabled {
+            self.link_create_node_to_filter(desc.id, meter).await?;
+        }
 
-            // Now we need to link our node to the Mixes
-            self.link_create_node_to_filter(desc.id, mix_a).await?;
-            self.link_create_node_to_filter(desc.id, mix_b).await?;
-        };
-
-        // Create a map for this ID to the mixes
-        self.source_map
-            .insert(desc.id, enum_map! { Mix::A => mix_a, Mix::B => mix_b });
+        // The end of the chain feeds this source's matrix input
+        self.matrix_attach_source(desc.id).await?;
 
         // And we're done :)
         Ok(())
@@ -499,6 +485,9 @@ impl NodeManagementLocal for PipewireManager {
             self.link_create_filter_to_filter(last, desc.id).await?;
         }
 
+        // This target's mix feeds the start of its chain
+        self.matrix_attach_target(desc.id).await?;
+
         Ok(())
     }
 
@@ -519,18 +508,31 @@ impl NodeManagementLocal for PipewireManager {
             self.link_create_filter_to_node(last, desc.id).await?;
         }
 
+        // This target's mix feeds the start of its chain
+        self.matrix_attach_target(desc.id).await?;
+
         Ok(())
     }
 
-    async fn node_create_a_b_volumes(&mut self, desc: &DeviceDescription) -> Result<(Ulid, Ulid)> {
-        let mix_a = self
-            .filter_volume_create(format!("{} A", desc.name))
-            .await?;
-        let mix_b = self
-            .filter_volume_create(format!("{} B", desc.name))
-            .await?;
-
-        Ok((mix_a, mix_b))
+    /// A new target plays a new, empty mix named after it, so it is silent
+    /// until sends are added. Never another target's mix: that would play
+    /// audio meant for somewhere else.
+    async fn mix_for_new_target(&mut self, name: &str) -> Result<Ulid> {
+        let base: String = name.chars().take(MAX_MIX_NAME_LENGTH).collect();
+        let mut candidate = base.clone();
+        let mut n = 2;
+        while self.profile.mixes.iter().any(|m| m.name == candidate) {
+            let suffix = format!(" {n}");
+            let keep = MAX_MIX_NAME_LENGTH - suffix.len();
+            candidate = format!("{}{suffix}", base.chars().take(keep).collect::<String>());
+            n += 1;
+        }
+        let mix = self
+            .profile
+            .create_mix(&candidate)
+            .map_err(|e| anyhow!(e))?;
+        self.matrix_sync_mixes().await?;
+        Ok(mix)
     }
 
     async fn node_pw_create(&mut self, mut props: NodeProperties) -> Result<()> {
@@ -573,6 +575,9 @@ impl NodeManagementLocal for PipewireManager {
             }
         }
 
+        // Unplug the source from the matrix first
+        self.matrix_detach_source(id, profile_remove).await?;
+
         // Get the filter chain sauce if needed
         let src = self.source_filter_end.get(&id).copied().unwrap_or(id);
 
@@ -583,20 +588,6 @@ impl NodeManagementLocal for PipewireManager {
             }
             self.filter_remove(meter).await?;
             self.meter_map.remove(&id);
-        }
-
-        // Next, we detach the links from the pass through to the A/B mixes
-        if let Some(mix_map) = self.source_map.get(&id) {
-            let mix_map = *mix_map;
-            for mix in Mix::iter() {
-                self.link_remove_filter_to_filter(src, mix_map[mix]).await?;
-
-                // Remove all links from this Mix to all defined outputs
-                self.remove_routes(src, mix_map[mix]).await?;
-
-                // Should be fully detached, remove the Mix filter
-                self.filter_remove(mix_map[mix]).await?
-            }
         }
 
         // Check whether we have to detach a filter tree
@@ -615,15 +606,12 @@ impl NodeManagementLocal for PipewireManager {
         // Remove the Base pass through filter from the tree
         self.filter_remove(id).await?;
 
-        // Remove the A/B Filter mapping
-        self.source_map.remove(&id);
-
         // Remove our knowledge of this node inside the General Struct
         self.physical_source.remove(&id);
 
         if profile_remove {
-            // Remove Routing from the Profile Tree
-            self.profile.routes.remove(&id);
+            // Its sends go with it
+            self.profile.forget_source(id);
 
             let device_order = self.get_device_order_group(id)?;
             Self::find_order_group_by_id(id, device_order)?.retain(|d| d != &id);
@@ -644,20 +632,10 @@ impl NodeManagementLocal for PipewireManager {
         // in places, but we don't have to deal with Unmanaged sources, and our node
         // connects directly to the Mix A / B volume filters
 
+        // Unplug the source from the matrix first
+        self.matrix_detach_source(id, profile_remove).await?;
+
         let src = self.source_filter_end.get(&id).copied().unwrap_or(id);
-
-        if let Some(mix_map) = self.source_map.get(&id) {
-            let mix_map = *mix_map;
-            for mix in Mix::iter() {
-                self.link_remove_node_to_filter(src, mix_map[mix]).await?;
-
-                // Remove all links from this Mix to all defined outputs
-                self.remove_routes(id, mix_map[mix]).await?;
-
-                // Should be fully detached, remove the Mix filter
-                self.filter_remove(mix_map[mix]).await?
-            }
-        }
 
         // Detach and destroy the Meter
         if let Some(&meter) = self.meter_map.get(&id) {
@@ -682,12 +660,9 @@ impl NodeManagementLocal for PipewireManager {
         // Remove the Node from the Pipewire tree
         self.node_pw_remove(id).await?;
 
-        // Remove the A/B Filter mapping
-        self.source_map.remove(&id);
-
         if profile_remove {
-            // Remove Routing from the Profile Tree
-            self.profile.routes.remove(&id);
+            // Its sends go with it
+            self.profile.forget_source(id);
 
             // Remove it from the order tree
             let device_order = self.get_device_order_group(id)?;
@@ -726,30 +701,8 @@ impl NodeManagementLocal for PipewireManager {
             self.meter_map.remove(&id);
         }
 
-        // Next, we need to detach anything that may be routing to us
-        for (source, targets) in self.profile.routes.clone() {
-            // Are we a target for this route?
-            if targets.contains(&id) {
-                // Pull out the Mixes for this source
-                if let Some(mix_map) = self.source_map.get(&source) {
-                    let mix_map = *mix_map;
-                    // Drop our Link on All Mixes
-                    for mix in Mix::iter() {
-                        // Flag this for removal, this gets done slightly later
-                        self.link_remove_filter_to_filter(mix_map[mix], src).await?;
-                    }
-                }
-            }
-        }
-
-        // We'll re-iterate the routes and make sure our node is removed from the Profile
-        if profile_remove {
-            for target in self.profile.routes.values_mut() {
-                if target.contains(&id) {
-                    target.retain(|target_id| target_id != &id);
-                }
-            }
-        }
+        // Unplug our mix
+        self.matrix_detach_target(id).await?;
 
         // Finally, disconnect the last filter (if applicable) from the end
         if src != id {
@@ -809,17 +762,8 @@ impl NodeManagementLocal for PipewireManager {
             }
         }
 
-        for (source, targets) in self.profile.routes.clone() {
-            if targets.contains(&id) {
-                // Grab the A/B Mixes for this source
-                if let Some(mix_map) = self.source_map.get(&source) {
-                    let mix_map = *mix_map;
-                    for mix in Mix::iter() {
-                        self.link_remove_filter_to_node(mix_map[mix], src).await?;
-                    }
-                }
-            }
-        }
+        // Unplug our mix
+        self.matrix_detach_target(id).await?;
 
         if src != id {
             let running = self.filter_custom_get_running(src).await;
@@ -835,12 +779,6 @@ impl NodeManagementLocal for PipewireManager {
         self.node_pw_remove(id).await?;
 
         if profile_remove {
-            // Remove ourselves as a target from any routes we're active in
-            self.profile
-                .routes
-                .iter_mut()
-                .for_each(|(_, targets)| targets.retain(|t| *t != id));
-
             let device_order = self.get_device_order_group(id)?;
             Self::find_order_group_by_id(id, device_order)?.retain(|d| d != &id);
 
@@ -860,21 +798,12 @@ impl NodeManagementLocal for PipewireManager {
         Ok(())
     }
 
-    async fn remove_routes(&mut self, source: Ulid, target: Ulid) -> Result<()> {
-        if let Some(route) = self.profile.routes.get(&source) {
-            let route = route.clone();
-            for route in route {
-                let route = self.target_filter_start.get(&route).unwrap_or(&route);
-                self.link_remove_filter_to_filter(target, *route).await?;
-            }
-        }
-        Ok(())
-    }
-
     fn create_node_props(&self, class: MediaClass, desc: &DeviceDescription) -> NodeProperties {
-        let volume = self.get_node_volume(desc.id, Mix::A).unwrap();
+        let volume = self.get_node_volume(desc.id).unwrap_or(100);
 
-        let managed_volume = matches!(class, MediaClass::Sink);
+        // PipeWire applies node volumes itself: a virtual source's volume is
+        // its input trim, before the matrix.
+        let managed_volume = false;
 
         let identifier = format!("{} {}", APP_NAME, desc.name)
             .to_lowercase()

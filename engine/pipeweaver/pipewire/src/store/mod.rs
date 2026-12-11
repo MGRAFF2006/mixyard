@@ -22,6 +22,7 @@
 mod defaults;
 mod filters;
 mod links;
+mod matrix;
 mod nodes;
 mod remove;
 mod types;
@@ -65,6 +66,10 @@ pub(crate) struct Store {
     managed_filters: HashMap<Ulid, ManagedFilter>,
     managed_links: HashMap<Ulid, ManagedLink>,
 
+    // The N-mix matrix filter, and core syncs that confirm its new ports
+    matrix: Option<matrix::ManagedMatrix>,
+    pending_matrix_syncs: HashMap<i32, oneshot::Sender<()>>,
+
     // These are devices and device nodes not created by us
     pub(crate) unmanaged_devices: HashMap<u32, RegistryDevice>,
     pub(crate) unmanaged_device_nodes: HashMap<u32, RegistryDeviceNode>,
@@ -100,6 +105,9 @@ impl Store {
             managed_nodes: HashMap::new(),
             managed_filters: HashMap::new(),
             managed_links: HashMap::new(),
+
+            matrix: None,
+            pending_matrix_syncs: HashMap::new(),
 
             unmanaged_devices: HashMap::new(),
             unmanaged_device_nodes: HashMap::new(),

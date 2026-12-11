@@ -126,7 +126,7 @@ pub struct ManagedLink {
 
     pub(crate) links: EnumMap<PortLocation, Option<ManagedLinkMap>>,
 
-    pub(crate) ready_sender: Option<Sender<()>>,
+    pub(crate) ready_sender: Option<Sender<bool>>,
 }
 
 impl ManagedLink {

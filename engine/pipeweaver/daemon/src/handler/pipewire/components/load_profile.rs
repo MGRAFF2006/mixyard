@@ -1,10 +1,10 @@
 use crate::handler::pipewire::components::filters::FilterManagement;
+use crate::handler::pipewire::components::matrix::MatrixManagement;
 use crate::handler::pipewire::components::node::NodeManagement;
-use crate::handler::pipewire::components::routing::RoutingManagement;
 use crate::handler::pipewire::components::volume::VolumeManager;
 use crate::handler::pipewire::manager::PipewireManager;
 use anyhow::Result;
-use log::debug;
+use log::{debug, error};
 use pipeweaver_profile::DeviceDescription;
 use pipeweaver_shared::{NodeType, OrderGroup};
 use ulid::Ulid;
@@ -19,9 +19,11 @@ pub(crate) trait LoadProfile {
 
 impl LoadProfile for PipewireManager {
     async fn load_profile(&mut self) -> Result<()> {
+        // The matrix first: every node is wired to it as it is created.
+        self.matrix_create().await?;
         self.profile_create_nodes().await?;
         self.profile_load_volumes().await?;
-        self.profile_apply_routing().await?;
+        self.matrix_apply().await?;
 
         Ok(())
     }
@@ -66,8 +68,8 @@ impl LoadProfile for PipewireManager {
 
 trait LoadProfileLocal {
     async fn profile_create_nodes(&mut self) -> Result<()>;
+    async fn profile_create_node(&mut self, node_type: NodeType, desc: &DeviceDescription);
     async fn profile_load_volumes(&mut self) -> Result<()>;
-    async fn profile_apply_routing(&mut self) -> Result<()>;
     fn check_device_order_present(&mut self, dev: &DeviceDescription, source: bool) -> Result<()>;
     fn validate_name(description: &mut DeviceDescription, all_devices: &mut Vec<(Ulid, String)>);
     fn validate_device_order(&mut self, source: bool) -> Result<()>;
@@ -110,8 +112,8 @@ impl LoadProfileLocal for PipewireManager {
             physical_sources.push(device.description.clone());
         }
         for desc in &physical_sources {
-            self.channel_load_filters(desc.id).await?;
-            self.node_create(NodeType::PhysicalSource, desc).await?;
+            self.profile_create_node(NodeType::PhysicalSource, desc)
+                .await;
             self.check_device_order_present(desc, true)?;
         }
 
@@ -120,8 +122,8 @@ impl LoadProfileLocal for PipewireManager {
             virtual_sources.push(device.description.clone());
         }
         for desc in &virtual_sources {
-            self.channel_load_filters(desc.id).await?;
-            self.node_create(NodeType::VirtualSource, desc).await?;
+            self.profile_create_node(NodeType::VirtualSource, desc)
+                .await;
             self.check_device_order_present(desc, true)?;
         }
         self.validate_device_order(true)?;
@@ -131,8 +133,8 @@ impl LoadProfileLocal for PipewireManager {
             physical_targets.push(device.description.clone());
         }
         for desc in &physical_targets {
-            self.channel_load_filters(desc.id).await?;
-            self.node_create(NodeType::PhysicalTarget, desc).await?;
+            self.profile_create_node(NodeType::PhysicalTarget, desc)
+                .await;
             self.check_device_order_present(desc, false)?;
         }
 
@@ -141,8 +143,8 @@ impl LoadProfileLocal for PipewireManager {
             virtual_targets.push(device.description.clone());
         }
         for desc in &virtual_targets {
-            self.channel_load_filters(desc.id).await?;
-            self.node_create(NodeType::VirtualTarget, desc).await?;
+            self.profile_create_node(NodeType::VirtualTarget, desc)
+                .await;
             self.check_device_order_present(desc, false)?;
         }
         self.validate_device_order(false)?;
@@ -150,12 +152,21 @@ impl LoadProfileLocal for PipewireManager {
         Ok(())
     }
 
-    async fn profile_load_volumes(&mut self) -> Result<()> {
-        self.volumes_load().await
+    /// Mixyard: one node that cannot be created (say, beyond the matrix's
+    /// size in a hand-edited profile) is logged and skipped, so the others,
+    /// targets included, are still wired.
+    async fn profile_create_node(&mut self, node_type: NodeType, desc: &DeviceDescription) {
+        let created = match self.channel_load_filters(desc.id).await {
+            Ok(()) => self.node_create(node_type, desc).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = created {
+            error!("[Profile] Unable to create {}: {e}", desc.name);
+        }
     }
 
-    async fn profile_apply_routing(&mut self) -> Result<()> {
-        self.routing_load().await
+    async fn profile_load_volumes(&mut self) -> Result<()> {
+        self.volumes_load().await
     }
 
     fn check_device_order_present(&mut self, dev: &DeviceDescription, source: bool) -> Result<()> {
