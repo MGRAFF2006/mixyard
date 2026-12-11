@@ -28,6 +28,9 @@ use ulid::Ulid;
 
 use crate::manager::FilterData;
 
+/// Mixyard: prefix of every filter node's `node.name`.
+pub const FILTER_NODE_PREFIX: &str = "mixyard.";
+
 impl Store {
     pub fn create_filter(
         &mut self,
@@ -35,11 +38,15 @@ impl Store {
         props: FilterProperties,
         store: Weak<RefCell<Store>>,
     ) -> Result<()> {
+        // Mixyard: every filter node is named `mixyard.<filter>`, so none takes a generic or
+        // upstream name ("Volume", "Meter", "bridge-get.<device>") in the user's graph.
+        let node_name = format!("{}{}", FILTER_NODE_PREFIX, props.filter_name);
+
         // For now, we assume a mono implementation... We should separately support both varying
         // input and output counts and have upstream handle it
         let properties = properties!(
             *APP_ID => &*props.app_id,
-            *NODE_NAME => &*props.filter_name,
+            *NODE_NAME => &*node_name,
             *NODE_NICK => &*props.filter_nick,
             *NODE_DESCRIPTION => &*props.filter_description,
 
@@ -57,7 +64,7 @@ impl Store {
             "[{}] Attempting to Create Filter '{}'",
             props.filter_id, props.filter_name
         );
-        let filter = FilterRc::new(core.clone(), &props.filter_name, properties)
+        let filter = FilterRc::new(core.clone(), &node_name, properties)
             .map_err(|e| anyhow!("Unable to Create Filter: {}", e))?;
         let mut params = [];
 
