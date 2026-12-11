@@ -1,0 +1,157 @@
+name: Linux audio engine
+# The PipeWire engine in engine/pipeweaver (Mixyard's fork of Pipeweaver): build, lint and unit
+# tests, then the headless audio acceptance suite (tests/linux-audio) on two PipeWire versions.
+# GitHub-hosted runners only. Job names are stable so they can be required checks.
+'on':
+  pull_request:
+  push:
+    branches:
+    - main
+  schedule:
+  # Nightly: the same suite with longer captures.
+  - cron: '17 2 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: linux-audio-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  CARGO_TERM_COLOR: always
+  # Pinned so a new stable Clippy cannot fail unrelated PRs; bump deliberately.
+  RUST_TOOLCHAIN: 1.97.1
+  NODE_VERSION: 24.13.1
+  CAPTURE_SECONDS: ${{ github.event_name == 'schedule' && '20' || '3' }}
+jobs:
+  build:
+    name: Engine release build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: engine/pipeweaver
+    steps:
+    - uses: actions/checkout@v7
+    - name: Install build dependencies
+      run: |
+        sudo apt-get -o Acquire::Retries=5 update
+        sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends libpipewire-0.3-dev clang pkg-config
+    - uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: ${{ env.RUST_TOOLCHAIN }}
+    - uses: actions/setup-node@v7
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: npm
+        cache-dependency-path: engine/pipeweaver/web/package-lock.json
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: engine/pipeweaver
+        key: release
+    - name: Build daemon and client
+      run: cargo build --locked --release
+    - uses: actions/upload-artifact@v6
+      with:
+        name: engine-binaries
+        path: |
+          engine/pipeweaver/target/release/mixyard-daemon
+          engine/pipeweaver/target/release/mixyard-client
+        retention-days: 3
+        if-no-files-found: error
+
+  checks:
+    name: Engine fmt, clippy and unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: engine/pipeweaver
+    steps:
+    - uses: actions/checkout@v7
+    - name: Install build dependencies
+      run: |
+        sudo apt-get -o Acquire::Retries=5 update
+        sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends libpipewire-0.3-dev clang pkg-config
+    - uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: ${{ env.RUST_TOOLCHAIN }}
+        components: rustfmt, clippy
+    - uses: actions/setup-node@v7
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: npm
+        cache-dependency-path: engine/pipeweaver/web/package-lock.json
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: engine/pipeweaver
+        key: checks
+    - name: Formatting
+      run: cargo fmt --all -- --check
+    - name: Clippy (warnings are errors)
+      run: cargo clippy --locked --all-targets -- -D warnings
+    - name: Unit tests
+      run: cargo test --locked
+    - name: LV2 host and Qt wrapper are not built
+      run: |
+        if cargo tree --locked -p mixyard-daemon -e normal | grep -i lilv; then
+          echo "the daemon links the LV2 host (lilv) by default" >&2; exit 1
+        fi
+        if cargo metadata --locked --no-deps --format-version 1 | grep -q '"name":"pipeweaver-app"'; then
+          echo "the Qt wrapper (app/) is a workspace member" >&2; exit 1
+        fi
+    - name: A failing npm step fails the daemon build
+      run: |
+        fake=$(mktemp -d)
+        printf '#!/bin/sh\necho "simulated npm failure" >&2\nexit 1\n' > "$fake/npm"
+        chmod +x "$fake/npm"
+        touch web/package.json # make build.rs run again
+        if PATH="$fake:$PATH" cargo build --locked -p mixyard-daemon > "$fake/build.log" 2>&1; then
+          echo "daemon build succeeded although npm failed" >&2; exit 1
+        fi
+        grep -F 'in ../web failed' "$fake/build.log"
+        grep -F 'simulated npm failure' "$fake/build.log"
+
+  audio-pipewire-1-0:
+    name: 'Linux audio: PipeWire 1.0 (Ubuntu 24.04)'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/download-artifact@v7
+      with:
+        name: engine-binaries
+        path: engine-bin
+    - run: chmod +x engine-bin/*
+    - run: tests/linux-audio/install-deps.sh
+    - name: Audio acceptance suite
+      run: tests/linux-audio/run.sh --bin engine-bin --out linux-audio-out --seconds "$CAPTURE_SECONDS"
+    - uses: actions/upload-artifact@v6
+      if: failure()
+      with:
+        name: linux-audio-pipewire-1-0
+        path: linux-audio-out/
+        retention-days: 14
+
+  audio-pipewire-1-4:
+    name: 'Linux audio: PipeWire 1.4 (Debian 13)'
+    needs: build
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/download-artifact@v7
+      with:
+        name: engine-binaries
+        path: engine-bin
+    - run: chmod +x engine-bin/*
+    - run: tests/linux-audio/install-deps.sh
+    - name: Audio acceptance suite
+      run: tests/linux-audio/run.sh --bin engine-bin --out linux-audio-out --seconds "$CAPTURE_SECONDS"
+    - uses: actions/upload-artifact@v6
+      if: failure()
+      with:
+        name: linux-audio-pipewire-1-4
+        path: linux-audio-out/
+        retention-days: 14
