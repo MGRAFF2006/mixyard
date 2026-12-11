@@ -1,6 +1,7 @@
 // Lifecycle data is read-only here: this panel never applies, mutes or arms audio.
-// It accepts the two status shapes in docs/linux-preview.md ("Status truth") and
-// rejects anything that claims more than the runtime can have proven.
+// It accepts the two status shapes in docs/linux-preview.md ("Status truth"; now in tag
+// archive/pre-pipeweaver-2026-12-11/main) and rejects anything that claims more than the
+// runtime can have proven.
 export type BackendReason = 'idle' | 'starting' | 'stopped' | 'restarting' | 'failed'
   | 'buggy-libpipewire' | 'unsupported-rate' | 'no-session' | 'not-available-in-preview'
 export type EndpointState = 'ready' | 'missing' | 'needs-consent' | 'disarmed' | 'binding-mismatch'

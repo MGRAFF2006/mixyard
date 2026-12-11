@@ -9,7 +9,8 @@ const connected = (availability: Availability) => ({ phase: 'connected', instanc
 const unavailable = (): Availability => ({ daemonReachable: true, backendAvailable: false, backend: 'unavailable',
   audioRevision: null, appliedRevision: null, desiredRevision: null, nativeAudioProof: 'unverified',
   capabilities: { apply: false, mute: false, nativeActionDispatch: false } })
-// Linux preview 0.1 shape from docs/linux-preview.md "Status truth"; legacy fields removed.
+// Linux preview 0.1 shape from docs/linux-preview.md "Status truth" (now in tag
+// archive/pre-pipeweaver-2026-12-11/main); legacy fields removed.
 const live = (): Availability => ({ daemonReachable: true, backend: 'pipewire-session', backendAvailable: true,
   backendReason: null, desiredRevision: 7, appliedRevision: 7, audioApplied: true,
   endpointCounts: { ready: 3, needsConsent: 1, disarmed: 1 }, micCaptureActive: false,

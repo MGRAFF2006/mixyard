@@ -13,8 +13,8 @@ authors are not involved: report Mixyard problems and send contributions to this
 repository only, never to Pipeweaver.
 
 > [!WARNING]
-> **Early development.** Live audio routing works on Linux (PipeWire 1.0.5 or
-> newer) through the engine in [`engine/`](engine/README.md), built from
+> **Early development.** Live audio routing works on Linux (tested on PipeWire
+> 1.0 and 1.4) through the engine in [`engine/`](engine/README.md), built from
 > source. There is no release yet. Windows and macOS cannot route live audio
 > yet ([#51](https://github.com/MGRAFF2006/mixyard/issues/51)).
 
@@ -40,7 +40,7 @@ No release has been published yet, so Mixyard currently runs from source.
 
 ### Linux audio engine
 
-Needs PipeWire 1.0.5 or newer, Rust, `libpipewire-0.3-dev`, `clang`,
+Needs PipeWire (tested on 1.0 and 1.4), Rust, `libpipewire-0.3-dev`, `clang`,
 `pkg-config` and Node.js 24 with npm.
 
 ```sh

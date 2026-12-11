@@ -36,12 +36,13 @@ What differs from upstream at runtime:
   0700 and socket 0600. Daemon and client refuse a runtime directory that is a
   symlink, belongs to another user or is accessible to others.
 - **Real devices:** the first-start layout has none; attachments to real
-  devices last for one daemon session; the daemon never changes the default
-  sink or source.
+  devices last for one daemon session (an engine reset keeps them, a daemon
+  restart drops them); the daemon never changes the default sink or source.
 - **Applications:** none are pre-assigned (upstream moved browsers into
   Browser). The daemon moves an application's stream only after you assign
-  it, by writing that stream's target into PipeWire's `default` metadata, as
-  any mixer does.
+  it in the running session, by writing that stream's target into PipeWire's
+  `default` metadata, as any mixer does. Assignments are dropped when the
+  daemon restarts, like device attachments.
 - **Default selection:** Mixyard nodes have the lowest `priority.session`, so
   WirePlumber prefers any other sink or source. With no other device at all,
   WirePlumber may still fall back to a Mixyard node.
