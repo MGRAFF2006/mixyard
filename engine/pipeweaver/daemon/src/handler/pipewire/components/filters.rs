@@ -295,7 +295,21 @@ impl FilterManagement for PipewireManager {
                         }
 
                         // The matrix input now comes from the pass-through
-                        self.matrix_rewire_source(device_id).await?;
+                        if let Err(e) = self.matrix_rewire_source(device_id).await {
+                            // Mixyard: put the old path back, so the source still
+                            // plays and a retry starts from scratch.
+                            self.source_filter_end.remove(&device_id);
+                            if self.meter_enabled {
+                                let _ = self.link_remove_filter_to_filter(pass_id, meter).await;
+                            }
+                            if let Err(restore) = self.matrix_attach_source(device_id).await {
+                                warn!(
+                                    "Could not restore the matrix input of {device_id}: {restore}"
+                                );
+                            }
+                            let _ = self.filter_remove(pass_id).await;
+                            return Err(e);
+                        }
 
                         // Now we need to drop the original meter link
                         if self.meter_enabled {
@@ -310,7 +324,16 @@ impl FilterManagement for PipewireManager {
                         // The mix now feeds the pass-through instead of the target
                         self.matrix_detach_target(target).await?;
                         self.target_filter_start.insert(device_id, pass_id);
-                        self.matrix_attach_target(target).await?;
+                        if let Err(e) = self.matrix_attach_target(target).await {
+                            // Mixyard: put the old path back, so the target still
+                            // plays and a retry starts from scratch.
+                            self.target_filter_start.remove(&device_id);
+                            if let Err(restore) = self.matrix_attach_target(target).await {
+                                warn!("Could not restore the mix of {target}: {restore}");
+                            }
+                            let _ = self.filter_remove(pass_id).await;
+                            return Err(e);
+                        }
                     }
                 }
 

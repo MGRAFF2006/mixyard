@@ -42,13 +42,15 @@ pub(crate) trait MuteManager {
 
     async fn get_target_mute_state(&self, target: Ulid) -> Result<MuteState>;
 
-    /// Which physical sources set to sync with their devices are silent in
-    /// every mix right now.
-    fn synced_source_silence(&self) -> HashMap<Ulid, bool>;
-    /// Mute or unmute the hardware behind the synced physical sources whose
-    /// silence changed since `before`. Only a change touches the hardware, so
-    /// an explicit device mute stays until the source's silence changes.
-    async fn sync_device_mutes(&mut self, before: &HashMap<Ulid, bool>) -> Result<()>;
+    /// Every device that feeds a physical source set to sync with its
+    /// devices, and whether it is effectively muted right now (every source it
+    /// feeds, synced or not, is silent in every mix).
+    fn synced_device_mutes(&self) -> HashMap<u32, bool>;
+    /// Mute or unmute the devices whose effective mute changed since `before`
+    /// ([`Self::synced_device_mutes`]); a device no synced source uses any more
+    /// is unmuted if sync had muted it. Only a change touches the hardware, so
+    /// an explicit device mute stays until the device's state changes.
+    async fn sync_device_mutes(&mut self, before: &HashMap<u32, bool>) -> Result<()>;
     /// After a device joined or left a physical source: if a synced source
     /// uses it, mute or unmute it to match (a newly attached microphone must
     /// not stay live behind a silent source).
@@ -186,48 +188,52 @@ impl MuteManager for PipewireManager {
         Ok(*state)
     }
 
-    fn synced_source_silence(&self) -> HashMap<Ulid, bool> {
-        self.profile
-            .devices
-            .sources
-            .physical_devices
-            .iter()
-            .filter(|device| device.sync_with_devices)
-            .map(|device| {
-                let id = device.description.id;
-                (id, self.profile.is_source_silent(id))
-            })
-            .collect()
+    fn synced_device_mutes(&self) -> HashMap<u32, bool> {
+        let mut devices = HashMap::new();
+        for (source, nodes) in &self.physical_source {
+            let synced = self
+                .get_physical_source(*source)
+                .is_some_and(|device| device.sync_with_devices);
+            if !synced {
+                continue;
+            }
+            for &node in nodes {
+                devices
+                    .entry(node)
+                    .or_insert_with(|| self.is_device_effectively_muted(node));
+            }
+        }
+        devices
     }
 
-    async fn sync_device_mutes(&mut self, before: &HashMap<Ulid, bool>) -> Result<()> {
-        let after = self.synced_source_silence();
-        let changed: Vec<Ulid> = after
-            .iter()
-            .filter(|(id, silent)| before.get(id) != Some(silent))
-            .map(|(id, _)| *id)
-            .collect();
+    async fn sync_device_mutes(&mut self, before: &HashMap<u32, bool>) -> Result<()> {
+        let after = self.synced_device_mutes();
         let mut mute = vec![];
-        for source in changed {
-            let Some(nodes) = self.physical_source.get(&source) else {
+        for (&node, &muted) in &after {
+            if before.get(&node) == Some(&muted) {
                 continue;
-            };
-            for &node in nodes {
-                let muted = self.is_device_effectively_muted(node);
-                debug!("Device {node} effectively muted: {muted}");
-                if muted {
-                    mute.push(node);
-                } else {
-                    let _ = self
-                        .pipewire()
-                        .send_message(PipewireMessage::SetDeviceMute(node, false));
-                }
+            }
+            debug!("Device {node} effectively muted: {muted}");
+            if muted {
+                mute.push(node);
+            } else {
+                let _ = self
+                    .pipewire()
+                    .send_message(PipewireMessage::SetDeviceMute(node, false));
+            }
+        }
+        for (&node, &muted) in before {
+            if muted && !after.contains_key(&node) {
+                debug!("Device {node} left device sync; unmuting it");
+                let _ = self
+                    .pipewire()
+                    .send_message(PipewireMessage::SetDeviceMute(node, false));
             }
         }
         if !mute.is_empty() {
             // Let the matrix finish its fade first; muting the hardware at
             // once would cut the signal mid-fade. If the callback does not
-            // confirm it, mute anyway: the source is silent in every mix.
+            // confirm it, mute anyway: the device is silent in every mix.
             if let Err(e) = self.matrix_wait_fade().await {
                 warn!("Muting devices without a confirmed matrix fade: {e}");
             }

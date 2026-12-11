@@ -36,8 +36,8 @@ Negative controls check that `levels`, `silence` and `click` detect a 0.02 dB
 error, a tone that should be absent, a short gap, a skipped buffer, one second
 at half gain, another tone mixed in, 10 ms at 95 % gain, an absent send heard
 for 10 ms, sound where silence is expected, an unramped cut (also one at a
-zero crossing with a silent channel), and fades ten times or 20 % too long or
-of the wrong shape. `lag` and `zero-runs` were checked against synthetic
+zero crossing with a silent channel), fades ten times or 20 % too long or
+of the wrong shape, a fade long before the mute command, and a mono capture. `lag` and `zero-runs` were checked against synthetic
 signals with a one-quantum delay, silent channels and a gap.
 
 Any deviation fails the run. The engine's audio callback is not real-time

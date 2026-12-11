@@ -36,14 +36,13 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       faders. The CLI and API have mix management already. Until then, a mix
       created for a target outlives it, so after 32 targets in total new
       outputs fail until `mixyard-client mix delete` removes unused mixes.
-- [ ] Switching the mix a target plays with a fade, not a cut.
+- [ ] Switching the mix a target plays, and adding the first effect to a
+      source or target, with a fade, not a cut.
 - [ ] Real-time-safe audio callbacks: no allocation, locks or blocking sends.
-      The mix matrix's callback is; Pipeweaver's per-source filters and
-      meter are not. Also open: adding a port to the running matrix filter
-      races, inside PipeWire, with its process callback (`alloc_port`
-      against `impl_node_process`, in 1.0.5 and 1.4); harmless on x86 so
-      far, unproven elsewhere. Pipeweaver's other filters free their process
-      callback before disconnecting the filter (the matrix disconnects first).
+      The mix matrix's callback is, and it never gets a port while it runs;
+      Pipeweaver's per-source filters and meter are not. Pipeweaver's other
+      filters free their process callback before disconnecting the filter
+      (the matrix disconnects first).
 - [ ] Soak test: 30–60 minutes with bounded xruns and memory.
 - [ ] Source loss gives silence and leaves no nodes or links behind. (Done:
       removing a source leaves the other sources in every mix untouched.)

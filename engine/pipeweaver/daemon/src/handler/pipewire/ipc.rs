@@ -22,14 +22,14 @@ pub(crate) trait IPCHandler {
 
 impl IPCHandler for PipewireManager {
     async fn handle_command(&mut self, command: Cmd) -> Result<Resp, Error> {
-        let silent_before = self.synced_source_silence();
+        let muted_before = self.synced_device_mutes();
         let response = self.handle_command_inner(command).await;
         // Sends, levels and mutes live in the profile; push them to the matrix
         // after every command, failed ones too: a command can fail after part
         // of its change (or its rollback) is in the profile. The matrix
         // ignores what did not change.
         let applied = self.matrix_apply().await;
-        let synced = self.sync_device_mutes(&silent_before).await;
+        let synced = self.sync_device_mutes(&muted_before).await;
         let response = response?;
         applied?;
         synced?;
@@ -81,7 +81,13 @@ impl IPCHandlerLocal for PipewireManager {
 
     async fn delete_mix(&mut self, mix: Ulid) -> Result<(), Error> {
         self.profile.delete_mix(mix).map_err(profile_err)?;
-        self.matrix_sync_mixes().await
+        // The deletion stands either way: no target plays the mix, and its
+        // slot stays retired (never reused) until a later sync confirms the
+        // callback no longer renders it.
+        if let Err(e) = self.matrix_sync_mixes().await {
+            warn!("Deleted mix {mix}; the matrix has not confirmed it yet: {e}");
+        }
+        Ok(())
     }
 
     async fn handle_command_inner(&mut self, command: Cmd) -> Result<Resp, Error> {

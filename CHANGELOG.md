@@ -41,8 +41,13 @@ branch provides today.
   rendered in one PipeWire filter in the engine daemon. Each source has a send
   into each mix, with a level from −90 to +12 dB and a mute; a source without
   a send is not in that mix (mix-minus). Level changes and mutes ramp over
-  10 ms; switching the mix a target plays cuts over without a fade. Each
-  target plays one mix. Mixes and sends can be managed with
+  10 ms; switching the mix a target plays, or adding the first effect to a
+  source or target, relinks it and cuts over without a fade. Each target
+  plays one mix. A virtual source's own mute in the desktop's volume control
+  is part of its input trim: it silences the source in every mix, but is not
+  a mute button, is not shown and is not saved. A graph quantum above 8192
+  frames silences every mix, with a warning in the log. If the engine fails
+  to start from the profile, it retries after 2 s, doubling up to 64 s. Mixes and sends can be managed with
   `mixyard-client mix …` and the control API; the web UI shows a source × mix
   grid, a mix choice per target and a meter per mix
   ([decision](docs/foundation-decision.md#mix-matrix-one-engine-filter-for-all-mixes-2026-12-11)).
@@ -50,9 +55,9 @@ branch provides today.
 ### Changed
 
 - **Microphone mute sync in the Linux engine** follows the matrix: with
-  "sync with device" on, the microphone hardware is muted when the source is
-  silent in every mix (all sends muted, at −90 dB or absent) and unmuted when
-  it becomes audible again. Only such a change touches the hardware, once the
+  "sync with device" on, the microphone hardware is muted when every source it
+  feeds is silent in every mix (all sends muted, at −90 dB or absent) and
+  unmuted when one becomes audible again. Only such a change touches the hardware, once the
   engine has rendered the 10 ms fade; other commands leave a device mute
   alone. A microphone attached to a synced source takes its mute state at
   once.
@@ -64,8 +69,8 @@ branch provides today.
   heard the same thing share a mix, and each A/B volume becomes the send level
   in dB that gives the same gain. The original file is kept as
   `<profile>.ab-backup`, written completely before the profile is migrated;
-  if it cannot be written, the daemon does not start and the file is left as
-  it was. A profile that would need more than 64 sources or 32 mixes, or a
+  if it cannot be written, or a file at that name is not a readable A/B
+  profile, the daemon does not start and both are left as they are. A profile that would need more than 64 sources or 32 mixes, or a
   matrix profile with a target left without a mix and no room for another,
   is refused and left as it is. Linked A/B volumes are not carried over. A profile
   from a newer version is set aside like any unreadable profile, as

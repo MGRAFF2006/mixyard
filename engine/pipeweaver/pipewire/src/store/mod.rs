@@ -66,9 +66,8 @@ pub(crate) struct Store {
     managed_filters: HashMap<Ulid, ManagedFilter>,
     managed_links: HashMap<Ulid, ManagedLink>,
 
-    // The N-mix matrix filter, and core syncs that confirm its new ports
+    // The N-mix matrix filter
     matrix: Option<matrix::ManagedMatrix>,
-    pending_matrix_syncs: HashMap<i32, matrix::MatrixWaiter>,
 
     // These are devices and device nodes not created by us
     pub(crate) unmanaged_devices: HashMap<u32, RegistryDevice>,
@@ -107,7 +106,6 @@ impl Store {
             managed_links: HashMap::new(),
 
             matrix: None,
-            pending_matrix_syncs: HashMap::new(),
 
             unmanaged_devices: HashMap::new(),
             unmanaged_device_nodes: HashMap::new(),

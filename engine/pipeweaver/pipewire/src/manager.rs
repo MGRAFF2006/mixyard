@@ -95,11 +95,6 @@ impl PipewireManager {
 
                 let mut store_ref = store_rc.borrow_mut();
 
-                // New matrix ports are known to the server
-                if store_ref.matrix_sync_done(seq.raw()) {
-                    return;
-                }
-
                 // Pending Links
                 if let Some(parent) = store_ref.get_pending_link_parent_id_by_seq(seq.raw())
                     && let Some(link_id) = store_ref.get_next_pending_link(seq.raw())
@@ -176,9 +171,7 @@ impl PipewireManager {
         request: MatrixSyncRequest,
         done: Sender<()>,
     ) -> Result<()> {
-        self.store
-            .borrow_mut()
-            .matrix_sync(id, request, &self.core, done)
+        self.store.borrow_mut().matrix_sync(id, request, done)
     }
 
     pub fn matrix_apply(&mut self, id: Ulid, spec: MatrixSpec) -> Result<()> {

@@ -108,7 +108,8 @@ def frames_of(samples, channels):
 
 
 def cmd_tone(args):
-    """Stereo (L = R) sum of sines: --tone FREQ=AMPLITUDE, repeatable.
+    """Stereo (L = R; --channels 1 for a mono negative control) sum of sines:
+    --tone FREQ=AMPLITUDE, repeatable.
 
     Negative controls for `click`: --cut-frame ends the tone in zeros, after a
     fade of --fade-ms (0 = an unramped cut), linear or, with --fade-power P,
@@ -133,8 +134,8 @@ def cmd_tone(args):
             v = 0.0
         elif cut is not None and fade and i >= cut - fade:
             v *= ((cut - i) / fade) ** args.fade_power
-        data.extend((v, v))
-    write_wav(args.out, data, args.rate)
+        data.extend((v,) * args.channels)
+    write_wav(args.out, data, args.rate, args.channels)
     return out({"check": "tone", "path": args.out, "tones": tones, "frames": n}, True)
 
 
@@ -579,14 +580,15 @@ def cmd_click(args):
 
     Per channel: no step larger than --max-ratio times the bound of the fade,
     A * 2 * pi * f / rate (steepest slope of the tone) + A / ramp frames (the
-    fade itself); the tone at full level (at least 0.9 A) in the period before
-    the fade, so the fade is no longer than the ramp; and the fade linear: in
+    fade itself); the tone at full level (at least 0.9 A) in every period of the
+    --min-full-ms before the fade, so the fade is no longer than the ramp and
+    did not happen before the mute command; and the fade linear: in
     each quarter q (0..3) of the ramp the peak lies within
     [1 - q / 4 - h - 0.03, 1 - q / 4 + 0.03] x A, where h is half a period over
     the ramp (|sin| peaks within the first half period of a quarter), so the
     tone did fade (an unramped cut at a zero crossing passes the step bound,
     not this) and did not fade too early, too late or in another shape. All
-    channels end within a frame of each other."""
+    channels end within a frame of each other, and there are --channels of them."""
     rate, ch, samp = read_wav(args.captured)
     ramp = max(1, round(args.ramp_ms * rate / 1000))
     period = max(1, round(rate / args.freq))
@@ -594,7 +596,10 @@ def cmd_click(args):
     res = {"check": "click", "captured": args.captured, "rate": rate, "ramp_frames": ramp, "bound": bound,
            "non_finite": non_finite(samp)}
     errors = []
+    if ch != args.channels:
+        errors.append(f"{ch} channels, not {args.channels}")
     channels = []
+    full = round(args.min_full_ms * rate / 1000)
     half = rate / (2 * args.freq)
     if ramp // 4 < half:
         return out({**res, "error": f"a quarter of the ramp is shorter than half a period of {args.freq} Hz"}, False)
@@ -607,22 +612,26 @@ def cmd_click(args):
         fade_start = last + 1 - ramp
         window = range(max(1, fade_start - 4 * ramp), min(len(x), last + 2))
         step = max((abs(x[i] - x[i - 1]) for i in window), default=0.0)
-        before = [abs(v) for v in x[max(0, fade_start - period):max(0, fade_start)]]
+        # Peak of every period in the stretch before the fade; a stretch that
+        # starts before the capture counts as silent.
+        before = [max((abs(v) for v in x[max(0, end - period):max(0, end)]), default=0.0)
+                  for end in range(fade_start, fade_start - full, -period)]
         quarters = []
         for q in range(4):
             lo, hi = fade_start + q * ramp // 4, fade_start + (q + 1) * ramp // 4
             quarters.append(max((abs(v) for v in x[max(0, lo):max(0, hi)]), default=0.0))
         info = {"channel": c, "last_sounding_frame": last, "zero_tail_frames": len(x) - last - 1,
                 "max_step": step, "ratio": step / bound,
-                "level_before_fade": max(before, default=0.0), "quarter_peaks": quarters}
+                "level_before_fade": min(before, default=0.0), "quarter_peaks": quarters}
         channels.append(info)
         if info["zero_tail_frames"] < args.min_zero_frames:
             errors.append(f"channel {c}: zero tail {info['zero_tail_frames']} < {args.min_zero_frames} frames")
         if step > args.max_ratio * bound:
             errors.append(f"channel {c}: step {step:.4g} > {args.max_ratio} x bound {bound:.4g}")
         if info["level_before_fade"] < 0.9 * args.amplitude:
-            errors.append(f"channel {c}: level {info['level_before_fade']:.4g} before the fade, "
-                          f"below 0.9 x {args.amplitude}: the fade is longer than {args.ramp_ms} ms")
+            errors.append(f"channel {c}: level {info['level_before_fade']:.4g} in a period of the "
+                          f"{args.min_full_ms} ms before the fade, below 0.9 x {args.amplitude}: the fade "
+                          f"is longer than {args.ramp_ms} ms or came too early")
         for q, peak in enumerate(quarters):
             lo, hi = (1 - q / 4 - half / ramp - 0.03) * args.amplitude, (1 - q / 4 + 0.03) * args.amplitude
             if not lo <= peak <= hi:
@@ -1224,6 +1233,7 @@ def main():
     p.add_argument("--cut-zero", action="store_true", help="move the cut to the next sign change")
     p.add_argument("--fade-ms", type=float, default=0.0, help="linear fade ending at the cut")
     p.add_argument("--fade-power", type=float, default=1.0, help="fade shape exponent (1 = linear)")
+    p.add_argument("--channels", type=int, default=2)
     p.set_defaults(fn=cmd_tone)
 
     p = sub.add_parser("levels", help="tone amplitudes per second match expectations")
@@ -1276,6 +1286,9 @@ def main():
     p.add_argument("--ramp-ms", type=float, default=10)
     p.add_argument("--max-ratio", type=float, default=2)
     p.add_argument("--min-zero-frames", type=int, default=24000)
+    p.add_argument("--min-full-ms", type=float, default=500,
+                   help="the tone is at full level this long before the fade")
+    p.add_argument("--channels", type=int, default=2)
     p.set_defaults(fn=cmd_click)
 
     p = sub.add_parser("zero-runs", help="no run of all-zero frames after the onset")

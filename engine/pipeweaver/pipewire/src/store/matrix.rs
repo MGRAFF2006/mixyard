@@ -2,15 +2,20 @@
 //! renders every mix (see the `mixyard-engine-matrix` crate).
 //!
 //! Each source slot is an input port pair and each mix slot an output port
-//! pair. Ports are added in slot order and never removed, so the filter's
-//! local port id of a slot's channel is always `slot * 2 + channel`, which is
-//! what links address. A freed slot is reused by the next source or mix.
+//! pair. The filter gets every pair, in slot order, before it connects, and
+//! never adds or removes one later: PipeWire's filter appends a new port to
+//! the list its process loop walks, without locking, so adding one to the
+//! running filter races with the data thread. The filter's local port id of a
+//! slot's channel is therefore always `slot * 2 + channel`, which is what
+//! links address. A pair without a link costs PipeWire and the callback a
+//! skipped entry per cycle. A freed slot is reused by the next source or mix.
 
 use super::{PortLocation, Store};
 use crate::{Direction, MatrixProperties, MatrixSyncRequest};
 use anyhow::{Result, anyhow, bail};
 use log::{debug, warn};
 use mixyard_engine_matrix::{Control, Mark, PortIo, Slot, Spec};
+use mixyard_engine_matrix::{MAX_MIXES, MAX_SOURCES, RAMP_MS};
 use oneshot::Sender;
 use pipewire::core::CoreRc;
 use pipewire::filter::{
@@ -83,11 +88,11 @@ pub(crate) struct ManagedMatrix {
     pub(crate) id: Ulid,
     pub(crate) pw_id: Option<u32>,
     control: Control<MatrixPort>,
-    input_pairs: u16,
-    output_pairs: u16,
     ticks: u32,
     /// Missing-input counts per source slot at the last stats line.
     logged_missing: Vec<u64>,
+    /// Oversized-cycle count at the last stats line.
+    logged_oversized: u64,
     /// Sync requests whose ports PipeWire knows, waiting for the callback to
     /// render exactly their spec (see [`Control::settled`]). There is no
     /// fallback: the daemon gives up after its own timeout and reports it,
@@ -120,7 +125,7 @@ pub(crate) struct MatrixWaiter {
     fade: bool,
     /// The published state to wait for, once everything is published.
     mark: Option<Mark>,
-    /// Rendered-frame count at which the fade has ended, once reached.
+    /// Rendered time (ns) at which the fade has ended, once reached.
     until: Option<u64>,
 }
 
@@ -134,8 +139,11 @@ impl ManagedMatrix {
             return;
         }
         let control = &self.control;
-        let frames = control.shared().frames.load(Ordering::Acquire);
-        let ramp = control.ramp_frames() as u64;
+        // Loaded before `reached` below: a cycle that takes the mark's
+        // commands has not added its time yet, so the fade's start is never
+        // counted late. Time, not frames, so a rate change cannot cut it short.
+        let rendered = control.shared().rendered_ns.load(Ordering::Acquire);
+        let ramp = u64::from(RAMP_MS) * 1_000_000;
         let published = control.published();
         self.waiting.retain_mut(|waiter| {
             if waiter.mark.is_none() && published {
@@ -146,8 +154,8 @@ impl ManagedMatrix {
                 _ => return true,
             }
             if waiter.fade {
-                let until = *waiter.until.get_or_insert(frames + ramp);
-                if frames < until {
+                let until = *waiter.until.get_or_insert(rendered + ramp);
+                if rendered < until {
                     return true;
                 }
             }
@@ -173,7 +181,17 @@ impl ManagedMatrix {
             shared.dropped_sources.load(Ordering::Relaxed),
             shared.render_errors.load(Ordering::Relaxed),
         );
-        self.logged_missing.resize(self.input_pairs as usize, 0);
+        let oversized = shared.oversized_cycles.load(Ordering::Relaxed);
+        if oversized > self.logged_oversized {
+            warn!(
+                "[{}] Matrix silent for {} cycles longer than {} frames: lower the graph quantum",
+                self.id,
+                oversized - self.logged_oversized,
+                mixyard_engine_matrix::MAX_FRAMES
+            );
+        }
+        self.logged_oversized = oversized;
+        self.logged_missing.resize(MAX_SOURCES, 0);
         for (slot, logged) in self.logged_missing.iter_mut().enumerate() {
             let now = shared.missing_inputs(slot as Slot);
             if now > *logged {
@@ -190,8 +208,8 @@ impl ManagedMatrix {
 
 /// Add one slot's port pair. The binding's `add_port` cannot report a failure
 /// (pw_filter_add_port fails only beyond filter.c's 1024 ports, or out of
-/// memory, and the binding then panics); the matrix has at most 192 ports, so a
-/// lone port that would shift later slots' `slot * 2 + channel` ids cannot occur.
+/// memory, and the binding then panics); the matrix has 192 ports, so a lone
+/// port that would shift later slots' `slot * 2 + channel` ids cannot occur.
 fn add_pair(filter: &FilterRc, direction: utils::Direction, slot: Slot) -> Result<[MatrixPort; 2]> {
     let (prefix, flow) = match direction {
         utils::Direction::Input => ("source", "input"),
@@ -241,8 +259,16 @@ impl Store {
         );
         let filter = FilterRc::new(core.clone(), &props.name, properties)
             .map_err(|e| anyhow!("Unable to create the matrix filter: {e}"))?;
-        let (control, mut rt) = mixyard_engine_matrix::new::<MatrixPort>(props.rate, props.shared)
-            .map_err(|e| anyhow!("Unable to create the matrix: {e}"))?;
+        let (mut control, mut rt) =
+            mixyard_engine_matrix::new::<MatrixPort>(props.rate, props.shared)
+                .map_err(|e| anyhow!("Unable to create the matrix: {e}"))?;
+        // Every port pair now, before the filter runs (see the module docs).
+        for slot in 0..MAX_SOURCES as Slot {
+            control.set_input_ports(slot, add_pair(&filter, utils::Direction::Input, slot)?);
+        }
+        for slot in 0..MAX_MIXES as Slot {
+            control.set_output_ports(slot, add_pair(&filter, utils::Direction::Output, slot)?);
+        }
 
         let id = props.matrix_id;
         let listener = filter
@@ -293,10 +319,9 @@ impl Store {
             id,
             pw_id: None,
             control,
-            input_pairs: 0,
-            output_pairs: 0,
             ticks: 0,
             logged_missing: vec![],
+            logged_oversized: 0,
             waiting: vec![],
             ready_sender: props.ready_sender,
             listener: Some(listener),
@@ -321,88 +346,30 @@ impl Store {
             .ok_or_else(|| anyhow!("Matrix {id} not found"))
     }
 
-    /// Make sure the request's ports exist and make its spec the rendered
-    /// matrix. `done` fires once PipeWire knows the new ports and the callback
-    /// renders exactly the spec ([`Control::settled`]), and for a fade once one
-    /// ramp has been rendered after that.
+    /// Make the request's spec the rendered matrix. `done` fires once the
+    /// callback renders exactly the spec ([`Control::settled`]), and for a
+    /// fade once one ramp has been rendered after that.
     pub fn matrix_sync(
         &mut self,
         id: Ulid,
         request: MatrixSyncRequest,
-        core: &CoreRc,
         done: Sender<()>,
     ) -> Result<()> {
-        let MatrixSyncRequest {
-            sources,
-            mixes,
-            spec,
-            fade,
-        } = request;
-        if sources as usize > mixyard_engine_matrix::MAX_SOURCES
-            || mixes as usize > mixyard_engine_matrix::MAX_MIXES
-        {
-            bail!("Matrix port request {sources}x{mixes} exceeds the matrix size");
-        }
-        let matrix = self.matrix_mut(id)?;
-        let mut added = false;
-        while matrix.input_pairs < sources {
-            let slot = matrix.input_pairs;
-            let pair = add_pair(&matrix.filter, utils::Direction::Input, slot)?;
-            matrix.control.set_input_ports(slot, pair);
-            matrix.input_pairs += 1;
-            added = true;
-        }
-        while matrix.output_pairs < mixes {
-            let slot = matrix.output_pairs;
-            let pair = add_pair(&matrix.filter, utils::Direction::Output, slot)?;
-            matrix.control.set_output_ports(slot, pair);
-            matrix.output_pairs += 1;
-            added = true;
-        }
-        // Hands new ports to the callback (the spec names only slots with
-        // ports now) before anything links them.
+        let MatrixSyncRequest { spec, fade } = request;
         self.matrix_apply(id, spec)?;
-        let waiter = MatrixWaiter {
+        let matrix = self.matrix_mut(id)?;
+        matrix.waiting.push(MatrixWaiter {
             done: Some(done),
             fade,
             mark: None,
             until: None,
-        };
-        if added {
-            let seq = core.sync(0).map_err(|e| anyhow!("Core sync failed: {e}"))?;
-            self.pending_matrix_syncs.insert(seq.raw(), waiter);
-        } else {
-            let matrix = self.matrix_mut(id)?;
-            matrix.waiting.push(waiter);
-            matrix.release_waiters();
-        }
+        });
+        matrix.release_waiters();
         Ok(())
-    }
-
-    /// PipeWire has processed new ports; the request now waits for the callback.
-    pub fn matrix_sync_done(&mut self, seq: i32) -> bool {
-        let Some(waiter) = self.pending_matrix_syncs.remove(&seq) else {
-            return false;
-        };
-        if let Some(matrix) = self.matrix.as_mut() {
-            matrix.waiting.push(waiter);
-            matrix.release_waiters();
-        }
-        // Without a matrix the waiter drops and the daemon sees the request fail.
-        true
     }
 
     pub fn matrix_apply(&mut self, id: Ulid, spec: Spec) -> Result<()> {
         let matrix = self.matrix_mut(id)?;
-        for send in &spec.sends {
-            if send.source >= matrix.input_pairs || send.mix >= matrix.output_pairs {
-                bail!(
-                    "Send {}->{} names a slot without ports",
-                    send.source,
-                    send.mix
-                );
-            }
-        }
         matrix
             .control
             .apply(spec)
@@ -440,10 +407,10 @@ impl Store {
             .ok_or_else(|| anyhow!("Matrix {id} not found"))?;
         let pw_id = matrix.pw_id.ok_or_else(|| anyhow!("Matrix not ready"))?;
         let pairs = match direction {
-            Direction::In => matrix.input_pairs,
-            Direction::Out => matrix.output_pairs,
+            Direction::In => MAX_SOURCES,
+            Direction::Out => MAX_MIXES,
         };
-        if slot >= pairs {
+        if slot as usize >= pairs {
             bail!("Matrix slot {slot} has no ports");
         }
         let channel = match location {

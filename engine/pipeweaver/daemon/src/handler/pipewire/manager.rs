@@ -389,20 +389,22 @@ impl PipewireManager {
                             let loaded = guard!(&mut exit_rx, self.load_profile(), pipewire_exited);
                             loaded_profile = true;
 
+                            // Mixyard: without its matrix (or with a half-built graph) the
+                            // engine would run silent. Stop without reporting ready: the
+                            // primary worker restarts it after its back-off, from the
+                            // session's profile, which this attempt has not touched.
+                            if let Err(e) = loaded {
+                                error!("Error Loading Profile, restarting the engine: {}", e);
+                                self.ready_sender.take();
+                                break;
+                            }
+
                             // Let the primary worker know we're ready
                             let _ = self
                                 .ready_sender
                                 .take()
                                 .expect("Ready Sender Missing")
                                 .send(());
-
-                            // Mixyard: without its matrix (or with a half-built graph) the
-                            // engine would run silent. Stop, so the primary worker restarts it
-                            // after its back-off, from the session's profile.
-                            if let Err(e) = loaded {
-                                error!("Error Loading Profile, restarting the engine: {}", e);
-                                break;
-                            }
                             continue;
                         }
                     } else if !loaded_profile {

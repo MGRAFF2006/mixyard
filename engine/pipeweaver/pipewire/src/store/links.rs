@@ -312,12 +312,38 @@ impl Store {
 
     pub fn managed_link_remove(&mut self, source: &LinkType, destination: &LinkType) {
         self.managed_links
-            .retain(|_, link| link.source != *source || link.destination != *destination)
+            .retain(|_, link| link.source != *source || link.destination != *destination);
+        self.pending_link_cancel(|group| {
+            group.source == *source && group.destination == *destination
+        });
     }
 
     pub fn managed_link_remove_for_type(&mut self, id: LinkType) {
         self.managed_links
             .retain(|_, link| link.source != id && link.destination != id);
+        self.pending_link_cancel(|group| group.source == id || group.destination == id);
+    }
+
+    /// Mixyard: drop link groups still being created, so one that completes
+    /// late (after its caller gave up and rolled back) cannot come back.
+    /// Dropping a group destroys the port links it created; its sender reports
+    /// failure.
+    fn pending_link_cancel(&mut self, cancel: impl Fn(&ManagedLink) -> bool) {
+        let mut kept = Vec::with_capacity(self.pending_link_syncs.len());
+        for pending in self.pending_link_syncs.drain(..) {
+            if !cancel(&pending.group) {
+                kept.push(pending);
+                continue;
+            }
+            debug!(
+                "Cancelled link {:?} to {:?} while it was created",
+                pending.group.source, pending.group.destination
+            );
+            if let Some(sender) = pending.group.ready_sender {
+                let _ = sender.send(false);
+            }
+        }
+        self.pending_link_syncs = kept;
     }
 
     pub fn managed_link_bound(&mut self, id: Ulid, link_id: Ulid, pw_id: u32) {
@@ -463,11 +489,22 @@ pub(crate) fn create_port_link(
     let listener_done_store = listener_info_store.clone();
     let listener_done_core = core.clone();
     let state_done = Cell::new(false);
+    let listener_state_store = listener_info_store.clone();
     let link_listener = link
         .add_listener_local()
         .info(move |info| {
             if info.change_mask().contains(LinkChangeMask::STATE) {
                 if state_done.get() {
+                    return;
+                }
+                // Mixyard: a link that failed reports it now, instead of the
+                // caller waiting for its timeout.
+                if let LinkState::Error(e) = info.state() {
+                    state_done.set(true);
+                    warn!("[Link {}:{}] Link failed: {}", parent_id, id, e);
+                    if let Some(store) = listener_state_store.upgrade() {
+                        store.borrow_mut().managed_link_error(parent_id, id);
+                    }
                     return;
                 }
                 if matches!(info.state(), LinkState::Active | LinkState::Paused) {
@@ -481,7 +518,6 @@ pub(crate) fn create_port_link(
                     }
                 }
             }
-            //if matches!(info.state(), LinkState::Error(e) | LinkState::Unlinked) {}
         })
         .register();
 

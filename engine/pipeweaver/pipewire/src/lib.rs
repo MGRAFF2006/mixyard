@@ -38,9 +38,9 @@ pub enum PipewireMessage {
 
     /// Create the matrix filter; its `ready_sender` fires once it has a node id.
     CreateMatrix(MatrixProperties),
-    /// Make sure the requested ports exist and make the spec the rendered
-    /// matrix; the sender fires once the callback renders exactly that (see
-    /// [`MatrixSyncRequest`]), so links to the ports can be created.
+    /// Make the spec the rendered matrix; the sender fires once the callback
+    /// renders exactly that (see [`MatrixSyncRequest`]), so links to its
+    /// slots' ports can be created.
     MatrixSync(Ulid, MatrixSyncRequest, oneshot::Sender<()>),
     /// Make this the rendered matrix (gains ramp; topology changes swap in).
     MatrixApply(Ulid, MatrixSpec),
@@ -410,19 +410,16 @@ impl Debug for FilterProperties {
     }
 }
 
-/// The N-mix matrix filter.
 /// A [`PipewireMessage::MatrixSync`] request.
 #[derive(Debug)]
 pub struct MatrixSyncRequest {
-    /// Input pairs `0..sources` and output pairs `0..mixes` must exist.
-    pub sources: u16,
-    pub mixes: u16,
     pub spec: MatrixSpec,
     /// Also wait until one ramp has been rendered after the callback took the
     /// spec: a fade started by it has ended.
     pub fade: bool,
 }
 
+/// The N-mix matrix filter.
 pub struct MatrixProperties {
     pub matrix_id: Ulid,
     pub name: String,

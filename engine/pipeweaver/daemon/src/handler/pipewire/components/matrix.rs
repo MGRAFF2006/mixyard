@@ -42,9 +42,6 @@ pub(crate) struct MatrixState {
     /// The mix and link destination of each wired target, as created.
     target_links: HashMap<Ulid, (Ulid, LinkType)>,
 
-    /// Port pairs the filter has (inputs, outputs). Never shrinks.
-    ports: (u16, u16),
-
     /// Every (source, mix) pair the matrix has a send for, while both exist.
     edges: HashSet<(MatrixSlot, MatrixSlot)>,
 
@@ -65,7 +62,6 @@ impl MatrixState {
             source_links: HashMap::new(),
             target_links: HashMap::new(),
             edges: HashSet::new(),
-            ports: (0, 0),
             retired_sources: HashSet::new(),
             retired_mixes: HashSet::new(),
         }
@@ -266,8 +262,12 @@ impl MatrixManagement for PipewireManager {
         if let Some(end) = self.matrix.source_links.remove(&id)
             && let Some(&slot) = self.matrix.sources.get(&id)
         {
-            self.link_remove_type_to_type(end, LinkType::Matrix(self.matrix.id, slot))
-                .await?;
+            let input = LinkType::Matrix(self.matrix.id, slot);
+            if let Err(e) = self.link_remove_type_to_type(end.clone(), input).await {
+                // Still linked, as far as anyone knows.
+                self.matrix.source_links.insert(id, end);
+                return Err(e);
+            }
         }
         if free {
             self.matrix.free_source(id);
@@ -329,8 +329,12 @@ impl MatrixManagement for PipewireManager {
         if let Some((mix, start)) = self.matrix.target_links.remove(&id)
             && let Some(&slot) = self.matrix.mixes.get(&mix)
         {
-            self.link_remove_type_to_type(LinkType::Matrix(self.matrix.id, slot), start)
-                .await?;
+            let output = LinkType::Matrix(self.matrix.id, slot);
+            if let Err(e) = self.link_remove_type_to_type(output, start.clone()).await {
+                // Still linked, as far as anyone knows.
+                self.matrix.target_links.insert(id, (mix, start));
+                return Err(e);
+            }
         }
         Ok(())
     }
@@ -339,7 +343,7 @@ impl MatrixManagement for PipewireManager {
         if !self.matrix.ready {
             return Ok(());
         }
-        let spec = self.matrix_spec(self.matrix.ports);
+        let spec = self.matrix_spec();
         self.pipewire()
             .send_message(PipewireMessage::MatrixApply(self.matrix.id, spec))
     }
@@ -358,14 +362,12 @@ impl MatrixManagement for PipewireManager {
 }
 
 trait MatrixLocal {
-    /// The profile's matrix, limited to slots with ports (`ports`): a slot
-    /// without ports would make the filter reject the whole spec.
-    fn matrix_spec(&mut self, ports: (u16, u16)) -> MatrixSpec;
+    /// The profile's matrix over the attached sources and every mix.
+    fn matrix_spec(&mut self) -> MatrixSpec;
     /// A free source (or mix) slot; when only retired ones are left, sync
     /// first so that they can be reused.
     async fn matrix_alloc(&mut self, source: bool) -> Result<MatrixSlot>;
-    /// Give every slot ports, send the profile's matrix and wait until the
-    /// callback renders it (`fade`: and one ramp after that). Retired slots
+    /// Send the profile's matrix and wait until the callback renders it (`fade`: and one ramp after that). Retired slots
     /// are free again afterwards.
     async fn matrix_sync(&mut self, fade: bool) -> Result<()>;
     fn source_chain_end(&self, id: Ulid) -> Result<LinkType>;
@@ -373,15 +375,9 @@ trait MatrixLocal {
 }
 
 impl MatrixLocal for PipewireManager {
-    fn matrix_spec(&mut self, ports: (u16, u16)) -> MatrixSpec {
-        let sources: HashMap<Ulid, MatrixSlot> = (self.matrix.sources.iter())
-            .filter(|(_, slot)| **slot < ports.0)
-            .map(|(id, slot)| (*id, *slot))
-            .collect();
-        let mixes: HashMap<Ulid, MatrixSlot> = (self.matrix.mixes.iter())
-            .filter(|(_, slot)| **slot < ports.1)
-            .map(|(id, slot)| (*id, *slot))
-            .collect();
+    fn matrix_spec(&mut self) -> MatrixSpec {
+        let sources = &self.matrix.sources;
+        let mixes = &self.matrix.mixes;
         let sends = self
             .profile
             .sends
@@ -441,25 +437,14 @@ impl MatrixLocal for PipewireManager {
         if !self.matrix.ready {
             bail!("The matrix is not running");
         }
-        let need =
-            |slots: &HashMap<Ulid, MatrixSlot>| slots.values().max().map_or(0, |&slot| slot + 1);
-        let sources = need(&self.matrix.sources).max(self.matrix.ports.0);
-        let mixes = need(&self.matrix.mixes).max(self.matrix.ports.1);
-        let spec = self.matrix_spec((sources, mixes));
+        let spec = self.matrix_spec();
         let (done_tx, done_rx) = oneshot::channel();
-        let request = MatrixSyncRequest {
-            sources,
-            mixes,
-            spec,
-            fade,
-        };
+        let request = MatrixSyncRequest { spec, fade };
         self.pipewire().send_message(PipewireMessage::MatrixSync(
             self.matrix.id,
             request,
             done_tx,
         ))?;
-        // The filter has the ports now, whether or not the callback confirms.
-        self.matrix.ports = (sources, mixes);
         tokio::time::timeout(READY_TIMEOUT, done_rx)
             .await
             .map_err(|_| anyhow!("The matrix did not confirm the change in time"))?

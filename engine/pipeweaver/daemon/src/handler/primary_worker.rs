@@ -76,15 +76,19 @@ impl PrimaryWorker {
         // from the session's current profile in memory, so it keeps the session's choices and
         // cannot bring back an older state from disk, even when saving fails.
         let mut session_profile: Option<Profile> = None;
+        // Mixyard: starts in a row that did not get ready. Each doubles the wait before the
+        // next one (2 s up to 64 s), so a lasting fault does not rebuild the graph every 2 s.
+        let mut failed_starts: u32 = 0;
 
         'main: loop {
             let _ = self.manager_alive.send(false);
 
             if !first_run {
                 // We need to wait a couple of seconds to make sure the teardown is complete
-                info!("[PrimaryWorker] Restarting Pipewire Manager in 2 seconds");
+                let wait = 2u64 << failed_starts.min(5);
+                info!("[PrimaryWorker] Restarting Pipewire Manager in {wait} seconds");
                 select! {
-                    _ = sleep(Duration::from_secs(2)) => {}
+                    _ = sleep(Duration::from_secs(wait)) => {}
                     _ = self.shutdown.recv() => {
                         info!("[PrimaryWorker] Stopping");
                         break 'main;
@@ -141,8 +145,10 @@ impl PrimaryWorker {
             // Wait until the manager reports itself as ready
             if let Err(e) = ready_receiver.await {
                 error!("[PrimaryWorker] Pipewire Manager failed to start: {}", e);
+                failed_starts = failed_starts.saturating_add(1);
                 continue 'main;
             }
+            failed_starts = 0;
 
             debug!("[PrimaryWorker] Pipewire Manager Ready, Loading Initial Status");
 

@@ -141,13 +141,17 @@ pub struct Shared {
     pub dropped_sources: AtomicU64,
     /// Cycles written as silence: rate mismatch, oversized block or render error.
     pub silent_cycles: AtomicU64,
+    /// Of those, cycles longer than [`MAX_FRAMES`] (a graph quantum above it).
+    pub oversized_cycles: AtomicU64,
     pub render_errors: AtomicU64,
     /// Generation of the core the callback renders with.
     adopted: AtomicU32,
     /// Gain commands the callback has taken off the ring, applied or superseded.
     taken: AtomicU64,
-    /// Frames the callback has rendered or skipped.
-    pub frames: AtomicU64,
+    /// Audio time the callback has rendered, in nanoseconds at the rate it
+    /// rendered at. Skipped or silenced cycles do not count: ramps do not
+    /// advance in them.
+    pub rendered_ns: AtomicU64,
     /// Old cores the callback had to leak instead of freeing on the RT thread.
     /// Stays 0 unless the in-flight accounting is broken.
     pub leaked_cores: AtomicU64,
@@ -166,10 +170,11 @@ impl Shared {
             commands: AtomicU64::new(0),
             dropped_sources: AtomicU64::new(0),
             silent_cycles: AtomicU64::new(0),
+            oversized_cycles: AtomicU64::new(0),
             render_errors: AtomicU64::new(0),
             adopted: AtomicU32::new(0),
             taken: AtomicU64::new(0),
-            frames: AtomicU64::new(0),
+            rendered_ns: AtomicU64::new(0),
             leaked_cores: AtomicU64::new(0),
             missing_inputs: std::array::from_fn(|_| AtomicU64::new(0)),
         })
@@ -530,15 +535,18 @@ impl<P> Rt<P> {
 
     /// One graph cycle of `frames` frames at graph rate `rate`.
     pub fn process(&mut self, rate: u32, frames: usize, io: &mut impl PortIo<P>) {
-        self.render_cycle(rate, frames, io);
-        // After the cycle: a reader that sees these frames also sees the core
-        // and commands this cycle adopted.
-        self.shared
-            .frames
-            .fetch_add(frames as u64, Ordering::Release);
+        if self.render_cycle(rate, frames, io) {
+            // After the cycle: a reader that sees this time also sees the core
+            // and commands this cycle adopted. `rate` is the core's rate here.
+            let ns = (frames as u64 * 1_000_000_000)
+                .checked_div(rate as u64)
+                .unwrap_or(0);
+            self.shared.rendered_ns.fetch_add(ns, Ordering::Release);
+        }
     }
 
-    fn render_cycle(&mut self, rate: u32, frames: usize, io: &mut impl PortIo<P>) {
+    /// Whether the cycle rendered the core (and so advanced its ramps).
+    fn render_cycle(&mut self, rate: u32, frames: usize, io: &mut impl PortIo<P>) -> bool {
         self.shared.cycles.fetch_add(1, Ordering::Relaxed);
         self.adopt_cores();
         self.drain_commands();
@@ -549,12 +557,15 @@ impl<P> Rt<P> {
             shared.observed_rate.store(rate, Ordering::Relaxed);
             shared.silent_cycles.fetch_add(1, Ordering::Relaxed);
             core.skip(io);
-            return;
+            return false;
         }
         if frames == 0 || frames > MAX_FRAMES {
+            if frames > MAX_FRAMES {
+                shared.oversized_cycles.fetch_add(1, Ordering::Relaxed);
+            }
             shared.silent_cycles.fetch_add(1, Ordering::Relaxed);
             core.skip(io);
-            return;
+            return false;
         }
 
         let format = AudioFormat {
@@ -617,7 +628,7 @@ impl<P> Rt<P> {
             shared.render_errors.fetch_add(1, Ordering::Relaxed);
             shared.silent_cycles.fetch_add(1, Ordering::Relaxed);
             core.silence(io);
-            return;
+            return false;
         }
 
         for (slot, ports) in core.outputs.iter().enumerate() {
@@ -652,6 +663,7 @@ impl<P> Rt<P> {
                 shared.note_peak(slot, peak);
             }
         }
+        true
     }
 }
 
@@ -757,11 +769,6 @@ impl<P: Clone> Control<P> {
     /// slot never carries its previous owner's sends, and a fade has started.
     pub fn settled(&self) -> bool {
         self.published() && self.reached(self.mark())
-    }
-
-    /// Frames of one ramp at the current rate.
-    pub fn ramp_frames(&self) -> usize {
-        ramp_frames(self.rate)
     }
 
     /// The rate the newest core renders at.

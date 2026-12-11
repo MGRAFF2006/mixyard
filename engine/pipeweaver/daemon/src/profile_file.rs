@@ -8,7 +8,8 @@
 //! A profile from before the mix matrix (A/B mixes) is kept once as `<file>.ab-backup` and
 //! migrated; the caller saves the result so the old file is only ever read once. The backup is
 //! written to a synced temporary file first and only then given its name, so the name never
-//! holds a partial copy. If the backup cannot be written, reading fails and the old file stays.
+//! holds a partial copy. If the backup cannot be written, or a file already at its name is not
+//! a readable A/B profile, reading fails and the old file stays.
 
 use anyhow::{Context, Result, anyhow, bail};
 use log::{info, warn};
@@ -59,8 +60,9 @@ pub fn read_profile(path: &Path) -> Result<(Profile, bool)> {
 }
 
 /// Keeps the original bytes of a profile older than the mix matrix as `<path>.ab-backup`,
-/// unless that file already exists. Returns whether a backup was written. Bytes that are not
-/// JSON are left to the parser, which reports them.
+/// unless that file already holds a readable A/B profile (an earlier start's backup). Returns
+/// whether a backup was written. Bytes that are not JSON are left to the parser, which reports
+/// them.
 fn keep_ab_backup(path: &Path, bytes: &[u8]) -> Result<bool> {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
         return Ok(false);
@@ -72,11 +74,15 @@ fn keep_ab_backup(path: &Path, bytes: &[u8]) -> Result<bool> {
     let mut backup = path.as_os_str().to_owned();
     backup.push(AB_BACKUP_SUFFIX);
     let backup = PathBuf::from(backup);
-    // An earlier start wrote it, completely (see below). Anything but a file there is not a
-    // backup, and migrating without one would lose the A/B profile.
+    // An earlier start wrote it, completely (see below). Anything but a readable A/B profile
+    // there is not a backup, and migrating without one would lose the A/B profile.
     match fs::symlink_metadata(&backup) {
-        Ok(meta) if meta.is_file() => return Ok(false),
-        Ok(_) => bail!("{:?} exists but is not a file", backup),
+        Ok(_) => {
+            check_ab_backup(&backup)?;
+            // The earlier start may have stopped before it synced the directory.
+            sync_parent(path)?;
+            return Ok(false);
+        }
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(e).with_context(|| format!("checking {:?}", backup)),
     }
@@ -108,16 +114,46 @@ fn keep_ab_backup(path: &Path, bytes: &[u8]) -> Result<bool> {
         Err(e) => return Err(e).with_context(|| format!("linking {:?}", backup)),
     };
     fs::remove_file(&tmp).with_context(|| format!("removing {:?}", tmp))?;
+    if !written {
+        check_ab_backup(&backup)?;
+    }
     // The backup must be durable before the migrated profile replaces the A/B file.
+    sync_parent(path)?;
+    if written {
+        info!("[Profile] Saved the A/B profile to {:?}", backup);
+    }
+    Ok(written)
+}
+
+/// Fails unless `backup` is a regular file holding a readable A/B profile.
+fn check_ab_backup(backup: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(backup).with_context(|| format!("checking {:?}", backup))?;
+    if !meta.is_file() {
+        bail!("{:?} exists but is not a file", backup);
+    }
+    let bytes = fs::read(backup).with_context(|| format!("reading {:?}", backup))?;
+    let older = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|value| value.get("version").map_or(Some(1), |v| v.as_u64()))
+        .is_some_and(|version| version < u64::from(PROFILE_VERSION));
+    let readable = older && matches!(parse_quietly(&bytes), Ok(_) | Err(ParseError::Migration(_)));
+    if !readable {
+        bail!(
+            "{:?} exists but does not hold a readable A/B profile; move it away to migrate",
+            backup
+        );
+    }
+    Ok(())
+}
+
+/// Syncs the directory holding `path`, so a name given in it is durable.
+fn sync_parent(path: &Path) -> Result<()> {
     if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         File::open(dir)
             .and_then(|d| d.sync_all())
             .with_context(|| format!("syncing {:?}", dir))?;
     }
-    if written {
-        info!("[Profile] Saved the A/B profile to {:?}", backup);
-    }
-    Ok(written)
+    Ok(())
 }
 
 enum ParseError {
@@ -130,6 +166,14 @@ enum ParseError {
 
 /// Parses a profile file, migrating an older version to the current one.
 fn parse_profile(bytes: &[u8]) -> Result<(Profile, bool), ParseError> {
+    let result = parse_quietly(bytes);
+    if let Ok((_, true)) = result {
+        info!("[Profile] Migrated A/B volumes and routes to the mix matrix");
+    }
+    result
+}
+
+fn parse_quietly(bytes: &[u8]) -> Result<(Profile, bool), ParseError> {
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|e| ParseError::Unreadable(e.to_string()))?;
     let (value, migrated) = match migrate_to_current(value, &mut ulid::Ulid::generate) {
@@ -137,9 +181,6 @@ fn parse_profile(bytes: &[u8]) -> Result<(Profile, bool), ParseError> {
         Err(e @ MigrateError::TooLarge(_)) => return Err(ParseError::Migration(e)),
         Err(e) => return Err(ParseError::Unreadable(e.to_string())),
     };
-    if migrated {
-        info!("[Profile] Migrated A/B volumes and routes to the mix matrix");
-    }
     let profile =
         serde_json::from_value(value).map_err(|e| ParseError::Unreadable(e.to_string()))?;
     Ok((profile, migrated))
@@ -428,6 +469,31 @@ mod tests {
             fs::read_to_string(dir.join("mixyard-profile.json.ab-backup")).unwrap(),
             v1
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_backup_that_is_not_a_readable_ab_profile_stops_the_migration() {
+        let dir = scratch_dir("ab-backup-bad");
+        let path = dir.join("mixyard-profile.json");
+        let backup = dir.join("mixyard-profile.json.ab-backup");
+        fs::write(&path, V1).unwrap();
+        // Truncated, empty, or already a matrix profile: none of them keeps the A/B profile.
+        let v2 = serde_json::to_string(&Profile::base_settings()).unwrap();
+        for bad in [&V1[..V1.len() / 2], "", v2.as_str()] {
+            fs::write(&backup, bad).unwrap();
+            assert!(
+                read_profile(&path).is_err(),
+                "backup {:?}",
+                &bad[..bad.len().min(20)]
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), V1, "the A/B file stays");
+            assert_eq!(
+                fs::read_to_string(&backup).unwrap(),
+                bad,
+                "the file is left alone"
+            );
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 

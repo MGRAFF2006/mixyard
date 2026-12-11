@@ -109,8 +109,11 @@ sends, mutes and new mixes are data, ramped inside the engine.
   The spike cannot separate VM scheduling from the options. Low quantum is
   not qualified.
 - A source that disappeared was tested by killing its stream, not by removing
-  ports from the filter. The product never removes matrix ports; it unlinks a
-  lost source and keeps its port for reuse.
+  ports from the filter. The product never adds or removes a port while the
+  filter runs: it creates all 64 source and 32 mix port pairs before the
+  filter starts, because PipeWire (1.0.5 and 1.4) appends a port added to a
+  running filter to the list its data thread walks, without locking. It
+  unlinks a lost source and keeps its port for reuse.
 
 **Found while building it.** In PipeWire 1.0.5, `pw_filter` hands an input
 buffer back to the port's mixer only if the process callback took it that
@@ -120,8 +123,8 @@ though PipeWire reports the link as active. The first product build hit this
 for sources linked before the callback rendered them: in about one harness
 run in three, one source was silent in every mix. The matrix now reads every
 input port once per cycle, on silent cycles too. It also links a port
-only after the callback renders the matrix as the profile has it (ports,
-sources, mixes and sends); if that does not happen within the daemon's
+only after the callback renders the matrix as the profile has it (sources,
+mixes and sends); if that does not happen within the daemon's
 timeout, the change fails and is undone rather than link a port the callback
 may skip. A freed source or mix slot is reused only after the callback has
 rendered without it, so a new source or mix never inherits another's sends.
@@ -133,7 +136,8 @@ fades in. A removed send stays in the engine at zero gain while its source
 and mix exist, so removing it fades like a mute. A fade that is running when
 a new core arrives keeps its timing: it still ends 10 ms after it began. Only
 a send whose source or mix goes away stops at once. Switching the mix a
-target plays relinks the target, so it cuts over without a fade.
+target plays relinks the target, so it cuts over without a fade; so does
+adding the first effect to a source or target.
 
 **Latency on PipeWire 1.4.** The matrix adds no latency on 1.0 or 1.4: what
 enters it and what leaves the target are the same sample in the same cycle.
@@ -178,10 +182,12 @@ before the matrix, so the latency case measures from the source node.
   appears; suite case 11 checks both.
 - **Microphone mute sync waits for the fade.** With "sync with device" on,
   the microphone hardware is muted once the engine has rendered the 10 ms
-  fade to silence, as its callback reports it; if the callback does not
-  confirm within 5 s, the device is muted anyway, since the source is silent
-  in every mix. A microphone attached to such a source takes its mute state
-  at once.
+  fade to silence, as its callback reports it (cycles the engine skips, say
+  at a graph rate change, do not count); if the callback does not confirm
+  within 5 s, the device is muted anyway, since every source it feeds is
+  silent in every mix. A microphone attached to such a source takes its mute
+  state at once, and one no synced source uses any more is unmuted if sync
+  had muted it.
 - **Mix management in the UI is minimal.** The first matrix UI shows sends and
   lets each target choose its mix. Creating, renaming and deleting mixes from
   the UI, and sends on faders, follow in a separate PR; the CLI and the API

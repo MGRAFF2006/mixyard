@@ -480,7 +480,14 @@ wait_node ci_hw_sink > /dev/null || fail "ci_hw_sink did not come back"
 wait_node harness.app.sink > /dev/null || fail "harness.app.sink did not come back"
 for _ in $(seq 50); do hw_untouched sink-back > /dev/null 2>&1 && break; sleep 0.2; done
 check "the real sink is the default again" hw_untouched sink-back
-sleep 0.5
+# The monitor reports the restore some time after the state probe sees it (on
+# a busy 1.0 runner, more than 0.5 s): let it catch up, for up to 5 s, before
+# it stops. The check below still judges the log once.
+for _ in $(seq 50); do
+  pwh metadata-changes "$CASE_OUT/metadata-monitor.log" --baseline "$CASE_OUT/default-metadata-before.json" \
+    --window-dump "$CASE_OUT/no-other-sink.pw-dump.json" > /dev/null 2>&1 && break
+  sleep 0.1
+done
 kill "$METADATA_MONITOR"; wait "$METADATA_MONITOR" 2> /dev/null || true
 check "the default sink only fell back to a live Mixyard sink and returned; nothing else was written or removed" \
   pwh_ok metadata-changes metadata-changes "$CASE_OUT/metadata-monitor.log" --baseline "$CASE_OUT/default-metadata-before.json" \

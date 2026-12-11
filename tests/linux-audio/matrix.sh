@@ -310,6 +310,16 @@ matrix_cases() {
   expect_fail "click detects a 10 ms fade of the wrong shape" \
     pwh_quiet negative-click-curved click --captured "$CASE_OUT/curved-fade.wav" --freq "$M_FREQ_alpha" \
     --amplitude "$AMP" --min-zero-frames "$RATE"
+  pwh tone "$CASE_OUT/early-fade.wav" --tone "$M_FREQ_alpha=$AMP" --seconds 3 --rate "$RATE" \
+    --cut-frame $((RATE / 4)) --fade-ms 10 > /dev/null
+  expect_fail "click detects a fade that came before the mute command" \
+    pwh_quiet negative-click-early click --captured "$CASE_OUT/early-fade.wav" --freq "$M_FREQ_alpha" \
+    --amplitude "$AMP" --min-zero-frames "$RATE"
+  pwh tone "$CASE_OUT/mono-fade.wav" --tone "$M_FREQ_alpha=$AMP" --seconds 3 --rate "$RATE" \
+    --cut-frame $((RATE * 13 / 10)) --fade-ms 10 --channels 1 > /dev/null
+  expect_fail "click detects a mono capture" \
+    pwh_quiet negative-click-mono click --captured "$CASE_OUT/mono-fade.wav" --freq "$M_FREQ_alpha" \
+    --amplitude "$AMP" --min-zero-frames "$RATE"
   cli mix set-send-mute Alpha Solo false
   sleep 0.5
   check "removing the send fades like a mute, then exact zeros" m_send_remove
