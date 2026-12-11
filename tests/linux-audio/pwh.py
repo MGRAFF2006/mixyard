@@ -507,10 +507,59 @@ def cmd_defaults(args):
         name = d.get(f"default.audio.{kind}")
         is_owned = (str(name or "").startswith(("mixyard.", "mixyard_"))
                     or any(props(o).get("node.name") == name and owned(o) for o in nodes(dump)))
-        res[kind] = {"default": name, "configured": d.get(f"default.configured.audio.{kind}"),
-                     "owned": is_owned, "expect": expect}
-        ok = ok and name is not None and not is_owned and (expect is None or name == expect)
+        configured = d.get(f"default.configured.audio.{kind}")
+        configured_owned = (str(configured or "").startswith(("mixyard.", "mixyard_"))
+                            or any(props(o).get("node.name") == configured and owned(o) for o in nodes(dump)))
+        res[kind] = {"default": name, "configured": configured, "owned": is_owned,
+                     "configured_owned": configured_owned, "expect": expect}
+        ok = (ok and name is not None and not is_owned and not configured_owned
+              and (expect is None or name == expect))
     return out(res, ok)
+
+
+def cmd_app_identity(args):
+    """The keys the daemon matches applications by: the node's application.name
+    and its client's application.process.binary."""
+    dump = load_dump(None)
+    node = [o for o in nodes(dump) if props(o).get("node.name") == args.node]
+    if len(node) != 1:
+        return out({"check": "app-identity", "node": args.node, "found": len(node)}, False)
+    p = props(node[0])
+    client = [o for o in dump if str(o.get("id")) == str(p.get("client.id"))]
+    cp = props(client[0]) if client else {}
+    res = {"check": "app-identity", "node": args.node, "name": p.get("application.name"),
+           "node_binary": p.get("application.process.binary"),
+           "client_binary": cp.get("application.process.binary"), "client_name": cp.get("application.name")}
+    return out(res, res["name"] == args.name and res["client_binary"] == args.binary)
+
+
+METADATA_ENTRY = re.compile(r"id:(\d+) key:'([^']*)' value:'(.*)' type:'([^']*)'")
+
+
+def default_metadata_entries():
+    """Every entry of the `default` metadata, all subjects (default devices and
+    per-stream targets such as target.object), as sorted [subject, key, value, type]."""
+    proc = subprocess.run(["pw-metadata", "-n", "default"], capture_output=True, text=True, timeout=10)
+    text = proc.stdout + proc.stderr
+    if 'Found "default" metadata' not in text:
+        raise LookupError("no default metadata")
+    return sorted([int(m.group(1)), m.group(2), m.group(3), m.group(4)]
+                  for m in METADATA_ENTRY.finditer(text))
+
+
+def cmd_metadata(args):
+    """--save FILE: record the `default` metadata. --expect FILE: fail unless it
+    is unchanged since then (so nothing wrote defaults or stream targets)."""
+    entries = default_metadata_entries()
+    if args.save:
+        with open(args.save, "w") as f:
+            json.dump(entries, f)
+        return out({"check": "metadata", "saved": args.save, "entries": entries}, True)
+    with open(args.expect) as f:
+        before = [list(e) for e in json.load(f)]
+    added = [e for e in entries if e not in before]
+    removed = [e for e in before if e not in entries]
+    return out({"check": "metadata", "added": added, "removed": removed}, not added and not removed)
 
 
 def port_list(dump, node_name, direction, monitor):
@@ -797,6 +846,18 @@ def main():
         if name == "defaults":
             p.add_argument("--expect-sink")
             p.add_argument("--expect-source")
+
+    p = sub.add_parser("app-identity", help="NODE's application.name and its client's process binary")
+    p.add_argument("node")
+    p.add_argument("--name", required=True)
+    p.add_argument("--binary", required=True)
+    p.set_defaults(fn=cmd_app_identity)
+
+    p = sub.add_parser("metadata", help="record (--save) or compare (--expect) the default metadata")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--save")
+    g.add_argument("--expect")
+    p.set_defaults(fn=cmd_metadata)
 
     p = sub.add_parser("link", help="link SOURCE outputs (or --monitor ports) to TARGET inputs by channel")
     p.add_argument("source")

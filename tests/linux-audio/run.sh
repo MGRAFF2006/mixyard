@@ -104,19 +104,60 @@ hw_untouched() {
 session_start "$CASE_OUT" || fail "PipeWire session did not start"
 fake_hw_start || fail "fake hardware did not start"
 pwh versions | tee "$CASE_OUT/versions.json"
+# Where the fake applications below play: a sink that is neither the default
+# nor Mixyard's. (The daemon ignores application streams that are not linked.)
+pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=harness.app.sink
+  media.class=Audio/Sink priority.session=1 audio.position=[FL FR] object.linger=true }" > /dev/null
+pwh wait-node harness.app.sink > /dev/null || fail "harness.app.sink did not appear"
 pw-dump | python3 -c 'import json,sys; print("\n".join(sorted(str((o.get("info") or {}).get("props",{}).get("node.name")) for o in json.load(sys.stdin) if o.get("type")=="PipeWire:Interface:Node")))' > "$CASE_OUT/baseline-nodes.txt"
 
 pwh tone "$CASE_OUT/low.wav" --tone "$LOW=$AMP" --seconds 60 > /dev/null
 pwh tone "$CASE_OUT/high.wav" --tone "$HIGH=$AMP" --seconds 60 > /dev/null
+pwh_ok metadata-baseline metadata --save "$CASE_OUT/default-metadata-before.json"
+
+# fake_app BINARY NAME: a playback stream into harness.app.sink whose client
+# reports application.process.binary=BINARY and application.name=NAME, the
+# keys the daemon uses to recognise applications. PipeWire takes the binary name from
+# the executable's real path, so this is a copy of pw-cat, not a symlink.
+mkdir -p "$CASE_OUT/fake-apps"
+fake_app() {
+  cp "$(command -v pw-cat)" "$CASE_OUT/fake-apps/$1"
+  "$CASE_OUT/fake-apps/$1" --playback -P "{ application.name=\"$2\" node.name=harness.app.$1 node.autoconnect=false }" \
+    "$CASE_OUT/low.wav" > "$CASE_OUT/app-$1.log" 2>&1 &
+  pwh wait-node "harness.app.$1" > /dev/null || fail "fake $2 stream did not appear"
+  pwh link "harness.app.$1" harness.app.sink > "$CASE_OUT/app-$1.link.json" ||
+    fail "linking fake $2: $(cat "$CASE_OUT/app-$1.link.json")"
+}
 
 # ------------------------------------------------------------------------------
 note "== 1. first start: Mixyard identity, no real devices, defaults untouched"
+# One browser stream exists before the daemon starts, one appears afterwards.
+fake_app firefox Firefox
+FIREFOX_PID=$!
 daemon_start first
+fake_app chromium Chromium
+CHROMIUM_PID=$!
+sleep 1
+app_unmoved() {
+  pwh_ok app-$1-links links --from "harness.app.$1" --expect-count 2 &&
+    pwh_ok app-$1-links-sink links --from "harness.app.$1" --to harness.app.sink --expect-count 2
+}
+for app in firefox:Firefox chromium:Chromium; do
+  name=${app#*:} app=${app%%:*}
+  check "fake $app stream carries the keys the daemon matches ($app, $name)" \
+    pwh_ok app-$app app-identity harness.app.$app --binary "$app" --name "$name"
+  check "fake $app stream still plays only into harness.app.sink" app_unmoved "$app"
+done
+check "default metadata unchanged: no stream targets or defaults written" \
+  pwh_ok metadata-first-start metadata --expect "$CASE_OUT/default-metadata-before.json"
+kill "$FIREFOX_PID" "$CHROMIUM_PID"; wait "$FIREFOX_PID" "$CHROMIUM_PID" 2> /dev/null || true
 pw-dump > "$CASE_OUT/first-start.pw-dump.json"
 check "no node is named or described as Pipeweaver" \
   bash -c "! grep -qi pipeweaver '$CASE_OUT/first-start.pw-dump.json'"
 check "virtual devices are described as Mixyard" \
   pwh_ok system-node nodes --prop node.name=mixyard_system --prop "node.description=Mixyard System" --expect-count 1
+check "Mixyard devices have the lowest default-selection priority" \
+  pwh_ok low-priority nodes --prop "priority.session=-1000" --prop "node.group=mixyard-nodes" --expect-count 3
 status_json > "$CASE_OUT/first-start.status.json"
 check "first-start layout has no physical devices" python3 -c '
 import json, sys
@@ -129,6 +170,15 @@ note "== 2. control surface: private socket, loopback-only API, Host and Origin 
 SOCK=$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket
 check "socket directory is 0700 and ours" test "$(stat -c '%a %u' "$(dirname "$SOCK")")" = "700 $(id -u)"
 check "socket is 0600 and ours" test "$(stat -c '%a %u %F' "$SOCK")" = "600 $(id -u) socket"
+check "client reaches the daemon over the private socket" bash -c '"$1/mixyard-client" --status > /dev/null' _ "$BIN"
+# A runtime directory others can write, with a path through to the real socket:
+# the client must refuse it rather than connect.
+mkdir -p "$CASE_OUT/shared-run" && chmod 1777 "$CASE_OUT/shared-run"
+ln -sfn "$(dirname "$SOCK")" "$CASE_OUT/shared-run/mixyard-daemon"
+rc=0
+XDG_RUNTIME_DIR=$CASE_OUT/shared-run "$BIN/mixyard-client" --status > "$CASE_OUT/shared-run.log" 2>&1 || rc=$?
+check "client refuses a runtime directory other users can write (rc $rc)" \
+  bash -c '[ "$1" != 0 ] && grep -q "accessible to other users" "$2"' _ "$rc" "$CASE_OUT/shared-run.log"
 ss -Hltnup > "$CASE_OUT/listeners.txt"
 grep "pid=$DAEMON_PID," "$CASE_OUT/listeners.txt" > "$CASE_OUT/daemon-listeners.txt" || true
 check "daemon listens on 127.0.0.1:$PORT only" \
@@ -144,12 +194,17 @@ check "loopback request without Origin is served" test "$(http_code -X POST -H '
 check "DNS-rebinding Host is rejected" test "$(http_code -H 'Host: rebind.example:6498' "$API/api/get-devices")" = 403
 check "cross-origin command is rejected" \
   test "$(http_code -X POST -H 'Origin: http://evil.example' -H 'Content-Type: application/json' --data '"Ping"' "$API/api/command")" = 403
+# A page from another program on a different loopback address is a different origin.
+check "command from another loopback origin is rejected" \
+  test "$(http_code -X POST -H "Origin: http://[::1]:$PORT" -H 'Content-Type: application/json' --data '"Ping"' "$API/api/command")" = 403
 ws_code() {
   http_code -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
     -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H "Origin: $1" "$API$2"
 }
 for path in /api/websocket /api/websocket/meter; do
   check "cross-origin WebSocket upgrade on $path is rejected" test "$(ws_code http://evil.example "$path")" = 403
+  check "WebSocket upgrade from another loopback origin on $path is rejected" \
+    test "$(ws_code "http://[::1]:$PORT" "$path")" = 403
   check "same-origin WebSocket upgrade on $path is accepted" test "$(ws_code "$API" "$path")" = 101
 done
 
@@ -227,12 +282,30 @@ check "explicit attach links Speakers into ci_hw_sink" hw_sink_linked
 record_frames ci_hw_sink "$CASE_OUT/hw-sink.wav" "$CAPTURE_FRAMES" --monitor
 check "attached ci_hw_sink plays Music at volume 50" \
   pwh_ok levels-hw-sink levels --captured "$CASE_OUT/hw-sink.wav" --expect "$LOW=$(gain 50)" --min-seconds "$SECONDS_PER_CAPTURE"
+# One attachment of each kind the profile stores: physical target (Speakers),
+# physical source and virtual target.
+cli node create physical-source Mic
+cli node edit Mic attach-physical-node "$(pw_id ci_hw_source)"
+cli node edit CallSend attach-physical-node "$(pw_id ci_hw_sink)"
 MUSIC_ID=$(node_id Music)
 curl -s -X POST -H 'Content-Type: application/json' \
   --data "{\"Pipewire\":{\"SetDefaultOutput\":\"$MUSIC_ID\"}}" "$API/api/command" > "$CASE_OUT/set-default-output.json"
 check "setting the default output is refused" grep -q '"Err"' "$CASE_OUT/set-default-output.json"
+STREAM_ID=$(node_id Stream)
+curl -s -X POST -H 'Content-Type: application/json' \
+  --data "{\"Pipewire\":{\"SetDefaultInput\":\"$STREAM_ID\"}}" "$API/api/command" > "$CASE_OUT/set-default-input.json"
+check "setting the default input is refused" grep -q '"Err"' "$CASE_OUT/set-default-input.json"
 sleep 0.5
 check "default sink and source unchanged" pwh_ok defaults-after-set-default defaults --expect-sink ci_hw_sink --expect-source ci_hw_source
+check "default metadata unchanged after the refused requests" \
+  pwh_ok metadata-after-set-default metadata --expect "$CASE_OUT/default-metadata-before.json"
+status_json > "$CASE_OUT/attached.status.json"
+check "status lists the three attachments before the restart" python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))["audio"]["profile"]["devices"]
+att = [x["description"]["name"] for side in ("sources", "targets") for kind in ("physical_devices", "virtual_devices")
+       for x in d[side][kind] if x.get("attached_devices")]
+sys.exit(sorted(att) != ["CallSend", "Mic", "Speakers"])' "$CASE_OUT/attached.status.json"
 kill "$MUSIC_PLAY"; wait "$MUSIC_PLAY" 2> /dev/null || true
 
 # ------------------------------------------------------------------------------
@@ -243,12 +316,16 @@ check "fake hardware unlinked after stop" hw_untouched after-stop
 daemon_start restart
 for n in mixyard_music mixyard_stream; do pwh wait-node "$n" > /dev/null || fail "$n not restored"; done
 status_json > "$CASE_OUT/restart.status.json"
-check "Speakers kept in the profile without its attachment" python3 -c '
+check "Speakers, Mic and CallSend kept in the profile without attachments" python3 -c '
 import json, sys
-t = json.load(open(sys.argv[1]))["audio"]["profile"]["devices"]["targets"]["physical_devices"]
-sys.exit(not (len(t) == 1 and t[0]["description"]["name"] == "Speakers" and t[0]["attached_devices"] == []))' "$CASE_OUT/restart.status.json"
+d = json.load(open(sys.argv[1]))["audio"]["profile"]["devices"]
+names = {x["description"]["name"]: x.get("attached_devices") for side in ("sources", "targets")
+         for kind in ("physical_devices", "virtual_devices") for x in d[side][kind]}
+sys.exit(not all(n in names and names[n] == [] for n in ("Speakers", "Mic", "CallSend"))
+         or any(names.values()))' "$CASE_OUT/restart.status.json"
 sleep 1
 check "restart leaves the fake hardware unlinked and defaults unchanged" hw_untouched after-restart
+check "default metadata unchanged after the restart" pwh_ok metadata-restart metadata --expect "$CASE_OUT/default-metadata-before.json"
 daemon_stop
 check "no Mixyard nodes or links after the second SIGTERM" pwh_ok no-owned-final assert-no-owned --wait 5
 pw-dump | python3 -c 'import json,sys; print("\n".join(sorted(str((o.get("info") or {}).get("props",{}).get("node.name")) for o in json.load(sys.stdin) if o.get("type")=="PipeWire:Interface:Node")))' > "$CASE_OUT/final-nodes.txt"
