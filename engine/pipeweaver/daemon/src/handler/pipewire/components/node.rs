@@ -547,9 +547,29 @@ impl NodeManagementLocal for PipewireManager {
     async fn node_remove_physical_source(&mut self, id: Ulid, profile_remove: bool) -> Result<()> {
         // So this ID represents the filter attached to one or more physical nodes, so
         // we need to first make sure nothing is connected, and if it is, remove it.
-        if let Some(devices) = self.physical_source.get(&id) {
-            for device in devices.clone() {
-                self.link_remove_unmanaged_to_filter(device, id).await?;
+        // Mixyard: an attached device feeds this node through a capture bridge (see
+        // physical.rs); unlink the bridge, and remove it once no node uses the device any more,
+        // so deleting the last node that uses a microphone releases the microphone.
+        if let Some(devices) = self.physical_source.get(&id).cloned() {
+            for device in devices {
+                if let Some(&(input, output)) = self.bridged_filters.get(&device) {
+                    self.link_remove_filter_to_filter(output, id).await?;
+                    if let Some(users) = self.physical_source.get_mut(&id) {
+                        users.retain(|&d| d != device);
+                    }
+                    if !self
+                        .physical_source
+                        .values()
+                        .flatten()
+                        .any(|&d| d == device)
+                    {
+                        self.bridged_filters.remove(&device);
+                        self.filter_remove(input).await?;
+                        self.filter_remove(output).await?;
+                    }
+                } else {
+                    self.link_remove_unmanaged_to_filter(device, id).await?;
+                }
             }
         }
 
