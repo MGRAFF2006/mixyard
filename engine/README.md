@@ -33,13 +33,15 @@ What differs from upstream at runtime:
   data inside the filter, not links. Profiles are version 2; an A/B profile
   migrates on first start and is kept as `<profile>.ab-backup`
   ([decision](../docs/foundation-decision.md#mix-matrix-one-engine-filter-for-all-mixes-2026-12-11)).
-- **Names:** nodes `mixyard_<name>` ("Mixyard <name>"), application id
+- **Names:** nodes `mixyard_<name>` ("Mixyard <name>"), filter and
+  microphone-bridge nodes `mixyard.<filter>`, application id
   `io.mixyard.daemon`, config and logs in `~/.config/mixyard-daemon` and
   `~/.local/share/mixyard-daemon`.
 - **Control API:** `http://127.0.0.1:6498`, loopback only, with no option to
   change that. Requests need `Host: 127.0.0.1:6498` (not `localhost`, which
   can resolve to another program on `::1`) and, if they carry an `Origin`,
-  exactly `http://127.0.0.1:6498`. Responses forbid framing. The Vite dev
+  exactly `http://127.0.0.1:6498`; a repeated `Host` or `Origin` is
+  rejected. Responses forbid framing. The Vite dev
   server (`npm run dev`) is a different origin, so its commands are rejected:
   build the UI into the daemon instead.
 - **Local socket:** `$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket`, directory

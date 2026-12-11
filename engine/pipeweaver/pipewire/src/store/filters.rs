@@ -62,7 +62,7 @@ impl Store {
 
         debug!(
             "[{}] Attempting to Create Filter '{}'",
-            props.filter_id, props.filter_name
+            props.filter_id, node_name
         );
         let filter = FilterRc::new(core.clone(), &node_name, properties)
             .map_err(|e| anyhow!("Unable to Create Filter: {}", e))?;

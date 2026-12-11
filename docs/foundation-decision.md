@@ -172,7 +172,7 @@ before the matrix, so the latency case measures from the source node.
   daemon serves.
 - **Upstream has no consent, arming or foreign-link policing.** This fork starts
   with no real devices, forgets attachments to real devices when the daemon
-  restarts, never changes the default sink or source, and does not move
+  restarts, never writes the default sink or source, and does not move
   application streams (users pick a Mixyard device in their system's sound
   settings). Consent, arming and foreign-link
   policing follow in separate PRs.

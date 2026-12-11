@@ -3,7 +3,9 @@
 //! A profile that exists but cannot be read is moved aside before the daemon starts from the
 //! default profile, so a later save cannot overwrite the user's routing. Saves write a synced
 //! temporary file and rename it over the old one, so an interrupted save leaves either the old or
-//! the new profile on disk.
+//! the new profile on disk. A crash during a save can leave a `<profile>.tmp-<pid>-<n>` file
+//! behind; nothing removes it automatically. A profile that is a symlink is replaced by a regular
+//! file on the first save; the file it pointed to is left as it was.
 //!
 //! A profile from before the mix matrix (A/B mixes) is kept once as `<file>.ab-backup` and
 //! migrated; the caller saves the result so the old file is only ever read once. The backup is
@@ -220,27 +222,13 @@ fn keep_unreadable(path: &Path) -> Result<PathBuf> {
 
 /// Writes `profile` to `path` through a synced temporary file renamed over the old one.
 pub fn write_profile(path: &Path, profile: &Profile) -> Result<()> {
-    let mut tmp = path.to_path_buf();
-    tmp.set_extension("tmp");
-
-    // A fresh file every time: create_new (O_EXCL) never follows a symlink left at `tmp`.
-    match fs::remove_file(&tmp) {
-        Ok(()) => {}
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => return Err(e).with_context(|| format!("removing {:?}", tmp)),
+    let (file, tmp) = create_temporary(path)?;
+    if let Err(e) = write_and_rename(file, &tmp, path, profile) {
+        // The temporary file was created by this call (create_new), so removing it is safe.
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
     }
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .with_context(|| format!("creating {:?}", tmp))?;
-    serde_json::to_writer_pretty(&file, profile)?;
-    file.sync_all()?;
-    drop(file);
 
-    // rename() replaces the old file in one step; never remove it first.
-    fs::rename(&tmp, path).with_context(|| format!("renaming {:?} to {:?}", tmp, path))?;
     let dir = path.parent().filter(|p| !p.as_os_str().is_empty());
     if let Some(Err(e)) = dir.map(|d| File::open(d).and_then(|d| d.sync_all())) {
         warn!("[Profile] Unable to sync the profile directory: {}", e);
@@ -248,6 +236,39 @@ pub fn write_profile(path: &Path, profile: &Profile) -> Result<()> {
 
     info!("[Profile] Saved");
     Ok(())
+}
+
+fn write_and_rename(file: File, tmp: &Path, path: &Path, profile: &Profile) -> Result<()> {
+    serde_json::to_writer_pretty(&file, profile)?;
+    file.sync_all()?;
+    drop(file);
+    // rename() replaces the old file in one step; never remove it first.
+    fs::rename(tmp, path).with_context(|| format!("renaming {:?} to {:?}", tmp, path))
+}
+
+/// Creates a new temporary file next to `path`. create_new (O_EXCL) never follows a symlink and
+/// never reuses an existing name, and nothing that already exists is removed: whatever is at a
+/// name this would like to use (a leftover file, or something a symlinked profile points to)
+/// stays as it is.
+fn create_temporary(path: &Path) -> Result<(File, PathBuf)> {
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("profile");
+    for n in 0..100 {
+        let tmp = path.with_file_name(format!("{name}.tmp-{}-{n}", std::process::id()));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+        {
+            Ok(file) => return Ok((file, tmp)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).with_context(|| format!("creating {:?}", tmp)),
+        }
+    }
+    bail!("no free temporary name next to {:?}", path)
 }
 
 #[cfg(test)]
@@ -362,16 +383,62 @@ mod tests {
     }
 
     #[test]
-    fn a_symlink_at_the_temporary_path_is_not_followed() {
+    fn saving_neither_follows_nor_removes_what_is_at_a_temporary_name() {
         let dir = scratch_dir("tmplink");
         let path = dir.join("mixyard-profile.json");
+        let tmp = |n: u32| {
+            dir.join(format!(
+                "mixyard-profile.json.tmp-{}-{n}",
+                std::process::id()
+            ))
+        };
         let other = dir.join("other.json");
         fs::write(&other, b"keep me").unwrap();
-        std::os::unix::fs::symlink(&other, dir.join("mixyard-profile.tmp")).unwrap();
+        fs::write(tmp(0), b"leftover").unwrap();
+        std::os::unix::fs::symlink(&other, tmp(1)).unwrap();
 
         write_profile(&path, &Profile::base_settings()).unwrap();
+        assert_eq!(fs::read(tmp(0)).unwrap(), b"leftover");
+        assert_eq!(fs::read_link(tmp(1)).unwrap(), other);
         assert_eq!(fs::read(&other).unwrap(), b"keep me");
         assert!(read_profile(&path).is_ok());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_symlinked_unreadable_profile_survives_the_next_save() {
+        // The profile is a symlink to a file next to it that cannot be parsed. Keeping the
+        // profile keeps the symlink; the save afterwards must leave the file it points to alone.
+        let dir = scratch_dir("symlinked");
+        let path = dir.join("mixyard-profile.json");
+        let target = dir.join("mixyard-profile.tmp");
+        fs::write(&target, b"{ not json").unwrap();
+        std::os::unix::fs::symlink("mixyard-profile.tmp", &path).unwrap();
+
+        let profile = read_profile(&path).unwrap();
+        write_profile(&path, &profile).unwrap();
+
+        let kept: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().contains(".unreadable-"))
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(fs::read(&kept[0]).unwrap(), b"{ not json");
+        assert_eq!(fs::read(&target).unwrap(), b"{ not json");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_save_leaves_the_profile_and_no_temporary_file() {
+        let dir = scratch_dir("failed");
+        let path = dir.join("mixyard-profile.json");
+        // rename() cannot replace a directory with a file, even for root.
+        fs::create_dir(&path).unwrap();
+
+        assert!(write_profile(&path, &Profile::base_settings()).is_err());
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(&dir).unwrap();
     }
 

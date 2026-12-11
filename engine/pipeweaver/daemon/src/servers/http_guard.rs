@@ -13,6 +13,9 @@
 //!   cannot send commands or open the status/meter sockets. Non-browser clients (the CLI's
 //!   `--use-http`, curl) send no `Origin`.
 //!
+//! A request with more than one `Host` or more than one `Origin` field is rejected: only one
+//! value could be checked, and a server or proxy behind it might act on another.
+//!
 //! Every response also forbids framing (`frame-ancestors 'none'`, `X-Frame-Options: DENY`): a
 //! foreign page that embeds the UI could otherwise trick the user into clicking its controls,
 //! and those requests would carry the UI's own origin.
@@ -32,6 +35,7 @@ const OWN_HOST: &str = "127.0.0.1";
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Rejection {
     MissingHost,
+    RepeatedHeader,
     ForeignHost,
     ForeignOrigin,
 }
@@ -40,6 +44,7 @@ impl Rejection {
     fn message(&self) -> &'static str {
         match self {
             Rejection::MissingHost => "Forbidden: missing Host header",
+            Rejection::RepeatedHeader => "Forbidden: repeated Host or Origin header",
             Rejection::ForeignHost => "Forbidden: this API only answers to Host 127.0.0.1",
             Rejection::ForeignOrigin => "Forbidden: cross-origin requests are not accepted",
         }
@@ -78,18 +83,29 @@ pub(crate) async fn loopback_guard(
     req: ServiceRequest,
     next: Next<impl MessageBody + 'static>,
 ) -> Result<ServiceResponse<impl MessageBody>, actix_web::Error> {
-    let header = |name: actix_web::http::header::HeaderName| {
+    let values = |name: actix_web::http::header::HeaderName| {
         req.headers()
-            .get(name)
+            .get_all(name)
             .map(|value| value.to_str().unwrap_or("\u{fffd}"))
+            .collect::<Vec<_>>()
     };
-    if let Err(rejection) = check_request(header(HOST), header(ORIGIN), crate::HTTP_PORT) {
+    let (hosts, origins) = (values(HOST), values(ORIGIN));
+    let verdict = if hosts.len() > 1 || origins.len() > 1 {
+        Err(Rejection::RepeatedHeader)
+    } else {
+        check_request(
+            hosts.first().copied(),
+            origins.first().copied(),
+            crate::HTTP_PORT,
+        )
+    };
+    if let Err(rejection) = verdict {
         warn!(
             "[HTTP] Rejected {} {} (Host {:?}, Origin {:?}): {:?}",
             req.method(),
             req.path(),
-            header(HOST),
-            header(ORIGIN),
+            hosts,
+            origins,
             rejection
         );
         let response = HttpResponse::Forbidden().body(rejection.message());
@@ -201,5 +217,48 @@ mod tests {
             check_request(Some("127.0.0.1:80"), None, PORT),
             Err(Rejection::ForeignHost)
         );
+    }
+
+    #[actix_web::test]
+    async fn the_middleware_rejects_repeated_host_or_origin() {
+        use actix_web::http::StatusCode;
+        use actix_web::middleware::from_fn;
+        use actix_web::{App, test, web};
+
+        let app = test::init_service(
+            App::new()
+                .wrap(from_fn(loopback_guard))
+                .route("/", web::get().to(|| async { "ok" })),
+        )
+        .await;
+        let own = format!("127.0.0.1:{}", crate::HTTP_PORT);
+        let own_origin = format!("http://{own}");
+        let (own, own_origin) = (own.as_str(), own_origin.as_str());
+        let cases: [(&[&str], &[&str], StatusCode); 5] = [
+            (&[own], &[], StatusCode::OK),
+            (&[own], &[own_origin], StatusCode::OK),
+            (&[own, "attacker.example"], &[], StatusCode::FORBIDDEN),
+            (&[own, own], &[], StatusCode::FORBIDDEN),
+            (
+                &[own],
+                &[own_origin, "http://attacker.example"],
+                StatusCode::FORBIDDEN,
+            ),
+        ];
+        for (hosts, origins, expected) in cases {
+            let mut req = test::TestRequest::get().uri("/");
+            for host in hosts {
+                req = req.append_header((HOST, *host));
+            }
+            for origin in origins {
+                req = req.append_header((ORIGIN, *origin));
+            }
+            let response = test::call_service(&app, req.to_request()).await;
+            assert_eq!(
+                response.status(),
+                expected,
+                "Host {hosts:?}, Origin {origins:?}"
+            );
+        }
     }
 }
