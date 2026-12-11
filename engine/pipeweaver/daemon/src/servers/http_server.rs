@@ -1,9 +1,10 @@
 use crate::APP_NAME;
 use crate::handler::packet::{Messenger, handle_packet};
+use crate::servers::http_guard::loopback_guard;
 use actix_cors::Cors;
 use actix_web::dev::ServerHandle;
 use actix_web::http::header::ContentType;
-use actix_web::middleware::Condition;
+use actix_web::middleware::{Condition, from_fn};
 use actix_web::web::Data;
 use actix_web::{App, HttpRequest, HttpResponse, HttpServer, get, post, web};
 use actix_ws::{AggregatedMessage, CloseCode, CloseReason, Session};
@@ -72,6 +73,8 @@ pub async fn spawn_http_server(
             .max_age(300);
         App::new()
             .wrap(Condition::new(settings.cors_enabled, cors))
+            // Registered last, so it runs first: nothing is served to a foreign Host or Origin.
+            .wrap(from_fn(loopback_guard))
             .app_data(Data::new(RwLock::new(AppData {
                 messenger: messenger.clone(),
                 broadcast_tx: broadcast_tx.clone(),

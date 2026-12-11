@@ -7,7 +7,7 @@ use crate::servers::http_server::{MeterEvent, PatchEvent};
 use crate::settings::{check_settings_path, save_settings};
 use crate::stop::Stop;
 use crate::{APP_DAEMON_NAME, APP_ID};
-use crate::{APP_NAME_ID, BACKGROUND_PARAM};
+use crate::{APP_NAME_ID, BACKGROUND_PARAM, UI_URL};
 use anyhow::bail;
 use anyhow::{Result, anyhow};
 use ashpd::desktop::background::Background;
@@ -264,12 +264,12 @@ impl PrimaryWorker {
                                         "Unable to launch UI App: {}, falling back to browser",
                                         e
                                     );
-                                    if let Err(e) = open::that_detached("http://localhost:14565") {
+                                    if let Err(e) = open::that_detached(UI_URL) {
                                         warn!("Unable to open web interface: {}", e);
                                     }
                                 }
                             }
-                        } else if let Err(e) = open::that_detached("http://localhost:14565") {
+                        } else if let Err(e) = open::that_detached(UI_URL) {
                             warn!("Unable to open web interface: {}", e);
                         }
                     }

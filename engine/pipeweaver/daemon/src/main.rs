@@ -44,6 +44,13 @@ const APP_DAEMON_NAME: &str = "mixyard-daemon";
 const APP_DIRS_ID: &str = "mixyard-daemon";
 const ICON: &[u8] = include_bytes!("../resources/icons/mixyard-large.png");
 
+// The control API has no authentication, so it listens on loopback only and there is no option
+// to change that (remote controllers will get a separate read-only status interface). 6498 sits
+// next to the Mixyard web console's 6499 and avoids Pipeweaver's 14565, so both can be installed.
+const HTTP_BIND_ADDRESS: &str = "127.0.0.1";
+const HTTP_PORT: u16 = 6498;
+const UI_URL: &str = "http://127.0.0.1:6498";
+
 #[derive(Parser, Debug)]
 #[command(about, version, author)]
 pub struct Args {
@@ -142,9 +149,9 @@ async fn main() -> Result<()> {
     // Prepare the HTTP Server
     let http_settings = HttpSettings {
         enabled: true,
-        bind_address: "0.0.0.0".to_string(),
+        bind_address: HTTP_BIND_ADDRESS.to_string(),
         cors_enabled: false,
-        port: 14565,
+        port: HTTP_PORT,
     };
 
     let (httpd_tx, httpd_rx) = tokio::sync::oneshot::channel();

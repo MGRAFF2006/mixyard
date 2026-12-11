@@ -282,7 +282,7 @@ function getWebsocketAddress() {
   const wsUrl = new URL("/api/websocket", window.location.href);
 
   if (process.env.NODE_ENV === 'development') {
-    wsUrl.port = "14565";
+    wsUrl.port = "6498";
   }
 
   wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
@@ -296,7 +296,7 @@ function getHTTPAddress() {
 
 export function getBaseHTTPAddress() {
   if (process.env.NODE_ENV === 'development') {
-    return 'http://localhost:14565/'
+    return 'http://127.0.0.1:6498/'
   }
   return '/'
 }

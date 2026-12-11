@@ -14,8 +14,8 @@ pub struct Cli {
     #[arg(long)]
     pub status: bool,
 
-    /// Use HTTP Instead of IPC. Specify base path as the param (defaults to http://localhost:14565)
-    #[arg(long, num_args=0..=1, default_missing_value="http://localhost:14565")]
+    /// Use HTTP Instead of IPC. Specify base path as the param (defaults to http://127.0.0.1:6498)
+    #[arg(long, num_args=0..=1, default_missing_value="http://127.0.0.1:6498")]
     pub use_http: Option<String>,
 
     #[command(subcommand)]
