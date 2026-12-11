@@ -49,15 +49,17 @@ jobs:
         workspaces: engine/pipeweaver
         key: release
     - name: Build daemon and client
-      run: cargo build --locked --release
-    - uses: actions/upload-artifact@v6
+      run: |
+        cargo build --locked --release
+        mkdir -p ../../engine-bin
+        cp target/release/mixyard-daemon target/release/mixyard-client ../../engine-bin/
+    # The audio lanes get the binaries through this run's cache entry, not an
+    # artifact: Mixyard does not publish binaries before its license inventory
+    # (THIRD_PARTY_NOTICES.md) is complete.
+    - uses: actions/cache/save@v6
       with:
-        name: engine-binaries
-        path: |
-          engine/pipeweaver/target/release/mixyard-daemon
-          engine/pipeweaver/target/release/mixyard-client
-        retention-days: 3
-        if-no-files-found: error
+        path: engine-bin
+        key: engine-bin-${{ github.run_id }}
 
   checks:
     name: Engine fmt, clippy and unit tests
@@ -93,10 +95,15 @@ jobs:
       run: cargo test --locked
     - name: LV2 host and Qt wrapper are not built
       run: |
-        if cargo tree --locked -p mixyard-daemon -e normal | grep -i lilv; then
+        # Each probe must succeed and show the daemon before its absence checks count.
+        cargo tree --locked -p mixyard-daemon -e normal > "$RUNNER_TEMP/tree.txt"
+        grep -q '^mixyard-daemon ' "$RUNNER_TEMP/tree.txt"
+        if grep -i lilv "$RUNNER_TEMP/tree.txt"; then
           echo "the daemon links the LV2 host (lilv) by default" >&2; exit 1
         fi
-        if cargo metadata --locked --no-deps --format-version 1 | grep -q '"name":"pipeweaver-app"'; then
+        cargo metadata --locked --no-deps --format-version 1 > "$RUNNER_TEMP/metadata.json"
+        jq -e '[.packages[].name] | index("mixyard-daemon")' "$RUNNER_TEMP/metadata.json" > /dev/null
+        if jq -e '[.packages[].name] | index("pipeweaver-app")' "$RUNNER_TEMP/metadata.json" > /dev/null; then
           echo "the Qt wrapper (app/) is a workspace member" >&2; exit 1
         fi
     - name: A failing npm step fails the daemon build
@@ -118,16 +125,17 @@ jobs:
     timeout-minutes: 15
     steps:
     - uses: actions/checkout@v7
-    - uses: actions/download-artifact@v7
+    - uses: actions/cache/restore@v6
       with:
-        name: engine-binaries
         path: engine-bin
-    - run: chmod +x engine-bin/*
+        key: engine-bin-${{ github.run_id }}
+        fail-on-cache-miss: true
     - run: tests/linux-audio/install-deps.sh
     - name: Audio acceptance suite
       run: tests/linux-audio/run.sh --bin engine-bin --out linux-audio-out --seconds "$CAPTURE_SECONDS"
+    # Captures are kept on failure and after a dropout retry (RETRIED marker).
     - uses: actions/upload-artifact@v6
-      if: failure()
+      if: failure() || hashFiles('linux-audio-out/RETRIED') != ''
       with:
         name: linux-audio-pipewire-1-0
         # The test tones are regenerated on every run; leave them out (captures stay).
@@ -145,16 +153,19 @@ jobs:
     timeout-minutes: 15
     steps:
     - uses: actions/checkout@v7
-    - uses: actions/download-artifact@v7
+    # The cache entry is zstd-compressed; without zstd the restore would not find it.
+    - run: apt-get -o Acquire::Retries=5 update && apt-get -o Acquire::Retries=5 install -y --no-install-recommends zstd
+    - uses: actions/cache/restore@v6
       with:
-        name: engine-binaries
         path: engine-bin
-    - run: chmod +x engine-bin/*
+        key: engine-bin-${{ github.run_id }}
+        fail-on-cache-miss: true
     - run: tests/linux-audio/install-deps.sh
     - name: Audio acceptance suite
       run: tests/linux-audio/run.sh --bin engine-bin --out linux-audio-out --seconds "$CAPTURE_SECONDS"
+    # Captures are kept on failure and after a dropout retry (RETRIED marker).
     - uses: actions/upload-artifact@v6
-      if: failure()
+      if: failure() || hashFiles('linux-audio-out/RETRIED') != ''
       with:
         name: linux-audio-pipewire-1-4
         # The test tones are regenerated on every run; leave them out (captures stay).
