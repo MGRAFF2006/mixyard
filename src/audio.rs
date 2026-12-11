@@ -9,6 +9,18 @@ use crate::{plan, AudioFormat, Config, Inventory, Plan, ResolutionStatus};
 pub mod clock;
 pub mod pcm;
 
+/// Write every 4 KiB page of `buffer` once (its own value back, through a
+/// volatile write the compiler keeps), so lazily mapped zeroed memory is
+/// resident before a real-time thread uses it.
+pub fn touch_pages<T: Copy>(buffer: &mut [T]) {
+    let step = (4096 / std::mem::size_of::<T>().max(1)).max(1);
+    for index in (0..buffer.len()).step_by(step) {
+        let slot: *mut T = &mut buffer[index];
+        // SAFETY: `slot` points to an initialized element of `buffer`.
+        unsafe { slot.write_volatile(slot.read()) };
+    }
+}
+
 mod sealed {
     pub trait Sealed {}
     impl Sealed for f32 {}
@@ -509,13 +521,20 @@ impl<S: Sample> TypedProcessor<S> {
                 "audio-core: render storage exceeds caller budget/addressable allocation".into(),
             );
         }
-        let buffer = |format: AudioFormat| Buffer {
-            format,
-            samples: vec![S::from_f64(0.0); limits.max_frames * format.channels as usize],
+        // Pages are touched here so the first render, often on a real-time
+        // thread, takes no page faults on freshly zeroed storage.
+        let buffer = |format: AudioFormat| {
+            let mut samples = vec![S::from_f64(0.0); limits.max_frames * format.channels as usize];
+            touch_pages(&mut samples);
+            Buffer { format, samples }
         };
         let accumulators = mix_formats
             .iter()
-            .map(|f| vec![0.0; limits.max_frames * f.channels as usize])
+            .map(|f| {
+                let mut samples = vec![0.0; limits.max_frames * f.channels as usize];
+                touch_pages(&mut samples);
+                samples
+            })
             .collect();
         let initialized = vec![false; plan.mixes.len()];
         Ok(Self {

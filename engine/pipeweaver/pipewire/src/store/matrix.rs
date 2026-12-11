@@ -101,7 +101,8 @@ pub(crate) struct ManagedMatrix {
     ready_sender: Option<Sender<()>>,
 
     // Dropped in Drop below: the filter is disconnected first, so the data
-    // thread no longer runs the process callback the listener owns.
+    // thread no longer runs the process callback the listener owns (leaked if
+    // the disconnect fails).
     listener: Option<FilterListener<()>>,
     filter: FilterRc,
 }
@@ -112,7 +113,14 @@ impl Drop for ManagedMatrix {
         // invoke on it), so the callback is not running and will not run when
         // the listener, with the Rt and its cores, is freed.
         if let Err(e) = self.filter.disconnect() {
-            warn!("[{}] Matrix disconnect failed: {e}", self.id);
+            // The callback may still run: leak its state rather than free it
+            // under the data thread.
+            warn!(
+                "[{}] Matrix disconnect failed, leaking its state: {e}",
+                self.id
+            );
+            std::mem::forget(self.listener.take());
+            return;
         }
         self.listener.take();
     }

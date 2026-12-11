@@ -338,19 +338,19 @@ fn every_input_port_is_read_once_per_cycle() {
 
 /// Links may reach new ports only once the callback renders with them.
 #[test]
-fn new_ports_are_live_once_the_callback_adopts_them() {
+fn new_ports_settle_once_the_callback_adopts_them() {
     let (mut control, mut rt) = matrix(1, 1);
     let mut io = Io::new(2, 1, FRAMES);
     control.tick().unwrap();
-    assert!(!control.ports_live(), "published, not yet adopted");
+    assert!(!control.settled(), "published, not yet adopted");
     rt.process(RATE, FRAMES, &mut io);
-    assert!(control.ports_live());
+    assert!(control.settled());
     control.set_input_ports(1, [2, 3]);
-    assert!(!control.ports_live(), "registered, not yet published");
+    assert!(!control.settled(), "registered, not yet published");
     control.tick().unwrap();
-    assert!(!control.ports_live(), "published, not yet adopted");
+    assert!(!control.settled(), "published, not yet adopted");
     rt.process(RATE, FRAMES, &mut io);
-    assert!(control.ports_live());
+    assert!(control.settled());
     assert_eq!(io.reads, [2, 2, 1, 1]);
 }
 

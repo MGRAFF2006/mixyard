@@ -349,7 +349,7 @@ impl<P: Clone> Core<P> {
             sources.push(CoreSource {
                 slot: slot as usize,
                 plan,
-                scratch: vec![0.0; MAX_FRAMES * CHANNELS],
+                scratch: prefaulted(vec![0.0; MAX_FRAMES * CHANNELS]),
             });
         }
         let mut mix_slot_of_plan = vec![0; spec.mixes.len()];
@@ -733,13 +733,6 @@ impl<P: Clone> Control<P> {
         &self.shared
     }
 
-    /// Whether the callback renders with every port registered so far: only
-    /// then may links reach new ports, because a linked input port the
-    /// callback does not read every cycle starves.
-    pub fn ports_live(&self) -> bool {
-        !self.ports_changed && self.shared.adopted.load(Ordering::Acquire) == self.generation
-    }
-
     /// Whether everything desired has gone out to the callback: every port,
     /// the desired topology at the current rate, and every gain. False while a
     /// full ring holds something back for [`Control::tick`].
@@ -792,10 +785,16 @@ impl<P: Clone> Control<P> {
     /// Make `spec` the desired matrix. Gain-only changes become ramped commands;
     /// anything else publishes a newly compiled core. Nothing is lost when a
     /// ring is full: [`Control::tick`] retries.
+    /// A spec that validates but does not compile is refused and the previous
+    /// one stays desired, so [`Control::tick`] does not retry it forever.
     pub fn apply(&mut self, spec: Spec) -> Result<(), String> {
         spec.validate()?;
-        self.desired = spec;
-        self.publish()
+        let previous = std::mem::replace(&mut self.desired, spec);
+        let result = self.publish();
+        if result.is_err() {
+            self.desired = previous;
+        }
+        result
     }
 
     /// Housekeeping on the main loop: free returned cores, follow a graph rate
@@ -869,6 +868,13 @@ fn set_slot<P>(list: &mut Vec<Option<[P; 2]>>, slot: Slot, ports: [P; 2]) {
         list.resize_with(slot + 1, || None);
     }
     list[slot] = Some(ports);
+}
+
+/// Write every page of a fresh zeroed buffer once, on the main loop, so the
+/// audio thread's first cycle with a new core takes no page faults.
+fn prefaulted(mut buffer: Vec<f32>) -> Vec<f32> {
+    mixyard::audio::touch_pages(&mut buffer);
+    buffer
 }
 
 /// Linear gain of a send level in dB: −90 dB and below is silence.
