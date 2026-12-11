@@ -30,19 +30,21 @@ What differs from upstream at runtime:
   `~/.local/share/mixyard-daemon`.
 - **Control API:** `http://127.0.0.1:6498`, loopback only, with no option to
   change that. Requests need a loopback `Host` and, if they carry an `Origin`,
-  exactly `http://` plus that `Host`. The Vite dev server (`npm run dev`) is a different
-  origin, so its commands are rejected: build the UI into the daemon instead.
+  exactly `http://` plus that `Host`. Responses forbid framing. The Vite dev
+  server (`npm run dev`) is a different origin, so its commands are rejected:
+  build the UI into the daemon instead.
 - **Local socket:** `$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket`, directory
   0700 and socket 0600. Daemon and client refuse a runtime directory that is a
-  symlink, belongs to another user or is accessible to others.
+  symlink, belongs to another user or is accessible to others, or that lies
+  below a directory other users can change.
 - **Real devices:** the first-start layout has none; attachments to real
   devices last for one daemon session (an engine reset keeps them, a daemon
   restart drops them); the daemon never changes the default sink or source.
-- **Applications:** none are pre-assigned (upstream moved browsers into
-  Browser). The daemon moves an application's stream only after you assign
-  it in the running session, by writing that stream's target into PipeWire's
-  `default` metadata, as any mixer does. Assignments are dropped when the
-  daemon restarts, like device attachments.
+- **Applications:** the daemon does not move application streams. Upstream
+  did so by writing each stream's target into PipeWire's `default` metadata,
+  which WirePlumber remembers across restarts. Choose a Mixyard device as an
+  application's output in your system's sound settings instead. The UI's
+  application assignment returns an error.
 - **Default selection:** Mixyard nodes have the lowest `priority.session`, so
   WirePlumber prefers any other sink or source. With no other device at all,
   WirePlumber may still fall back to a Mixyard node.

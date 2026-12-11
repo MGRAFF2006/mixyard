@@ -35,6 +35,8 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       real sinks that Mixyard did not create are removed. The old contract in
       the [`archive/pre-pipeweaver-2026-12-11/main`](https://github.com/MGRAFF2006/mixyard/blob/archive/pre-pipeweaver-2026-12-11/main/docs/linux-preview.md)
       tag is the starting point.
+- [ ] Moving applications into Mixyard devices from Mixyard's UI, without
+      leaving targets that WirePlumber restores after Mixyard restarts.
 - [ ] More than two mixes.
 - [ ] Finer gain with smoothing, including boost.
 - [ ] Access token for the control API, so other local users cannot use it.
