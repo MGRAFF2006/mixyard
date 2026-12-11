@@ -2068,7 +2068,6 @@ dependencies = [
  "strum",
  "tokio",
  "ulid",
- "which",
 ]
 
 [[package]]
@@ -2081,6 +2080,7 @@ dependencies = [
  "futures",
  "interprocess",
  "json-patch",
+ "libc",
  "maybe-async",
  "mixyard-engine-profile",
  "mixyard-engine-shared",
@@ -3487,15 +3487,6 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "which"
-version = "8.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48d7cd18d4acb58fb3cdfe9ea54e6cd96a4e7d4cc45c56338b236e82dad47248"
-dependencies = [
- "libc",
 ]
 
 [[package]]

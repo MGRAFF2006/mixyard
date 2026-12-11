@@ -4,19 +4,62 @@
 //! the daemon may reach it. It lives in a `mixyard-daemon/` directory inside `$XDG_RUNTIME_DIR`
 //! (per user, mode 0700 by the XDG spec); the daemon also keeps that directory at 0700 and the
 //! socket at 0600. There is deliberately no fallback to a shared directory such as /tmp.
+//!
+//! The runtime directory itself is checked before use, by the daemon and the client alike: it
+//! must be a real directory (not a symlink), owned by the current user, with no group or other
+//! permissions. Otherwise another user could replace path components between the daemon's
+//! checks and its bind, or plant a socket for the client to talk to.
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 
 /// Directory, below the runtime directory, that holds the socket.
 pub const SOCKET_DIR_NAME: &str = "mixyard-daemon";
 /// Socket file name inside [`SOCKET_DIR_NAME`].
 pub const SOCKET_FILE_NAME: &str = "daemon.socket";
 
-/// The socket path for this user, from `$XDG_RUNTIME_DIR`.
+/// The socket path for this user, from `$XDG_RUNTIME_DIR`, after checking that the runtime
+/// directory is private to this user.
 pub fn socket_path() -> Result<PathBuf> {
-    socket_path_in(std::env::var_os("XDG_RUNTIME_DIR"))
+    let path = socket_path_in(std::env::var_os("XDG_RUNTIME_DIR"))?;
+    if let Some(runtime_dir) = path.parent().and_then(Path::parent) {
+        check_private_dir(runtime_dir, current_euid())?;
+    }
+    Ok(path)
+}
+
+fn current_euid() -> u32 {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+/// Fail unless `dir` is a real directory owned by `uid` with no group or other permissions.
+pub fn check_private_dir(dir: &Path, uid: u32) -> Result<()> {
+    let meta = std::fs::symlink_metadata(dir)
+        .with_context(|| format!("Cannot inspect runtime directory {}", dir.display()))?;
+    if meta.file_type().is_symlink() {
+        bail!("Runtime directory {} is a symlink", dir.display());
+    }
+    if !meta.is_dir() {
+        bail!("Runtime directory {} is not a directory", dir.display());
+    }
+    if meta.uid() != uid {
+        bail!(
+            "Runtime directory {} is owned by uid {}, not by this user ({uid})",
+            dir.display(),
+            meta.uid()
+        );
+    }
+    if meta.mode() & 0o077 != 0 {
+        bail!(
+            "Runtime directory {} has mode {:o}; it must not be accessible to other users (0700)",
+            dir.display(),
+            meta.mode() & 0o777
+        );
+    }
+    Ok(())
 }
 
 fn socket_path_in(runtime_dir: Option<OsString>) -> Result<PathBuf> {
@@ -53,5 +96,41 @@ mod tests {
         assert!(socket_path_in(None).is_err());
         assert!(socket_path_in(Some("".into())).is_err());
         assert!(socket_path_in(Some("run/user/1000".into())).is_err());
+    }
+
+    #[test]
+    fn runtime_dir_must_be_private_to_this_user() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let base = std::env::temp_dir().join(format!("mixyard-ipc-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir(&base).unwrap();
+        let uid = current_euid();
+        let dir = base.join("run");
+        std::fs::create_dir(&dir).unwrap();
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(check_private_dir(&dir, uid).is_ok());
+        // Somebody else's directory.
+        assert!(check_private_dir(&dir, uid.wrapping_add(1)).is_err());
+
+        for mode in [0o750, 0o705, 0o777, 0o1777] {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert!(check_private_dir(&dir, uid).is_err(), "{mode:o}");
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        // A symlink to a private directory is still refused: the link can be swapped.
+        let link = base.join("link");
+        symlink(&dir, &link).unwrap();
+        assert!(check_private_dir(&link, uid).is_err());
+
+        // A file or a missing path is not a runtime directory.
+        let file = base.join("file");
+        std::fs::write(&file, b"").unwrap();
+        assert!(check_private_dir(&file, uid).is_err());
+        assert!(check_private_dir(&base.join("missing"), uid).is_err());
+
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

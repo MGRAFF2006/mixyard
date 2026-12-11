@@ -19,7 +19,7 @@ async = ["dep:async-trait"]
 
 # Local-socket IPC transport. Meaningless on wasm32 (no filesystem, no unix sockets/
 # named pipes) so it's opt-out-able independently of `async`/`sync`.
-ipc = ["dep:interprocess"]
+ipc = ["dep:interprocess", "dep:libc"]
 
 # ipc's async backend specifically. Split out from `async` because this is the one
 # that actually pulls in tokio's "net" feature via interprocess/tokio, which is what
@@ -38,6 +38,7 @@ anyhow = { workspace = true }
 serde = { workspace = true }
 json-patch = { workspace = true }
 interprocess = { workspace = true, optional = true }
+libc = { version = "0.2", optional = true }
 ulid = { workspace = true }
 
 enum-map = { workspace = true }
