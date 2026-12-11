@@ -347,6 +347,9 @@ pub struct TypedProcessor<S: Sample> {
     /// The last render's frames have not yet advanced the gain ramps. Deferred
     /// so the optional post-mix stage re-renders outputs with the same gains.
     levels_pending: bool,
+    /// Frames possibly non-zero in mix/output/accumulator storage. Clearing
+    /// only this prefix keeps "no previous PCM is retained" at O(frames).
+    dirty_frames: usize,
 }
 
 /// Backwards-compatible Float32 input, mix and output storage.
@@ -520,6 +523,7 @@ impl<S: Sample> TypedProcessor<S> {
             initialized,
             mix_stage_open: false,
             levels_pending: false,
+            dirty_frames: 0,
         })
     }
 
@@ -689,7 +693,8 @@ impl<S: Sample> TypedProcessor<S> {
             }
         }
         for buffer in &mut self.output_buffers {
-            buffer.samples.fill(S::from_f64(0.0));
+            let n = (self.dirty_frames * buffer.format.channels as usize).min(buffer.samples.len());
+            buffer.samples[..n].fill(S::from_f64(0.0));
         }
         self.render_outputs()
     }
@@ -720,8 +725,8 @@ impl<S: Sample> TypedProcessor<S> {
     /// source; unresolved sources require None. Validate *all* supplied samples,
     /// even muted/unrouted sources, before producing any audible result.
     ///
-    /// Every call clears all storage, including unused tails. On Err, every mix
-    /// and output is silence and frames() == min(requested, max_frames). Never
+    /// Every call clears all frames the previous call wrote (tails beyond them
+    /// are never written, so they stay zero). On Err, every mix and output is silence and frames() == min(requested, max_frames). Never
     /// submit a failed block as successful audio. No previous PCM is retained.
     pub fn render(
         &mut self,
@@ -739,6 +744,7 @@ impl<S: Sample> TypedProcessor<S> {
         self.settle_levels();
         self.frames = frames.min(self.max_frames);
         self.clear_storage();
+        self.dirty_frames = self.frames;
         let result = self.render_block(frames, &inputs);
         if result.is_err() {
             self.clear_storage();
@@ -750,16 +756,21 @@ impl<S: Sample> TypedProcessor<S> {
     }
 
     fn clear_storage(&mut self) {
+        let frames = self.dirty_frames;
         for mix in &mut self.mixes {
-            mix.samples.fill(S::from_f64(0.0));
+            let n = (frames * mix.format.channels as usize).min(mix.samples.len());
+            mix.samples[..n].fill(S::from_f64(0.0));
         }
         for output in &mut self.output_buffers {
-            output.samples.fill(S::from_f64(0.0));
+            let n = (frames * output.format.channels as usize).min(output.samples.len());
+            output.samples[..n].fill(S::from_f64(0.0));
         }
-        for accumulator in &mut self.accumulators {
-            accumulator.fill(0.0);
+        for (accumulator, mix) in self.accumulators.iter_mut().zip(&self.mixes) {
+            let n = (frames * mix.format.channels as usize).min(accumulator.len());
+            accumulator[..n].fill(0.0);
         }
         self.initialized.fill(false);
+        self.dirty_frames = 0;
     }
 
     fn render_block(
@@ -798,6 +809,23 @@ impl<S: Sample> TypedProcessor<S> {
             };
             let channels = self.mixes[send.mix].format.channels as usize;
             let accumulator = &mut self.accumulators[send.mix];
+            // Fast path, bit-identical to the generic loop: steady gain, stereo
+            // in and out. Same multiply then add (or assign for the first send).
+            if let (Some(gain), Mapping::Stereo, 2) = (steady, send.mapping, channels) {
+                let src = &input.samples[..frames * 2];
+                let dst = &mut accumulator[..frames * 2];
+                if self.initialized[send.mix] {
+                    for (d, s) in dst.iter_mut().zip(src) {
+                        *d += s.widen() * gain;
+                    }
+                } else {
+                    for (d, s) in dst.iter_mut().zip(src) {
+                        *d = s.widen() * gain;
+                    }
+                }
+                self.initialized[send.mix] = true;
+                continue;
+            }
             for frame in 0..frames {
                 let gain = steady.unwrap_or_else(|| send.level.at(frame));
                 for channel in 0..channels {

@@ -908,10 +908,9 @@ fn settled_live_levels_equal_a_fresh_admission_of_the_same_config() {
 fn control_rejections_are_atomic_and_leave_levels_unchanged() {
     let host = create(fixture());
     for (request, code) in [
-        (send("shared", "call", 1.5, false), MX_POLICY),
+        // Sends boost up to +12 dB (about 3.98), not beyond.
+        (send("shared", "call", 4.0, false), MX_POLICY),
         (send("shared", "call", -0.1, false), MX_POLICY),
-        // record: shared 0.5 + return 0.6 > headroom 1.
-        (send("return", "record", 0.6, false), MX_POLICY),
         (
             json!({"mixes":[{"mix":"record","gain":2.0,"mute":false}]}),
             MX_POLICY,
@@ -995,10 +994,15 @@ fn control_rejections_are_atomic_and_leave_levels_unchanged() {
     assert_eq!(run(&host, 0, &inputs(&data, stamp(0))), MX_OK);
     assert_eq!(output(&host, 0), [0.4, -0.4, 0.8, -0.8]);
     assert_eq!(applied(&host), (0, 0));
-    // Raising return alone breaks headroom; moving both sends together does not.
+    // A batch moves several sends together.
     let swap = json!({"sends":[{"source":"shared","mix":"record","gain":0.3,"mute":false},
                                {"source":"return","mix":"record","gain":0.7,"mute":false}]});
     assert_eq!(control(&host, swap).0, MX_OK);
+    // A boost whose summed peak exceeds full scale is accepted (a plan warning only).
+    assert_eq!(
+        control(&host, send("return", "record", 2.0, false)).0,
+        MX_OK
+    );
 }
 
 #[test]

@@ -35,9 +35,15 @@ export function integer(value: unknown): number {
 function bool(value: unknown) { if (typeof value !== 'boolean') throw new Error('Expected true or false.') }
 function choice(value: unknown, choices: readonly string[]) { if (!choices.includes(string(value))) throw new Error(`Expected ${choices.join(', ')}.`) }
 function optional(v: Raw, key: string, check: (value: unknown) => unknown) { if (v[key] !== undefined) check(v[key]) }
-function level(value: unknown) {
+/** Largest send gain, +12 dB, matching the planner's `MAX_SEND_GAIN`. Mix
+ * masters and outputs attenuate only (max 1). */
+export const MAX_SEND_GAIN = 10 ** (12 / 20)
+function gain(value: unknown, max: number) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > max) throw new Error(max === 1 ? 'Gain must be in 0–1.' : 'Send gain must be between 0 and +12 dB.')
+}
+function level(value: unknown, max = 1) {
   const v = object(value)
-  if (typeof v.gain !== 'number' || !Number.isFinite(v.gain) || v.gain < 0 || v.gain > 1) throw new Error('Gain must be in 0–1.')
+  gain(v.gain, max)
   optional(v, 'mute', bool)
 }
 function selector(value: unknown) {
@@ -72,7 +78,7 @@ export function readConfig(value: unknown): Config {
     optional(m, 'sampleRateHz', integer); optional(m, 'master', level)
     optional(m, 'excludeGroups', v => array(v).forEach(string))
   }
-  sends.forEach(level)
+  sends.forEach(item => level(item, MAX_SEND_GAIN))
   for (const item of outputs) { const o = object(item); string(o.mix); target(o.target); level(o); optional(o, 'allowMicMonitor', bool) }
   optional(c, 'mediaControls', v => array(v).forEach(item => {
     const p = object(item), policy = object(p.policy); string(p.deviceUid)
@@ -136,9 +142,9 @@ export function readInspection(value: unknown): Inspection {
   for (const key of ['sources', 'mixes', 'sends', 'outputs', 'capacity']) array(v[key]).forEach(object)
   return v as Inspection
 }
-export function setLevel(level: Level, patch: Partial<Pick<Level, 'gain' | 'mute'>>) {
+export function setLevel(level: Level, patch: Partial<Pick<Level, 'gain' | 'mute'>>, max = 1) {
   const next = { ...level, ...patch }; // Validate before touching the draft.
-  if (typeof next.gain !== 'number' || !Number.isFinite(next.gain) || next.gain < 0 || next.gain > 1) throw new Error('Gain must be in 0–1.')
+  gain(next.gain, max)
   if (next.mute !== undefined) bool(next.mute)
   Object.assign(level, patch)
 }

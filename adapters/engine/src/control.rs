@@ -90,11 +90,13 @@ struct ControlRequest {
     outputs: Vec<OutputLevel>,
 }
 
-fn level(gain: f64, mute: bool) -> Result<mixyard::Gain, (i32, String)> {
-    if !gain.is_finite() || !(0.0..=1.0).contains(&gain) {
+/// Sends may boost up to `mixyard::MAX_SEND_GAIN` (+12 dB); mix masters and
+/// output gains attenuate only (`max` 1). The planner re-checks both.
+fn level(gain: f64, mute: bool, max: f64) -> Result<mixyard::Gain, (i32, String)> {
+    if !gain.is_finite() || !(0.0..=max).contains(&gain) {
         return Err((
             MX_POLICY,
-            "control: gain must be finite and in [0,1]".into(),
+            format!("control: gain must be finite and in [0,{max}]"),
         ));
     }
     Ok(mixyard::Gain { gain, mute })
@@ -196,7 +198,7 @@ impl Live {
                         change.source, change.mix
                     ))
                 })?;
-            let level = level(change.gain, change.mute)?;
+            let level = level(change.gain, change.mute, mixyard::MAX_SEND_GAIN)?;
             send.gain = level.gain;
             send.mute = level.mute;
         }
@@ -209,7 +211,7 @@ impl Live {
                 .iter_mut()
                 .find(|mix| mix.id == change.mix)
                 .ok_or_else(|| invalid(format!("control: unknown mix {}", change.mix)))?;
-            mix.master = level(change.gain, change.mute)?;
+            mix.master = level(change.gain, change.mute, 1.0)?;
         }
         for change in &request.outputs {
             if !seen.insert(("output", change.output.as_str(), "")) {
@@ -223,12 +225,13 @@ impl Live {
                 .iter_mut()
                 .find(|output| output.id == change.output)
                 .ok_or_else(|| invalid(format!("control: unknown output {}", change.output)))?;
-            let level = level(change.gain, change.mute)?;
+            let level = level(change.gain, change.mute, 1.0)?;
             output.gain = level.gain;
             output.mute = level.mute;
         }
-        // The same planner that admitted the host: headroom/peak bounds, gain
-        // ranges and consent are checked on the complete resulting state.
+        // The same planner that admitted the host: gain ranges, exclusions and
+        // consent are checked on the complete resulting state. A peak above
+        // full scale is a plan warning, not a rejection.
         let plan = mixyard::plan(&config, &control.inventory).map_err(|e| (MX_POLICY, e))?;
         let (sends, outputs) = targets(&plan, &control.send_ids).map_err(|e| (MX_POLICY, e))?;
         let sequence = control
