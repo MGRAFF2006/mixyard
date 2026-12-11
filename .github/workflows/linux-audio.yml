@@ -37,7 +37,7 @@ jobs:
       run:
         working-directory: engine/pipeweaver
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - name: Install build dependencies
@@ -48,7 +48,7 @@ jobs:
       with:
         toolchain: ${{ env.RUST_TOOLCHAIN }}
         components: rustfmt, clippy
-    - uses: actions/setup-node@v7
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: ${{ env.NODE_VERSION }}
         cache: npm
@@ -93,7 +93,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - &build-deps
@@ -106,7 +106,7 @@ jobs:
       with:
         toolchain: ${{ env.RUST_TOOLCHAIN }}
     - &node
-      uses: actions/setup-node@v7
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: ${{ env.NODE_VERSION }}
         cache: npm
@@ -124,7 +124,7 @@ jobs:
     - name: Audio acceptance suite
       run: tests/linux-audio/run.sh --bin engine/pipeweaver/target/release --out linux-audio-out --seconds "$CAPTURE_SECONDS"
     # Captures are kept on failure and after a dropout retry (RETRIED marker).
-    - uses: actions/upload-artifact@v6
+    - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
       if: failure() || hashFiles('linux-audio-out/RETRIED') != ''
       with:
         name: linux-audio-pipewire-1-0
@@ -140,7 +140,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-    - uses: actions/checkout@v7
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - *build-deps
@@ -161,7 +161,7 @@ jobs:
           -e GITHUB_ACTIONS -e GITHUB_STEP_SUMMARY -e MIXYARD_AUDIO_STRICT -e CAPTURE_SECONDS \
           debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 bash -c 'tests/linux-audio/install-deps.sh &&
             tests/linux-audio/run.sh --bin engine/pipeweaver/target/release --out linux-audio-out --seconds "$CAPTURE_SECONDS"'
-    - uses: actions/upload-artifact@v6
+    - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
       if: failure() || hashFiles('linux-audio-out/RETRIED') != ''
       with:
         name: linux-audio-pipewire-1-4
