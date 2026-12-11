@@ -13,6 +13,8 @@ causes startup to fail with the build instruction. The service never starts or
 stops `mixyard-runtime`, applies audio, captures audio, or changes native routes.
 `audioAvailable` is always false. A disconnected runtime is a normal status
 result, with `connected: false`, `snapshot: null`, and an explanatory error.
+`runtimeAbsent` is true only when nothing is listening (no endpoint or
+connection refused); permission, ownership and timeout failures report false.
 
 Options are `--store DIRECTORY`, `--instance NAME`, `--port PORT`, and
 `--assets DIRECTORY`. Defaults are the existing core profile directory, runtime
@@ -22,6 +24,9 @@ for example `Mixyard web: http://127.0.0.1:6499`. Use that exact URL; `localhost
 and alternate Host values are rejected. No listen-address option exists.
 If the port is already in use (for example by another console), startup exits
 with a message naming the port; choose another with `--port PORT` or `--port 0`.
+`--store` must name a dedicated private directory (Unix mode 0700) or a path
+that does not exist yet; Mixyard then creates it privately. A shared or foreign
+directory stops startup with the reason and, for permissions, a `chmod` hint.
 
 The service uses Hyper for HTTP/1 parsing and framing, Tokio for bounded socket
 work, and the operating system random source for a 256-bit process-lifetime

@@ -50,8 +50,11 @@ def main(probe, runtime, cli, output):
             peer_pid = struct.unpack('i', peer.getsockopt(0, 2, 4))[0]
         assert peer_pid == child.pid, (peer_pid, child.pid)
         status = request('status')
-        assert status['backendAvailable'] is False and status['nativeAudioProof'] == 'unverified'
-        assert all(status[key] is None for key in ['audioRevision', 'appliedRevision', 'desiredRevision'])
+        # macOS has no backend in Linux preview 0.1; legacy fields may be retired (docs/linux-preview.md).
+        assert status['backendAvailable'] is False and status['backend'] == 'unavailable', status
+        assert status.get('nativeAudioProof') in (None, 'unverified'), status
+        assert status.get('audioApplied', False) is False and status.get('audioRevision') is None, status
+        assert all(status[key] is None for key in ['appliedRevision', 'desiredRevision']), status
         return {'runtime_pid': child.pid, 'peer_pid': peer_pid, 'status': status}
     try:
         with output.joinpath('runtime.log').open('w') as log:

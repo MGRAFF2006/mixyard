@@ -123,13 +123,57 @@ def cli_request(cli, instance, command, ready=False):
     return reply
 
 
+SESSION_REASONS = {'idle', 'starting', 'stopped', 'restarting', 'failed', 'buggy-libpipewire',
+                   'unsupported-rate', 'no-session'}
+# The typed client's camelCase keys for endpoint counts.
+COUNT_KEYS = {'ready', 'missing', 'needsConsent', 'disarmed', 'bindingMismatch', 'ambiguous',
+              'unsupportedLayout', 'error'}
+NO_CAPABILITIES = {'apply': False, 'mute': False, 'nativeActionDispatch': False}
+
+
 def assert_unavailable(availability):
-    assert availability['daemonReachable'] is True, availability
-    assert availability['backendAvailable'] is False and availability['backend'] == 'unavailable', availability
-    assert availability['nativeAudioProof'] == 'unverified', availability
-    for revision in ['desiredRevision', 'audioRevision', 'appliedRevision']:
-        assert revision in availability and availability[revision] is None, availability
-    assert availability['capabilities'] == {'apply': False, 'mute': False, 'nativeActionDispatch': False}
+    """Audio is not running: either a backend-less build or the Linux session
+    backend before any audio-apply (docs/linux-preview.md, "Status truth").
+    This harness never applies and has no PipeWire session, so a live shape
+    that claims a running or applied backend is a failure here. Mirrors
+    availabilityProblem in apps/desktop/src/runtime.ts; retired legacy fields
+    may be absent or null."""
+    a = availability
+    assert a['daemonReachable'] is True, a
+    assert a['backendAvailable'] is False, a
+    assert a['appliedRevision'] is None and a.get('audioRevision') is None, a
+    assert a.get('micCaptureActive', False) is False, a
+    # The harness never applies, so nothing can have linked into Mixyard inputs.
+    assert a.get('foreignLinkRemovals', 0) == 0 and type(a.get('foreignLinkRemovals', 0)) is int, a
+    assert a.get('nativeAudioProof') in (None, 'unverified'), a
+    capabilities = NO_CAPABILITIES if a.get('capabilities') is None else a['capabilities']
+    assert isinstance(capabilities, dict) and capabilities.get('nativeActionDispatch') is False, a
+    assert all(type(capabilities.get(key)) is bool for key in NO_CAPABILITIES), a
+    counts = {} if a.get('endpointCounts') is None else a['endpointCounts']
+    assert isinstance(counts, dict) and set(counts) <= COUNT_KEYS, a
+    assert all(type(n) is int and n >= 0 for n in counts.values()), a
+    if a['backend'] == 'unavailable':
+        assert a.get('audioApplied', False) is False, a
+        assert capabilities['apply'] is False and capabilities['mute'] is False, a
+        assert a['desiredRevision'] is None, a
+        assert a.get('backendReason', 'not-available-in-preview') == 'not-available-in-preview', a
+        assert not any(counts.values()), a
+    else:
+        # The shell's own platform is checked in connected_status.
+        assert a['backend'] == 'pipewire-session', a
+        assert a['audioApplied'] is False, a
+        assert a['backendReason'] in SESSION_REASONS, a
+        assert a['desiredRevision'] is None or (type(a['desiredRevision']) is int and a['desiredRevision'] >= 0), a
+
+
+def availability_facts(a):
+    """The diagnostics text the desktop renders for this snapshot (runtime.ts availabilityFacts)."""
+    facts = [f"backendAvailable: {str(a['backendAvailable']).lower()}"]
+    if 'audioRevision' in a:
+        facts.append(f"audioRevision: {json.dumps(a['audioRevision'])}")
+    facts += [f"appliedRevision: {json.dumps(a['appliedRevision'])}",
+              f"desiredRevision: {json.dumps(a['desiredRevision'])}"]
+    return facts
 
 
 def runtime_alive(child, endpoint, cli, instance):
@@ -234,9 +278,12 @@ def connected_status(driver, instance):
     assert event['resync'] is True and event['historyAvailable'] is False
     assert event['lifecycle'] == 'running'
     assert_unavailable(event['availability'])
+    if event['availability']['backend'] == 'pipewire-session':
+        assert status['platform'] == 'linux', status
     wait_for(lambda: driver.script("return document.querySelector('#runtime-status').textContent.toLowerCase().includes('connected · audio unavailable') && document.querySelector('#runtime-detail').textContent.includes('backendAvailable: false')"),
              'connected UI honestly reports unavailable audio backend')
-    assert driver.script("return ['IPC v1', 'snapshot sequence 1', 'backendAvailable: false', 'audioRevision: null', 'appliedRevision: null', 'desiredRevision: null'].every(text => document.querySelector('#runtime-detail').textContent.includes(text))"), 'Versioned snapshot and null revisions must be visible'
+    expected = ['IPC v1', 'snapshot sequence 1', *availability_facts(event['availability'])]
+    assert driver.script(f"return {json.dumps(expected)}.every(text => document.querySelector('#runtime-detail').textContent.includes(text))"), f'Versioned snapshot and revisions must be visible: {expected}'
     assert driver.script("return !document.querySelector('#runtime-status').matches('input, select, textarea, [contenteditable=true]')"), 'Connection status is read-only'
     assert driver.script("return [...document.querySelectorAll('.desktop-toolbar button')].some(e => e.disabled && e.textContent.includes('Audio mute unavailable'))"), 'Connected IPC cannot unlock live audio mute'
     return status

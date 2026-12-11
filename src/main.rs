@@ -105,8 +105,14 @@ fn run(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         3
     } else if command == "plan-media" {
         4
-    } else {
+    } else if matches!(command.to_str(), Some("apply" | "mute" | "native-action")) {
         return Err(CliError::new("unsupported-command", "Command unavailable; apply, mute and native action dispatch remain unavailable. No mutation or media dispatch was attempted.", 2));
+    } else {
+        return Err(CliError::new(
+            "usage",
+            format!("Unknown command {:?}.\n{USAGE}", command.to_string_lossy()),
+            2,
+        ));
     };
     if args.len() != expected {
         return Err(CliError::new("usage", USAGE, 2));
@@ -326,6 +332,41 @@ mod tests {
             assert_eq!(json["schemaVersion"], 2);
             assert_eq!(json["exitCode"], 2);
         }
+    }
+
+    #[test]
+    fn unknown_commands_are_usage_errors_naming_the_command() {
+        let mut output = Vec::new();
+        let error = run(&["frobnicate".into()], &mut output).unwrap_err();
+        assert_eq!(error.code, "usage");
+        assert_eq!(error.exit_code, 2);
+        assert!(error
+            .message
+            .starts_with("Unknown command \"frobnicate\".\nUsage:"));
+        assert!(output.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn status_without_a_runtime_says_none_is_running() {
+        let instance = format!("absent-{}", std::process::id());
+        let mut output = Vec::new();
+        let error = run(
+            &[
+                "status".into(),
+                "--instance".into(),
+                instance.clone().into(),
+            ],
+            &mut output,
+        )
+        .unwrap_err();
+        assert!(
+            error.message.contains(&format!(
+                "No Mixyard runtime is running for instance {instance:?}"
+            )) && error.message.contains("mixyard-runtime serve"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]
