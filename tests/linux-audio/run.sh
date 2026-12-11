@@ -153,7 +153,9 @@ for app in firefox:Firefox chromium:Chromium; do
   name=${app#*:} app=${app%%:*}
   check "fake $app stream carries the keys the daemon matches ($app, $name)" \
     pwh_ok app-$app app-identity harness.app.$app --binary "$app" --name "$name"
-  check "fake $app stream still plays only into harness.app.sink" app_unmoved "$app"
+  # Mixyard links nothing to the stream itself. (A move through stream-target
+  # metadata is caught by the metadata comparison below.)
+  check "fake $app stream is linked only into harness.app.sink" app_unmoved "$app"
 done
 BROWSER_ID=$(node_id Browser)
 curl -s -X POST -H 'Content-Type: application/json' \
@@ -396,6 +398,21 @@ note "== 6. SIGTERM teardown; restart does not re-attach real devices"
 daemon_stop
 check "no Mixyard nodes or links after SIGTERM" pwh_ok no-owned-after-stop assert-no-owned --wait 5
 check "fake hardware unlinked after stop" hw_untouched after-stop
+# Seed an application assignment, as upstream's default profile had, so that
+# the restart checks below must actually clear one.
+PROFILE_FILE="$XDG_CONFIG_HOME/mixyard-daemon/mixyard-profile.json"
+python3 - "$PROFILE_FILE" "$MUSIC_ID" << 'EOF_PY' || fail "could not seed an application assignment"
+import json, sys
+path, target = sys.argv[1], sys.argv[2]
+with open(path) as f:
+    profile = json.load(f)
+profile["application_mapping"]["Source"] = {"firefox": {"Firefox": target}}
+with open(path, "w") as f:
+    json.dump(profile, f)
+EOF_PY
+check "the profile holds the seeded assignment before the restart" python3 -c '
+import json, sys
+sys.exit(not json.load(open(sys.argv[1]))["application_mapping"]["Source"].get("firefox"))' "$PROFILE_FILE"
 daemon_start restart
 for n in mixyard_music mixyard_stream; do wait_node "$n" > /dev/null || fail "$n not restored"; done
 status_json > "$CASE_OUT/restart.status.json"
@@ -408,7 +425,7 @@ p = json.load(open(sys.argv[1]))
 d = p["devices"]
 att = [x for side in ("sources", "targets") for kind in ("physical_devices", "virtual_devices")
        for x in d[side][kind] if x.get("attached_devices") or x.get("attached_port_maps")]
-sys.exit(bool(att) or any(p["application_mapping"].values()))' "$XDG_CONFIG_HOME/mixyard-daemon/mixyard-profile.json"
+sys.exit(bool(att) or any(p["application_mapping"].values()))' "$PROFILE_FILE"
 check "Speakers, Mic and CallSend kept in the profile without attachments" python3 -c '
 import json, sys
 d = json.load(open(sys.argv[1]))["audio"]["profile"]["devices"]
