@@ -13,6 +13,13 @@ use pipeweaver_shared::{DeviceType, MuteState, NodeType};
 use tokio::sync::mpsc::Sender;
 use ulid::Ulid;
 
+/// Mixyard: an attachment names the node the user attached. Upstream also re-attaches any node
+/// with the same description when the name does not match, so a second device of the same model
+/// (two identical USB microphones) would be linked under the first one's attachment. Attachments
+/// last one daemon session, and a device that comes back keeps its node name, so only the name
+/// matches.
+const MATCH_BY_DESCRIPTION: bool = false;
+
 // TODO: This file *REALLY* needs some work :D
 pub(crate) trait PhysicalDevices {
     async fn connect_for_node(&mut self, id: Ulid) -> Result<()>;
@@ -200,7 +207,7 @@ impl PhysicalDevices for PipewireManager {
                 }
             }
 
-            if let Some(node_desc) = &node.description {
+            if let Some(node_desc) = node.description.as_ref().filter(|_| MATCH_BY_DESCRIPTION) {
                 for (desc_i, dev) in device.attached_devices.iter().enumerate() {
                     if let Some(desc) = &dev.description
                         && desc == node_desc
@@ -293,7 +300,7 @@ impl PhysicalDevices for PipewireManager {
                 }
             }
 
-            if let Some(node_desc) = &node.description {
+            if let Some(node_desc) = node.description.as_ref().filter(|_| MATCH_BY_DESCRIPTION) {
                 for (desc_i, dev) in device.attached_devices.iter().enumerate() {
                     if let Some(desc) = &dev.description
                         && desc == node_desc
@@ -376,7 +383,7 @@ impl PhysicalDevices for PipewireManager {
                 }
             }
 
-            if let Some(node_desc) = &node.description {
+            if let Some(node_desc) = node.description.as_ref().filter(|_| MATCH_BY_DESCRIPTION) {
                 for (desc_i, dev) in device.attached_devices.iter().enumerate() {
                     if let Some(desc) = &dev.description
                         && desc == node_desc
