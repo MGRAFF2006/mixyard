@@ -21,24 +21,51 @@ check() {
 
 # retry_once DESCRIPTION CMD...: for level checks on captured audio only. The
 # engine's audio callback is not yet real-time safe, so a capture can contain
-# a dropout. A failure is retried once with ATTEMPT=.retry (CMD uses it in its
-# file names, so the first attempt's evidence stays) and reported as a warning;
-# a second failure fails the run. Gain, mute and mix-minus errors are
-# deterministic and fail both attempts.
+# a dropout: a short dip below the expected level, which `pwh levels` reports
+# as "dropout": true. CMD adds each levels result it writes to LEVELS_JSON.
+# Only a failure whose failed results are all dropouts is retried, once, with
+# ATTEMPT=.retry (CMD uses it in its file names, so the first attempt's
+# evidence stays); the retry is reported as a warning and leaves a RETRIED
+# marker so CI keeps the captures. Anything else (a wrong gain, a tone that
+# should be absent, a failed capture or probe) fails at once.
 RETRIES=0
 ATTEMPT=""
+LEVELS_JSON=()
 retry_once() {
   local desc=$1
   shift
   ATTEMPT=""
+  LEVELS_JSON=()
   if "$@"; then note "ok: $desc"; return 0; fi
+  only_dropouts "${LEVELS_JSON[@]}" || fail "$desc"
   RETRIES=$((RETRIES + 1))
-  note "WARN: $desc failed once; retrying (dropouts are a known engine issue)"
+  echo "$desc" >> "$CASE_OUT/RETRIED"
+  note "WARN: $desc failed with a dropout; retrying once"
   if [ -n "${GITHUB_ACTIONS:-}" ]; then
-    echo "::warning title=Linux audio retry::$desc failed once and was retried"
+    echo "::warning title=Linux audio retry::$desc failed with a dropout and was retried"
   fi
   ATTEMPT=.retry
+  LEVELS_JSON=()
   if "$@"; then note "ok: $desc (on retry)"; else fail "$desc (also on retry)"; fi
+}
+
+# only_dropouts FILE...: at least one of these levels results failed, and every
+# failed one is a dropout. A missing or unreadable result counts as a probe error.
+only_dropouts() {
+  [ $# -gt 0 ] || return 1
+  python3 - "$@" << 'EOF_PY'
+import json, sys
+failed = []
+for path in sys.argv[1:]:
+    try:
+        with open(path) as f:
+            result = json.load(f)
+    except (OSError, ValueError):
+        sys.exit(1)
+    if result.get("ok") is not True:
+        failed.append(result)
+sys.exit(0 if failed and all(r.get("dropout") is True for r in failed) else 1)
+EOF_PY
 }
 
 # expect_fail DESCRIPTION CMD...: negative control. CMD must report a failed

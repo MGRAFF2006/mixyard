@@ -48,7 +48,7 @@ cleanup() {
   [ -n "$DAEMON_PID" ] && kill -9 "$DAEMON_PID" 2> /dev/null || true
   jobs -p | xargs -r kill 2> /dev/null || true
   [ -n "${SESSION_DIR:-}" ] && { session_collect; session_stop; }
-  [ "$RETRIES" = 0 ] || note "WARN: $RETRIES level check(s) passed only on retry (audio dropouts)"
+  [ "$RETRIES" = 0 ] || note "WARN: $RETRIES level check(s) passed only on retry after a dropout (see RETRIED)"
   if [ $rc = 0 ]; then note "PASS: all cases"; else note "FAILED (rc=$rc); artifacts in $CASE_OUT"; fi
 }
 trap cleanup EXIT
@@ -110,10 +110,13 @@ fake_hw_start || fail "fake hardware did not start"
 pwh versions | tee "$CASE_OUT/versions.json"
 # Where the fake applications below play: a sink that is neither the default
 # nor Mixyard's. (The daemon ignores application streams that are not linked.)
-pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=harness.app.sink
-  media.class=Audio/Sink priority.session=1 audio.position=[FL FR] object.linger=true }" > /dev/null
+app_sink_create() {
+  pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=harness.app.sink
+    media.class=Audio/Sink priority.session=1 audio.position=[FL FR] object.linger=true }" > /dev/null
+}
+app_sink_create
 wait_node harness.app.sink > /dev/null || fail "harness.app.sink did not appear"
-pw-dump | python3 -c 'import json,sys; print("\n".join(sorted(str((o.get("info") or {}).get("props",{}).get("node.name")) for o in json.load(sys.stdin) if o.get("type")=="PipeWire:Interface:Node")))' > "$CASE_OUT/baseline-nodes.txt"
+pwh node-names > "$CASE_OUT/baseline-nodes.txt" || fail "no baseline node list"
 
 pwh tone "$CASE_OUT/low.wav" --tone "$LOW=$AMP" --seconds "$TONE_SECONDS" > /dev/null
 pwh tone "$CASE_OUT/high.wav" --tone "$HIGH=$AMP" --seconds "$TONE_SECONDS" > /dev/null
@@ -160,9 +163,10 @@ check "assigning an application is refused by the gate" grep -q 'Moving applicat
 check "default metadata unchanged: no stream targets or defaults written" \
   pwh_ok metadata-first-start metadata --expect "$CASE_OUT/default-metadata-before.json"
 kill "$FIREFOX_PID" "$CHROMIUM_PID"; wait "$FIREFOX_PID" "$CHROMIUM_PID" 2> /dev/null || true
-pw-dump > "$CASE_OUT/first-start.pw-dump.json"
+pwh dump > "$CASE_OUT/first-start.pw-dump.json" || fail "pw-dump failed"
+# The dump must show Mixyard's nodes, so an empty dump cannot pass the negative check.
 check "no node is named or described as Pipeweaver" \
-  bash -c "! grep -qi pipeweaver '$CASE_OUT/first-start.pw-dump.json'"
+  bash -c "grep -q mixyard_system '$CASE_OUT/first-start.pw-dump.json' && ! grep -qi pipeweaver '$CASE_OUT/first-start.pw-dump.json'"
 check "virtual devices are described as Mixyard" \
   pwh_ok system-node nodes --prop node.name=mixyard_system --prop "node.description=Mixyard System" --expect-count 1
 check "Mixyard devices have the lowest default-selection priority" \
@@ -205,6 +209,8 @@ check "API responses forbid framing" bash -c \
   'curl -s -D - -o /dev/null "$1/api/get-devices" | tr -d "\r" | grep -qi "^x-frame-options: deny$"' _ "$API"
 check "loopback request without Origin is served" test "$(http_code -X POST -H 'Content-Type: application/json' --data '"Ping"' "$API/api/command")" = 200
 check "DNS-rebinding Host is rejected" test "$(http_code -H 'Host: rebind.example:6498' "$API/api/get-devices")" = 403
+check "Host localhost is rejected (it can name another program on ::1)" \
+  test "$(http_code -H "Host: localhost:$PORT" -H "Origin: http://localhost:$PORT" "$API/api/get-devices")" = 403
 check "cross-origin command is rejected" \
   test "$(http_code -X POST -H 'Origin: http://evil.example' -H 'Content-Type: application/json' --data '"Ping"' "$API/api/command")" = 403
 # A page from another program on a different loopback address is a different origin.
@@ -252,10 +258,12 @@ capture_mixes() {
   record_stop "$CAPTURE_FRAMES"
   REC_PID=$callsend_rec REC_WAV=$callsend_wav
   record_stop "$CAPTURE_FRAMES"
+  LEVELS_JSON+=("$CASE_OUT/levels-stream$ATTEMPT.json")
   pwh_ok levels-stream$ATTEMPT levels --captured "$CASE_OUT/stream$ATTEMPT.wav" \
-    --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)" --min-seconds "$SECONDS_PER_CAPTURE" &&
-    pwh_ok levels-callsend$ATTEMPT levels --captured "$CASE_OUT/callsend$ATTEMPT.wav" \
-      --expect "$LOW=$(gain 80)" --expect "$HIGH=0" --min-seconds "$SECONDS_PER_CAPTURE"
+    --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)" --min-seconds "$SECONDS_PER_CAPTURE" || return 1
+  LEVELS_JSON+=("$CASE_OUT/levels-callsend$ATTEMPT.json")
+  pwh_ok levels-callsend$ATTEMPT levels --captured "$CASE_OUT/callsend$ATTEMPT.wav" \
+    --expect "$LOW=$(gain 80)" --expect "$HIGH=0" --min-seconds "$SECONDS_PER_CAPTURE"
 }
 retry_once "Stream carries Music at volume 80 and Call at 100; CallSend carries Music and not Call (mix-minus)" capture_mixes
 expect_fail "levels detects a wrong gain" \
@@ -268,8 +276,9 @@ kill "$CALL_PLAY"; wait "$CALL_PLAY" 2> /dev/null || true
 capture_level() {
   local node=$1 name=$2
   shift 2
-  record_frames "$node" "$CASE_OUT/$name$ATTEMPT.wav" "$CAPTURE_FRAMES" --monitor &&
-    pwh_ok levels-$name$ATTEMPT levels --captured "$CASE_OUT/$name$ATTEMPT.wav" "$@" --min-seconds "$SECONDS_PER_CAPTURE"
+  record_frames "$node" "$CASE_OUT/$name$ATTEMPT.wav" "$CAPTURE_FRAMES" --monitor || return 1
+  LEVELS_JSON+=("$CASE_OUT/levels-$name$ATTEMPT.json")
+  pwh_ok levels-$name$ATTEMPT levels --captured "$CASE_OUT/$name$ATTEMPT.wav" "$@" --min-seconds "$SECONDS_PER_CAPTURE"
 }
 
 # ------------------------------------------------------------------------------
@@ -323,6 +332,17 @@ check "engine reset recreates mixyard_music" recreated
 wait_node mixyard_music > /dev/null || fail "mixyard_music not back after the reset"
 sleep 1
 check "attachment survives an engine reset" hw_sink_linked reset
+# A second device of the same model (same description, another node name) is
+# not linked under the first one's attachment.
+pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=ci_hw_sink_twin
+  node.description=\"CI Hardware Speakers\" media.class=Audio/Sink priority.session=0
+  audio.position=[FL FR] object.linger=true }" > /dev/null
+wait_node ci_hw_sink_twin > /dev/null || fail "ci_hw_sink_twin did not appear"
+sleep 1
+check "a same-model device is not attached in its twin's place" \
+  pwh_ok twin-unlinked links --to ci_hw_sink_twin --expect-count 0
+check "the attached device stays linked" hw_sink_linked twin
+pw-cli destroy "$(pw_id ci_hw_sink_twin)" > /dev/null
 # One attachment of each kind the profile stores: physical target (Speakers),
 # physical source and virtual target.
 cli node create physical-source Mic
@@ -377,7 +397,38 @@ sys.exit(not all(n in names and names[n] == [] for n in ("Speakers", "Mic", "Cal
 sleep 1
 check "restart leaves the fake hardware unlinked and defaults unchanged" hw_untouched after-restart
 check "default metadata unchanged after the restart" pwh_ok metadata-restart metadata --expect "$CASE_OUT/default-metadata-before.json"
+
+# ------------------------------------------------------------------------------
+note "== 7. no other output: the desktop's fallback ends when a real one returns"
+# WirePlumber makes the highest-priority sink the default. Mixyard's sinks have
+# the lowest priority, so with no other sink it may pick one of them (as when
+# the only headphones are unplugged). Mixyard writes nothing: once a real sink
+# is back it is the default again, and no configured default names Mixyard.
+pw-cli destroy "$(pw_id harness.app.sink)" > /dev/null
+pw-cli destroy "$(pw_id ci_hw_sink)" > /dev/null
+# A probe error fails here too (--expect-count 0 needs a successful dump).
+other_sinks_gone() {
+  pwh_ok gone-ci-hw-sink nodes --prop node.name=ci_hw_sink --expect-count 0 &&
+    pwh_ok gone-app-sink nodes --prop node.name=harness.app.sink --expect-count 0
+}
+for _ in $(seq 50); do other_sinks_gone 2> /dev/null && break; sleep 0.1; done
+check "the other sinks are gone" other_sinks_gone
+sleep 1
+pwh defaults > "$CASE_OUT/defaults-no-other-sink.json" || true # evidence: may name a Mixyard sink
+check "nothing configured while no other sink exists" python3 -c '
+import json, sys
+r = json.load(open(sys.argv[1]))
+sys.exit(not ("sink" in r and "source" in r)
+         or r["sink"]["configured_owned"] or r["source"]["configured_owned"])' "$CASE_OUT/defaults-no-other-sink.json"
+note "fallback default sink: $(json_get sink.default < "$CASE_OUT/defaults-no-other-sink.json")"
+fake_hw_sink_create
+app_sink_create
+wait_node ci_hw_sink > /dev/null || fail "ci_hw_sink did not come back"
+wait_node harness.app.sink > /dev/null || fail "harness.app.sink did not come back"
+for _ in $(seq 50); do hw_untouched sink-back > /dev/null 2>&1 && break; sleep 0.2; done
+check "the real sink is the default again" hw_untouched sink-back
+check "default metadata as before" pwh_ok metadata-sink-back metadata --expect "$CASE_OUT/default-metadata-before.json"
 daemon_stop
 check "no Mixyard nodes or links after the second SIGTERM" pwh_ok no-owned-final assert-no-owned --wait 5
-pw-dump | python3 -c 'import json,sys; print("\n".join(sorted(str((o.get("info") or {}).get("props",{}).get("node.name")) for o in json.load(sys.stdin) if o.get("type")=="PipeWire:Interface:Node")))' > "$CASE_OUT/final-nodes.txt"
+pwh node-names > "$CASE_OUT/final-nodes.txt" || fail "no final node list"
 check "graph nodes back to the baseline" diff "$CASE_OUT/baseline-nodes.txt" "$CASE_OUT/final-nodes.txt"

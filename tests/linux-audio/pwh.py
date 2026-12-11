@@ -167,7 +167,30 @@ def cmd_levels(args):
         errors.append("non-finite samples")
     if errors:
         res["error"] = "; ".join(errors)
+        res["dropout"] = looks_like_dropout(res, seconds, args)
     return out(res, not errors)
+
+
+def looks_like_dropout(res, seconds, args):
+    """True if the only problem is a short dip: every expected tone is at its
+    level in most seconds of every channel, and the seconds that are off read
+    low. A tone that should be absent, a level that is too high or wrong in
+    most seconds, a short capture or non-finite samples are not dropouts
+    (retry_once in lib.sh retries only dropouts)."""
+    if res["non_finite"] or seconds < args.min_seconds:
+        return False
+    allowed = max(1, seconds // 3)
+    for tone in res["tones"].values():
+        expect = tone["expect"]
+        for per_second in tone["measured"]:
+            if expect == 0.0:
+                if any(m > args.floor for m in per_second):
+                    return False
+                continue
+            off = [m for m in per_second if abs(m - expect) > args.rel_tol * expect]
+            if len(off) > allowed or any(m > expect for m in off):
+                return False
+    return True
 
 
 def cmd_gen(args):
@@ -539,6 +562,23 @@ def cmd_defaults(args):
     return out(res, ok)
 
 
+def cmd_node_names(args):
+    """Sorted node.name of every node in the live session (one per line). Fails
+    if the session shows no nodes, so an empty dump is never a baseline."""
+    names = sorted(str(props(o).get("node.name")) for o in nodes(load_dump(None)))
+    if not names:
+        print("no nodes in pw-dump", file=sys.stderr)
+        return 1
+    print("\n".join(names))
+    return 0
+
+
+def cmd_dump(args):
+    """The live pw-dump (retried, validated JSON) on stdout."""
+    print(json.dumps(load_dump(None), indent=1))
+    return 0
+
+
 def cmd_app_identity(args):
     """The keys the daemon matches applications by: the node's application.name
     and its client's application.process.binary."""
@@ -878,6 +918,12 @@ def main():
         if name == "defaults":
             p.add_argument("--expect-sink")
             p.add_argument("--expect-source")
+
+    p = sub.add_parser("node-names", help="sorted node names of the live session (fails if empty)")
+    p.set_defaults(fn=cmd_node_names)
+
+    p = sub.add_parser("dump", help="the live pw-dump, retried and validated")
+    p.set_defaults(fn=cmd_dump)
 
     p = sub.add_parser("app-identity", help="NODE's application.name and its client's process binary")
     p.add_argument("node")

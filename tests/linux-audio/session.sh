@@ -115,11 +115,16 @@ session_start() {
   fi
 }
 
-# fake_hw_start: create ci_hw_sink and ci_hw_source.
-fake_hw_start() {
+# fake_hw_sink_create: the fake speakers (also used to plug them back in).
+fake_hw_sink_create() {
   pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=ci_hw_sink
     node.description=\"CI Hardware Speakers\" media.class=Audio/Sink priority.session=1000
     priority.driver=1000 audio.position=[FL FR] audio.rate=$MIXYARD_PW_RATE object.linger=true }" > /dev/null
+}
+
+# fake_hw_start: create ci_hw_sink and ci_hw_source.
+fake_hw_start() {
+  fake_hw_sink_create
   # The microphone is a never-ending stream node that presents itself as an
   # Audio/Source (a null-audio-sink source has no inputs to feed). --target 0:
   # WirePlumber never links it anywhere by itself. WirePlumber also counts sink
