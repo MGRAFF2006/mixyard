@@ -11,11 +11,17 @@
 //!   loopback spellings are distinct origins: a page served by another program on
 //!   `[::1]:6498` must not reach the daemon on `127.0.0.1:6498`. Non-browser clients (the CLI's
 //!   `--use-http`, curl) send no `Origin`.
+//!
+//! Every response also forbids framing (`frame-ancestors 'none'`, `X-Frame-Options: DENY`): a
+//! foreign page that embeds the UI could otherwise trick the user into clicking its controls,
+//! and those requests would carry the UI's own origin.
 
 use actix_web::HttpResponse;
 use actix_web::body::MessageBody;
 use actix_web::dev::{ServiceRequest, ServiceResponse};
-use actix_web::http::header::{HOST, ORIGIN};
+use actix_web::http::header::{
+    CONTENT_SECURITY_POLICY, HOST, HeaderValue, ORIGIN, X_FRAME_OPTIONS,
+};
 use actix_web::middleware::Next;
 use log::warn;
 
@@ -91,9 +97,15 @@ pub(crate) async fn loopback_guard(
         let response = HttpResponse::Forbidden().body(rejection.message());
         return Ok(req.into_response(response).map_into_right_body());
     }
-    next.call(req)
-        .await
-        .map(ServiceResponse::map_into_left_body)
+    next.call(req).await.map(|mut response| {
+        let headers = response.headers_mut();
+        headers.insert(
+            CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("frame-ancestors 'none'"),
+        );
+        headers.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+        response.map_into_left_body()
+    })
 }
 
 #[cfg(test)]
