@@ -430,6 +430,43 @@ fn boosted_sends_sum_above_full_scale_without_clipping() {
 }
 
 #[test]
+fn shrinking_then_growing_blocks_never_show_earlier_samples() {
+    // render() clears only the frames the previous call wrote. A regression that
+    // clears less (for example only the smaller of the two block sizes) leaves
+    // the first block's tail in storage, where a later, larger block shows it.
+    let (config, inventory) = example();
+    let mut p = Processor64::compile(&config, &inventory, 48_000, limits()).unwrap();
+    let sources = p.plan().sources.len();
+    let (mic, spotify) = (source(&p, "mic"), source(&p, "spotify"));
+    let mono = vec![0.5; 32];
+    let stereo = vec![0.25; 64];
+    let loud = |frames: usize| {
+        let mut inputs = vec![None; sources];
+        inputs[mic] = pcm64(1, &mono[..frames]);
+        inputs[spotify] = pcm64(2, &stereo[..frames * 2]);
+        inputs
+    };
+
+    p.render(32, &loud(32)).unwrap();
+    assert!(mix(&p, "record").iter().all(|s| *s != 0.0));
+    p.render(8, &loud(8)).unwrap();
+    assert!(mix(&p, "record").iter().all(|s| *s != 0.0));
+    p.render(32, &vec![None; sources]).unwrap();
+    silent(&p);
+
+    // The same after a block that failed validation.
+    p.render(32, &loud(32)).unwrap();
+    let mut bad = mono.clone();
+    bad[3] = f64::NAN;
+    let mut inputs = loud(8);
+    inputs[mic] = pcm64(1, &bad[..8]);
+    assert!(p.render(8, &inputs).is_err());
+    silent(&p);
+    p.render(32, &vec![None; sources]).unwrap();
+    silent(&p);
+}
+
+#[test]
 fn unsupported_or_unknown_formats_and_rate_conversion_are_explicit_compile_errors() {
     let (config, inventory) = example();
     for format in [
