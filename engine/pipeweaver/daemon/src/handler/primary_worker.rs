@@ -30,7 +30,6 @@ use tokio::sync::broadcast::Sender;
 use tokio::sync::{RwLock, mpsc, oneshot, watch};
 use tokio::time::sleep;
 use tokio::{select, task, time};
-use which::which;
 
 type Manage = mpsc::Sender<ManagerMessage>;
 
@@ -235,41 +234,9 @@ impl PrimaryWorker {
                         reset = true;
                     }
                     DaemonCommand::OpenInterface => {
-                        let force_browser = self.settings.read().await.use_browser;
-
-                        if let Some(app_path) = get_ui_app_path()
-                            && !force_browser
-                        {
-                            use std::process::{Command, Stdio};
-                            let tmp_dir = env::temp_dir();
-
-                            info!(
-                                "[DaemonCommand] Launching UI App at {}",
-                                app_path.to_string_lossy()
-                            );
-                            let result = Command::new(app_path)
-                                .current_dir(tmp_dir)
-                                .stdout(Stdio::null())
-                                .stderr(Stdio::null())
-                                .spawn();
-
-                            match result {
-                                Ok(mut child) => {
-                                    task::spawn_blocking(move || {
-                                        let _ = child.wait();
-                                    });
-                                }
-                                Err(e) => {
-                                    warn!(
-                                        "Unable to launch UI App: {}, falling back to browser",
-                                        e
-                                    );
-                                    if let Err(e) = open::that_detached(UI_URL) {
-                                        warn!("Unable to open web interface: {}", e);
-                                    }
-                                }
-                            }
-                        } else if let Err(e) = open::that_detached(UI_URL) {
+                        // Mixyard has no native UI wrapper: never search the working directory or
+                        // $PATH for one, always open the daemon's own loopback page.
+                        if let Err(e) = open::that_detached(UI_URL) {
                             warn!("Unable to open web interface: {}", e);
                         }
                     }
@@ -431,39 +398,6 @@ impl PrimaryWorker {
         info!("[Profile] Saved");
         Ok(())
     }
-}
-
-// Mixyard does not build the Qt wrapper in app/, so no `mixyard-app` exists and the browser UI
-// opens. Never look for `pipeweaver-app`: an installed Pipeweaver UI must not attach to Mixyard.
-static UI_NAME: &str = "mixyard-app";
-pub fn get_ui_app_path() -> Option<PathBuf> {
-    // This simply looks for the UI App alongside the daemon binary and returns it..
-    let mut path = None;
-    let bin_name = UI_NAME;
-
-    // There are three possible places to check for this, the CWD, the binary WD, and $PATH
-    let cwd = std::env::current_dir().unwrap().join(bin_name);
-    if cwd.exists() {
-        path.replace(cwd);
-    }
-
-    if path.is_none()
-        && let Some(parent) = std::env::current_exe().unwrap().parent()
-    {
-        let bin = parent.join(bin_name);
-        if bin.exists() {
-            path.replace(bin);
-        }
-    }
-
-    if path.is_none() {
-        // Try and locate the binary on $PATH
-        if let Ok(which) = which(bin_name) {
-            path.replace(which);
-        }
-    }
-
-    path
 }
 
 async fn set_autostart(enabled: bool) -> Result<()> {
