@@ -135,9 +135,10 @@ export default {
         <div class="wrapper">
           <div class="name">{{ type === "Source" ? "Input:" : "Output:" }}</div>
           <div class="selector">
-            <div class="inner" @click="open_selector($event, index)">
+            <!-- Mixyard does not change the system default devices; the daemon refuses it. -->
+            <div class="inner read-only"
+                 title="Mixyard does not change the default device; choose it in your system's sound settings">
               <span>{{ getDefaultDevice(type) }}</span>
-              <font-awesome-icon :icon="['fas', 'angle-down']" class="selector-icon"/>
             </div>
           </div>
         </div>
@@ -155,6 +156,12 @@ export default {
 </template>
 
 <style scoped>
+.defaults .selector .inner.read-only,
+.defaults .selector .inner.read-only:hover {
+  cursor: default;
+  background-color: transparent;
+}
+
 .applications {
   padding: 10px;
   min-height: 200px;

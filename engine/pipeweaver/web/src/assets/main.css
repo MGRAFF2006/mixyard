@@ -1,4 +1,5 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+/* Mixyard: no web font from Google; the local UI makes no external requests (Inter if installed,
+   else the system fallback in --font-sans). */
 
 :root {
     --bg: #1b1e29;

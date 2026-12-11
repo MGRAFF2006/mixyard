@@ -384,10 +384,11 @@ export default {
     <div class="app">
       <div class="name">{{ app }}</div>
       <div :style="{ width: `calc(${maxDeviceNameWidth} + 25px)` }" class="selector">
-        <div class="inner" @click="open_selector($event, app, index)">
+        <!-- Mixyard does not move applications yet; the daemon refuses it. -->
+        <div class="inner read-only"
+             title="Moving applications is not available in this Mixyard version; choose a Mixyard device in your system's sound settings">
           <span v-if="this.get_application_target(app) === '-1'">Default</span>
           <span v-else>{{ this.get_application_target_name(app) }}</span>
-          <font-awesome-icon :icon="['fas', 'angle-down']" class="selector-icon"/>
         </div>
       </div>
       <div class="settings">
@@ -422,6 +423,12 @@ export default {
 </template>
 
 <style scoped>
+.app .selector .inner.read-only,
+.app .selector .inner.read-only:hover {
+  cursor: default;
+  background-color: transparent;
+}
+
 .app {
   display: flex;
   flex-direction: row;
