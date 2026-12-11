@@ -23,7 +23,8 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       cross-origin writes and cross-origin WebSocket upgrades; private local
       socket (0700 directory, 0600 socket).
 - [x] No real devices at first start; attachments to real devices last one
-      daemon session; the system default sink and source are never changed.
+      daemon session; Mixyard never writes the system default sink or source
+      (WirePlumber's own fallback is the item below).
 - [x] Headless audio suite on every pull request, on PipeWire 1.0 and 1.4:
       gain, mute, mix-minus, live control, explicit attach, hardware left
       untouched, and clean teardown after SIGTERM.

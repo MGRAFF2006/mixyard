@@ -25,7 +25,8 @@ repository root, and Mixyard's checks are in
 
 What differs from upstream at runtime:
 
-- **Names:** nodes `mixyard_<name>` ("Mixyard <name>"), application id
+- **Names:** nodes `mixyard_<name>` ("Mixyard <name>"), filter and
+  microphone-bridge nodes `mixyard.<filter>`, application id
   `io.mixyard.daemon`, config and logs in `~/.config/mixyard-daemon` and
   `~/.local/share/mixyard-daemon`.
 - **Control API:** `http://127.0.0.1:6498`, loopback only, with no option to
