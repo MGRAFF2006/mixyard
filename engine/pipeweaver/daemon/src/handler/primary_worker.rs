@@ -552,3 +552,88 @@ pub async fn start_primary_worker(
         PrimaryWorker::new(shutdown, broadcast_tx, meter_tx, manager_alive_tx, settings);
     manager.run(message_receiver, config_path).await
 }
+
+#[cfg(test)]
+mod tests {
+    //! Mixyard: a change is acknowledged only once the session's state holds it, so an engine
+    //! restart right after the acknowledgement cannot undo it.
+    use super::*;
+    use tokio::sync::broadcast;
+    use ulid::Ulid;
+
+    fn worker() -> PrimaryWorker {
+        let (patch, _) = broadcast::channel(4);
+        let (meter, _) = broadcast::channel(4);
+        let (alive, _) = watch::channel(true);
+        let settings = Arc::new(RwLock::new(GlobalSettings::default()));
+        PrimaryWorker::new(Stop::new(), patch, meter, alive, settings)
+    }
+
+    /// A stand-in for the engine: it applies the change, then either answers the status request
+    /// (`stays`) or stops, dropping its end of the channel before the worker takes the state.
+    fn engine(stays: bool) -> (Manage, task::JoinHandle<()>) {
+        let (tx, mut rx) = mpsc::channel(8);
+        let handle = tokio::spawn(async move {
+            match rx.recv().await {
+                Some(ManagerMessage::Execute(_, reply)) => {
+                    let _ = reply.send(PWCommandResponse::Ok);
+                }
+                Some(ManagerMessage::SetAudioQuantum(_, reply)) => {
+                    let _ = reply.send(());
+                }
+                other => panic!("unexpected first message: {other:?}"),
+            }
+            if !stays {
+                return;
+            }
+            match rx.recv().await {
+                Some(ManagerMessage::GetAudioConfiguration(reply)) => {
+                    let _ = reply.send(AudioConfiguration::default());
+                }
+                other => panic!("expected a status request, got {other:?}"),
+            }
+        });
+        (tx, handle)
+    }
+
+    async fn run_pipewire(stays: bool) -> PWCommandResponse {
+        let (pw_tx, engine) = engine(stays);
+        let (tx, rx) = oneshot::channel();
+        let command = APICommand::RemoveNode(Ulid::nil());
+        let _ = worker()
+            .handle_message(&pw_tx, DaemonMessage::RunPipewire(command, tx))
+            .await;
+        engine.await.unwrap();
+        rx.await.unwrap()
+    }
+
+    async fn set_quantum(stays: bool) -> (DaemonResponse, MessageResult) {
+        let (pw_tx, engine) = engine(stays);
+        let (tx, rx) = oneshot::channel();
+        let command = DaemonCommand::SetAudioQuantum(None);
+        let result = worker()
+            .handle_message(&pw_tx, DaemonMessage::RunDaemon(command, tx))
+            .await;
+        engine.await.unwrap();
+        (rx.await.unwrap(), result)
+    }
+
+    #[tokio::test]
+    async fn a_change_is_acknowledged_once_the_state_is_taken() {
+        assert!(matches!(run_pipewire(true).await, PWCommandResponse::Ok));
+        let (response, result) = set_quantum(true).await;
+        assert!(matches!(response, DaemonResponse::Ok));
+        assert!(matches!(result, MessageResult::Reset));
+    }
+
+    #[tokio::test]
+    async fn a_change_the_engine_could_not_keep_is_an_error() {
+        assert!(matches!(
+            run_pipewire(false).await,
+            PWCommandResponse::Err(_)
+        ));
+        let (response, result) = set_quantum(false).await;
+        assert!(matches!(response, DaemonResponse::Err(_)));
+        assert!(matches!(result, MessageResult::None));
+    }
+}
