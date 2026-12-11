@@ -20,6 +20,12 @@ use ulid::Ulid;
 /// matches.
 const MATCH_BY_DESCRIPTION: bool = false;
 
+/// Mixyard: an attachment matches a node only when both have a node name and the names are
+/// equal. Two nodes without a name are not the same device.
+fn same_node_name(attached: &Option<String>, node: &Option<String>) -> bool {
+    matches!((attached, node), (Some(a), Some(n)) if a == n)
+}
+
 // TODO: This file *REALLY* needs some work :D
 pub(crate) trait PhysicalDevices {
     async fn connect_for_node(&mut self, id: Ulid) -> Result<()>;
@@ -137,8 +143,7 @@ impl PhysicalDevices for PipewireManager {
 
                     // Try and match this against our node, check by Name first
                     for paired in &devices {
-                        // Check by Name First
-                        if paired.name == device.name {
+                        if same_node_name(&paired.name, &device.name) {
                             self.link_create_filter_to_unmanaged(id, device.node_id)
                                 .await?;
                         }
@@ -515,6 +520,11 @@ impl PhysicalDevices for PipewireManager {
         if !node.is_usable {
             bail!("Pipewire Node is not usable");
         }
+        // Mixyard: an attachment is found again only by node name (MATCH_BY_DESCRIPTION), so a
+        // node without one could never be reconnected or detached; refuse it.
+        if node.name.is_none() {
+            bail!("This PipeWire node has no node.name, so it cannot be attached");
+        }
 
         match node_type {
             NodeType::PhysicalSource => {
@@ -757,3 +767,21 @@ impl PhysicalDevices for PipewireManager {
 trait PhysicalDevicesLocal {}
 
 impl PhysicalDevicesLocal for PipewireManager {}
+
+#[cfg(test)]
+mod tests {
+    use super::same_node_name;
+
+    #[test]
+    fn nameless_nodes_never_match() {
+        let name = Some(String::from("alsa_output.usb-1"));
+        assert!(same_node_name(&name, &name.clone()));
+        assert!(!same_node_name(
+            &name,
+            &Some(String::from("alsa_output.usb-2"))
+        ));
+        assert!(!same_node_name(&None, &None));
+        assert!(!same_node_name(&None, &name));
+        assert!(!same_node_name(&name, &None));
+    }
+}
