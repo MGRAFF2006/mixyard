@@ -161,6 +161,7 @@ impl PhysicalDevices for PipewireManager {
         node: PhysicalDevice,
         sender: Sender<WorkerMessage>,
     ) -> Result<()> {
+        let mut changed = false;
         // We need to check through our profile to see if we can find this device
         let devices = self.profile.devices.sources.physical_devices.clone();
         'start: for (dev_i, device) in devices.iter().enumerate() {
@@ -212,7 +213,7 @@ impl PhysicalDevices for PipewireManager {
                         self.profile.devices.sources.physical_devices[dev_i] = device;
 
                         // Let the Primary Worker know we've changed the config
-                        let _ = sender.send(WorkerMessage::ProfileChanged).await;
+                        changed = true;
 
                         // Mixyard: every strip that lists this device gets it back (upstream stopped
                         // at the first), so a device shared by two strips survives an engine reset.
@@ -248,7 +249,7 @@ impl PhysicalDevices for PipewireManager {
                         let mut device = device.clone();
                         device.attached_devices[desc_i] = descriptor;
                         self.profile.devices.sources.physical_devices[dev_i] = device;
-                        let _ = sender.send(WorkerMessage::ProfileChanged).await;
+                        changed = true;
 
                         break 'start;
                     }
@@ -256,6 +257,11 @@ impl PhysicalDevices for PipewireManager {
             }
         }
 
+        // Mixyard: one notice per device event, however many strips took the device back,
+        // so a replay never queues more messages than upstream did.
+        if changed {
+            let _ = sender.send(WorkerMessage::ProfileChanged).await;
+        }
         Ok(())
     }
 
@@ -264,6 +270,7 @@ impl PhysicalDevices for PipewireManager {
         node: PhysicalDevice,
         sender: Sender<WorkerMessage>,
     ) -> Result<()> {
+        let mut changed = false;
         // Same as source node above, so read the comments there :)
         let devices = self.profile.devices.targets.physical_devices.clone();
         'start: for (dev_i, device) in devices.iter().enumerate() {
@@ -307,7 +314,7 @@ impl PhysicalDevices for PipewireManager {
                         self.profile.devices.targets.physical_devices[dev_i] = device;
 
                         // Let the Primary Worker know we've changed the config
-                        let _ = sender.send(WorkerMessage::ProfileChanged).await;
+                        changed = true;
 
                         // Mixyard: every strip that lists this device gets it back (upstream stopped
                         // at the first), so a device shared by two strips survives an engine reset.
@@ -360,7 +367,7 @@ impl PhysicalDevices for PipewireManager {
                         self.profile.devices.targets.physical_devices[dev_i] = device;
 
                         // Let the Primary Worker know we've changed the config
-                        let _ = sender.send(WorkerMessage::ProfileChanged).await;
+                        changed = true;
 
                         break 'start;
                     }
@@ -392,7 +399,7 @@ impl PhysicalDevices for PipewireManager {
                         self.profile.devices.targets.virtual_devices[dev_i] = device;
 
                         // Let the Primary Worker know we've changed the config
-                        let _ = sender.send(WorkerMessage::ProfileChanged).await;
+                        changed = true;
 
                         // Mixyard: every strip that lists this device gets it back (upstream stopped
                         // at the first), so a device shared by two strips survives an engine reset.
@@ -423,7 +430,7 @@ impl PhysicalDevices for PipewireManager {
                         self.profile.devices.targets.virtual_devices[dev_i] = device;
 
                         // Let the Primary Worker know we've changed the config
-                        let _ = sender.send(WorkerMessage::ProfileChanged).await;
+                        changed = true;
 
                         break 'start;
                     }
@@ -431,6 +438,11 @@ impl PhysicalDevices for PipewireManager {
             }
         }
 
+        // Mixyard: one notice per device event, however many strips took the device back,
+        // so a replay never queues more messages than upstream did.
+        if changed {
+            let _ = sender.send(WorkerMessage::ProfileChanged).await;
+        }
         Ok(())
     }
 
