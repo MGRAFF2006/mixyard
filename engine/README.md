@@ -32,7 +32,8 @@ What differs from upstream at runtime:
 - **Control API:** `http://127.0.0.1:6498`, loopback only, with no option to
   change that. Requests need `Host: 127.0.0.1:6498` (not `localhost`, which
   can resolve to another program on `::1`) and, if they carry an `Origin`,
-  exactly `http://127.0.0.1:6498`. Responses forbid framing. The Vite dev
+  exactly `http://127.0.0.1:6498`; a repeated `Host` or `Origin` is
+  rejected. Responses forbid framing. The Vite dev
   server (`npm run dev`) is a different origin, so its commands are rejected:
   build the UI into the daemon instead.
 - **Local socket:** `$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket`, directory

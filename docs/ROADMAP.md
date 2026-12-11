@@ -25,14 +25,15 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
 - [x] No real devices at first start; attachments to real devices last one
       daemon session; Mixyard never writes the system default sink or source
       (WirePlumber's own fallback is the item below).
+- [x] A device attached to several strips comes back on all of them after an
+      engine reset or when it returns (upstream reattached only the first);
+      the suite checks the reset.
 - [x] Headless audio suite on every pull request, on PipeWire 1.0 and 1.4:
       gain, mute, mix-minus, live control, explicit attach, hardware left
       untouched, and clean teardown after SIGTERM.
 - [ ] Real-time-safe audio callback: no allocation, locks or blocking sends.
 - [ ] Soak test: 30–60 minutes with bounded xruns and memory.
 - [ ] Source loss gives silence and leaves no nodes or links behind.
-- [ ] A shared microphone that disappears and returns is reattached to every
-      strip that used it (upstream reattaches only the first).
 - [ ] Microphone consent and output arming, both forgotten on restart.
 - [ ] Foreign-link policing: links into Mixyard's inputs or from its outputs to
       real sinks that Mixyard did not create are removed. The old contract in

@@ -3,7 +3,9 @@
 //! A profile that exists but cannot be read is moved aside before the daemon starts from the
 //! default profile, so a later save cannot overwrite the user's routing. Saves write a synced
 //! temporary file and rename it over the old one, so an interrupted save leaves either the old or
-//! the new profile on disk.
+//! the new profile on disk. A crash during a save can leave a `<profile>.tmp-<pid>-<n>` file
+//! behind; nothing removes it automatically. A profile that is a symlink is replaced by a regular
+//! file on the first save; the file it pointed to is left as it was.
 
 use anyhow::{Context, Result, bail};
 use log::{info, warn};
