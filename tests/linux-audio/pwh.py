@@ -164,23 +164,25 @@ def cmd_levels(args):
                                   f"(rel tol {args.rel_tol:g})")
                     break
     # Continuity, checked on its own because a short glitch barely moves a
-    # one-second level: where a tone is expected the signal never goes silent,
-    # and each 100 ms block keeps the tone's level and phase (a skipped or
-    # repeated buffer shifts the phase).
+    # one-second level: in every 10 ms block the signal is exactly the expected
+    # tones (no silence, click or skipped frames inside it), and each tone keeps
+    # its phase from block to block (a skipped or repeated buffer shifts it).
     audible = {float(f): float(a) for f, a in (item.split("=") for item in args.expect) if float(a) > 0}
-    res["gaps"], res["discontinuities"] = [], []
+    res["gaps"], res["glitches"] = [], []
     if audible:
         res["gaps"] = silent_gaps(samp, ch, start, start + seconds * rate,
                                   GAP_LEVEL * min(audible.values()), GAP_FRAMES)
         if res["gaps"]:
             errors.append(f"{len(res['gaps'])} silent gap(s), first at frame {res['gaps'][0]['frame']} "
                           f"on channel {res['gaps'][0]['channel']}")
-        res["blocks"] = block_levels(samp, ch, rate, start, seconds, audible)
-        res["discontinuities"] = discontinuities(res["blocks"], audible)
-        if res["discontinuities"]:
-            first = res["discontinuities"][0]
-            errors.append(f"{len(res['discontinuities'])} discontinuities, first in block {first['block']} "
-                          f"on channel {first['channel']} at {first['freq']:g} Hz")
+        tones = {float(item.split("=")[0]): float(item.split("=")[1]) for item in args.expect}
+        res["blocks"] = block_analysis(samp, ch, rate, start, seconds, tones, audible)
+        if res["blocks"] is not None:
+            res["glitches"] = glitches(res["blocks"])
+            if res["glitches"]:
+                first = res["glitches"][0]
+                errors.append(f"{len(res['glitches'])} glitched 10 ms block(s), first block {first['block']} "
+                              f"on channel {first['channel']}")
     if res["non_finite"]:
         errors.append("non-finite samples")
     if errors:
@@ -192,60 +194,71 @@ def cmd_levels(args):
 
 # A gap: at least GAP_FRAMES consecutive frames on one channel below GAP_LEVEL
 # times the quietest expected tone. A tone near a zero crossing stays below
-# that level for at most one or two frames.
+# that level for at most one or two frames. Shorter gaps are found as glitches.
 GAP_LEVEL = 0.01
 GAP_FRAMES = 8
 
 
-# Blocks of 100 ms: whole cycles of every integer multiple of 10 Hz, so other
-# tones do not leak in and a continuous tone keeps the same phase in every
-# block. A discontinuity is a block whose phase moved by more than
-# BLOCK_PHASE_TOL radians from the previous block: a skipped or repeated frame
-# moves a 300 Hz tone by 0.04 rad, while a gain change keeps the phase.
-BLOCKS_PER_SECOND = 10
-BLOCK_LEVEL_TOL = 0.01
-BLOCK_PHASE_TOL = 0.01
-# Longer silences are lost audio, not a dropout.
+# Blocks of 10 ms hold whole cycles of every multiple of 100 Hz, so each tone's
+# level and phase can be measured per block without the other tones leaking in,
+# and a continuous tone has the same phase in every block. A block is glitched
+# when a sample differs from the fitted tones by more than RESIDUAL_TOL times
+# the expected signal (silence, a click or a jump inside the block), or when a
+# tone's phase moved by more than PHASE_TOL radians since the previous block (a
+# skipped or repeated buffer at the block boundary). A gain change alone keeps
+# the signal a clean tone, so it does not glitch a block.
+BLOCKS_PER_SECOND = 100
+RESIDUAL_TOL = 0.01
+PHASE_TOL = 0.01
+# A dropout glitches a few blocks; more per second, or a longer silence, is
+# lost or broken audio.
+MAX_GLITCHED_BLOCKS_PER_SECOND = 10
 MAX_DROPOUT_GAP_SECONDS = 0.1
 
 
-def block_levels(samp, ch, rate, start, seconds, tones):
-    """{freq: [[(amplitude, phase) per block] per channel]}; frequencies without
-    whole cycles per block are left out (not checked for continuity)."""
+def block_analysis(samp, ch, rate, start, seconds, tones, audible):
+    """Per channel, per 10 ms block: each tone's (amplitude, phase) and whether
+    the block is glitched. None if a tone has no whole cycles per block (then
+    continuity is not checked)."""
     n = rate // BLOCKS_PER_SECOND
-    out_ = {}
-    for freq in tones:
-        if (freq * n / rate) % 1 or rate % BLOCKS_PER_SECOND:
-            continue
-        w = 2 * math.pi * freq / rate
-        per_channel = []
-        for c in range(ch):
-            blocks = []
-            for b in range(seconds * BLOCKS_PER_SECOND):
-                first = start + b * n
+    if rate % BLOCKS_PER_SECOND or any((freq * n / rate) % 1 for freq in tones):
+        return None
+    tables = {freq: ([math.cos(2 * math.pi * freq * k / rate) for k in range(n)],
+                     [math.sin(2 * math.pi * freq * k / rate) for k in range(n)]) for freq in tones}
+    limit = RESIDUAL_TOL * sum(audible.values())
+    per_channel = []
+    for c in range(ch):
+        blocks = []
+        for b in range(seconds * BLOCKS_PER_SECOND):
+            first = start + b * n
+            values = [samp[(first + k) * ch + c] for k in range(n)]
+            shift = first % n  # phase against the absolute frame index
+            fit, levels = [], {}
+            for freq, (cos_t, sin_t) in tables.items():
                 i_sum = q_sum = 0.0
-                for k in range(first, first + n):
-                    v = samp[k * ch + c]
-                    i_sum += v * math.cos(w * k)
-                    q_sum += v * math.sin(w * k)
-                blocks.append((2 * math.hypot(i_sum, q_sum) / n, math.atan2(q_sum, i_sum)))
-            per_channel.append(blocks)
-        out_[freq] = per_channel
-    return out_
+                for k, v in enumerate(values):
+                    i_sum += v * cos_t[(shift + k) % n]
+                    q_sum += v * sin_t[(shift + k) % n]
+                levels[freq] = (2 * math.hypot(i_sum, q_sum) / n, math.atan2(q_sum, i_sum))
+                fit.append((2 * i_sum / n, 2 * q_sum / n, cos_t, sin_t))
+            residual = max(abs(v - sum(a * cos_t[(shift + k) % n] + q * sin_t[(shift + k) % n]
+                                       for a, q, cos_t, sin_t in fit))
+                           for k, v in enumerate(values))
+            blocks.append({"levels": levels, "residual": residual, "glitched": residual > limit})
+        for b in range(1, len(blocks)):
+            for freq in audible:
+                moved = abs((blocks[b]["levels"][freq][1] - blocks[b - 1]["levels"][freq][1] + math.pi)
+                            % (2 * math.pi) - math.pi)
+                if moved > PHASE_TOL:
+                    blocks[b]["glitched"] = True
+        per_channel.append(blocks)
+    return per_channel
 
 
-def discontinuities(blocks, tones):
-    found = []
-    for freq, per_channel in blocks.items():
-        expect = tones[freq]
-        for c, values in enumerate(per_channel):
-            for b in range(1, len(values)):
-                amp, phase = values[b]
-                moved = abs((phase - values[b - 1][1] + math.pi) % (2 * math.pi) - math.pi)
-                if moved > BLOCK_PHASE_TOL:
-                    found.append({"freq": freq, "channel": c, "block": b,
-                                  "level": amp / expect, "phase_step": moved})
-    return found[:50]
+def glitches(blocks):
+    return [{"channel": c, "block": b, "residual": blk["residual"]}
+            for c, per_block in enumerate(blocks) for b, blk in enumerate(per_block)
+            if blk["glitched"]][:50]
 
 
 def silent_gaps(samp, ch, begin, end, level, min_frames):
@@ -263,25 +276,21 @@ def silent_gaps(samp, ch, begin, end, level, min_frames):
 
 
 def looks_like_dropout(res, seconds, rate, start, args):
-    """True if the failure is a dropout: every second whose level is off
-    contains a discontinuity or a short silent gap on that channel, and every
-    100 ms block of that second away from them has the expected level (so the
-    gain itself is right). A level error in a continuous second (a gain error), a gain error
-    with a glitch in it, a level that is too high, a tone that should be
-    absent, a short capture or non-finite samples are not dropouts (retry_once
-    in lib.sh retries only dropouts)."""
-    if not (res["gaps"] or res["discontinuities"]) or res["non_finite"] or seconds < args.min_seconds:
+    """True if the failure is a dropout: every second whose level is off has
+    at least one glitched 10 ms block on that channel, at most
+    MAX_GLITCHED_BLOCKS_PER_SECOND of them, and every other block of that
+    second has the expected level (within --rel-tol). A gain error shows in the
+    clean blocks, with or without a glitch in the same second, so it is not a
+    dropout; only a level error confined to the glitched blocks themselves
+    cannot be told apart. A level that is too high, a tone that should be
+    absent, a silence longer than MAX_DROPOUT_GAP_SECONDS, a short capture or
+    non-finite samples are not dropouts either (retry_once in lib.sh retries
+    only dropouts)."""
+    blocks = res.get("blocks")
+    if not res["glitches"] or blocks is None or res["non_finite"] or seconds < args.min_seconds:
         return False
     if any(gap["frames"] > MAX_DROPOUT_GAP_SECONDS * rate for gap in res["gaps"]):
         return False
-    per_block = rate // BLOCKS_PER_SECOND
-    glitched = set()  # (channel, block)
-    for d in res["discontinuities"]:
-        glitched.add((d["channel"], d["block"]))
-    for gap in res["gaps"]:
-        first = (gap["frame"] - start) // per_block
-        last = (gap["frame"] + gap["frames"] - 1 - start) // per_block
-        glitched.update((gap["channel"], b) for b in range(first, last + 1))
     for freq, tone in res["tones"].items():
         expect = tone["expect"]
         for c, per_second in enumerate(tone["measured"]):
@@ -294,14 +303,12 @@ def looks_like_dropout(res, seconds, rate, start, args):
                     continue
                 if m > expect:
                     return False
-                blocks = range(k * BLOCKS_PER_SECOND, (k + 1) * BLOCKS_PER_SECOND)
-                if not any((c, b) in glitched for b in blocks):
+                second = blocks[c][k * BLOCKS_PER_SECOND:(k + 1) * BLOCKS_PER_SECOND]
+                glitched = sum(blk["glitched"] for blk in second)
+                if not 0 < glitched <= MAX_GLITCHED_BLOCKS_PER_SECOND:
                     return False
-                levels = res.get("blocks", {}).get(float(freq))
-                if levels is None:
-                    return False
-                if any(abs(levels[c][b][0] - expect) > BLOCK_LEVEL_TOL * expect
-                       for b in blocks if not any((c, g) in glitched for g in (b - 1, b, b + 1))):
+                if any(abs(blk["levels"][float(freq)][0] - expect) > args.rel_tol * expect
+                       for blk in second if not blk["glitched"]):
                     return False
     return True
 
@@ -738,25 +745,39 @@ def default_metadata_entries():
     return entries
 
 
-# Keys WirePlumber itself rewrites when the available devices change.
-EFFECTIVE_DEFAULT_KEYS = ("default.audio.sink", "default.audio.source")
+def fallback_sink(entry):
+    """True for WirePlumber's effective default sink set to a Mixyard sink, the
+    accepted fallback when no other sink exists."""
+    subject, key, value, kind = entry
+    if (subject, key, kind) != (0, "default.audio.sink", "Spa:String:JSON"):
+        return False
+    try:
+        return json.loads(value).get("name", "").startswith("mixyard_")
+    except (ValueError, AttributeError):
+        return False
 
 
 def cmd_metadata_changes(args):
-    """Checks a `pw-metadata -n default -m` log: it must show the effective
-    default sink changing (evidence the log covers the transition), and every
-    other entry must be one already in the --baseline snapshot, so nothing
-    wrote configured defaults or stream targets at any point in between."""
+    """Checks a `pw-metadata -n default -m` log across the removal and return of
+    every other sink. Each entry must be one in the --baseline snapshot, or the
+    effective default sink falling back to a Mixyard sink; the log must show
+    that fallback (evidence it covers the transition), and its last default
+    sink must be the baseline one again. So nothing wrote another sink, the
+    default source, a configured default or a stream target at any point.
+    When Mixyard sinks are no longer picked as the fallback (ROADMAP), the
+    evidence check needs another transition to look for."""
     with open(args.log) as f:
         seen = [[int(m.group(1)), m.group(2), m.group(3), m.group(4)]
                 for m in METADATA_ENTRY.finditer(f.read())]
     with open(args.baseline) as f:
         before = [list(e) for e in json.load(f)]
-    sink_changes = [e for e in seen if e[1] == "default.audio.sink" and e not in before]
-    unexpected = [e for e in seen if e[1] not in EFFECTIVE_DEFAULT_KEYS and e not in before]
-    res = {"check": "metadata-changes", "entries": len(seen), "sink_changes": sink_changes,
-           "unexpected": unexpected}
-    return out(res, bool(sink_changes) and not unexpected)
+    fallbacks = [e for e in seen if fallback_sink(e)]
+    unexpected = [e for e in seen if e not in before and not fallback_sink(e)]
+    sinks = [e for e in seen if e[:2] == [0, "default.audio.sink"]]
+    restored = bool(sinks) and sinks[-1] in before
+    res = {"check": "metadata-changes", "entries": len(seen), "fallbacks": fallbacks,
+           "unexpected": unexpected, "restored": restored}
+    return out(res, bool(fallbacks) and restored and not unexpected)
 
 
 def cmd_metadata(args):

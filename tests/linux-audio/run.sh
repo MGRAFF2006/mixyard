@@ -401,6 +401,33 @@ sleep 0.5
 check "removing it from Mic2 keeps the microphone captured" \
   pwh_ok mic-linked-after-remove links --from ci_hw_source --min-count 2
 check "and the bridge feeds only Mic" pwh_ok bridge-one links --from bridge-get.ci_hw_source --expect-count 2
+# An engine reset continues from the session's state in memory: once Mic's
+# attachment is saved, block further saves (a directory where the daemon
+# writes its temporary file), detach, reset, and the microphone stays released.
+PROFILE_FILE="$XDG_CONFIG_HOME/mixyard-daemon/mixyard-profile.json"
+mic_saved() {
+  python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))["devices"]["sources"]["physical_devices"]
+sys.exit(not any(x["description"]["name"] == "Mic" and x.get("attached_devices") for x in d))' "$PROFILE_FILE"
+}
+for _ in $(seq 40); do mic_saved 2> /dev/null && break; sleep 0.25; done
+check "the saved profile holds Mic's attachment" mic_saved
+mkdir "${PROFILE_FILE%.json}.tmp"
+cli node edit Mic remove-physical-node 0
+sleep 0.5
+check "detaching Mic releases the microphone" pwh_ok mic-detached links --from ci_hw_source --expect-count 0
+MUSIC_SERIAL=$(pw_serial mixyard_music)
+[ -n "$MUSIC_SERIAL" ] || fail "no object.serial for mixyard_music before the second reset"
+curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio-2.json"
+check "second engine reset recreates mixyard_music" recreated
+wait_node mixyard_music > /dev/null || fail "mixyard_music not back after the second reset"
+sleep 1
+check "a reset while saving fails does not bring the detached microphone back" \
+  pwh_ok mic-detached-after-reset links --from ci_hw_source --expect-count 0
+check "the daemon's save failed meanwhile (the profile still holds Mic's attachment)" mic_saved
+rmdir "${PROFILE_FILE%.json}.tmp"
+cli node edit Mic attach-physical-node "$(pw_id ci_hw_source)"
 cli node edit CallSend attach-physical-node "$(pw_id ci_hw_sink)"
 MUSIC_ID=$(node_id Music)
 curl -s -X POST -H 'Content-Type: application/json' \
@@ -430,7 +457,6 @@ check "no Mixyard nodes or links after SIGTERM" pwh_ok no-owned-after-stop asser
 check "fake hardware unlinked after stop" hw_untouched after-stop
 # Seed an application assignment, as upstream's default profile had, so that
 # the restart checks below must actually clear one.
-PROFILE_FILE="$XDG_CONFIG_HOME/mixyard-daemon/mixyard-profile.json"
 python3 - "$PROFILE_FILE" "$MUSIC_ID" << 'EOF_PY' || fail "could not seed an application assignment"
 import json, sys
 path, target = sys.argv[1], sys.argv[2]
@@ -506,7 +532,7 @@ for _ in $(seq 50); do hw_untouched sink-back > /dev/null 2>&1 && break; sleep 0
 check "the real sink is the default again" hw_untouched sink-back
 sleep 0.5
 kill "$METADATA_MONITOR"; wait "$METADATA_MONITOR" 2> /dev/null || true
-check "only WirePlumber's effective defaults changed during the transition" \
+check "the default sink only fell back to a Mixyard sink and returned; nothing else was written" \
   pwh_ok metadata-changes metadata-changes "$CASE_OUT/metadata-monitor.log" --baseline "$CASE_OUT/default-metadata-before.json"
 check "default metadata as before" pwh_ok metadata-sink-back metadata --expect "$CASE_OUT/default-metadata-before.json"
 daemon_stop
