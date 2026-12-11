@@ -63,8 +63,9 @@ PCM is borrowed.
    and has exactly `frames * channels` samples. A missing block is zero this call;
    the preceding block is never reused. Caller-owned input descriptors can also
    be preallocated and reused.
-3. Call `render(frames, &inputs)` with `1..=max_frames`. It clears all storage,
-   including unused tails, validates **all** supplied data, and then processes
+3. Call `render(frames, &inputs)` with `1..=max_frames`. It clears every frame
+   the previous call wrote (unused tails are never written and stay zero), so
+   the cost follows the block size, not `max_frames`. It validates **all** supplied data, and then processes
    sends into separate mastered mix buffers and output fanout buffers. Muted and
    unrouted supplied data must also be finite. Unknown extra source slots,
    incorrect lengths/formats, zero/oversized blocks and nonfinite values reject.
