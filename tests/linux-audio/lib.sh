@@ -33,6 +33,15 @@ expect_fail() {
   esac
 }
 
+# wait_node NAME [ARGS...]: pwh wait-node; on failure its JSON (with any probe
+# error) goes to stderr instead of being lost.
+wait_node() {
+  local result
+  result=$(pwh wait-node "$@") && return 0
+  echo "$result" >&2
+  return 1
+}
+
 # pwh_ok LABEL ARGS...: run a pwh check, keep its JSON line as evidence, pass its status on.
 pwh_ok() {
   local label=$1
@@ -53,7 +62,7 @@ play_into() {
   local name=harness.play.$RANDOM
   pw-play --target 0 -P "{ node.name=$name node.autoconnect=false }" "$2" > "$CASE_OUT/$name.log" 2>&1 &
   PLAY_PID=$!
-  pwh wait-node "$name" > /dev/null || fail "player $name did not appear"
+  wait_node "$name" > /dev/null || fail "player $name did not appear"
   pwh link "$name" "$1" > "$CASE_OUT/$name.link.json" || fail "linking $name -> $1: $(cat "$CASE_OUT/$name.link.json")"
 }
 
@@ -65,7 +74,7 @@ record_start() {
   pw-record --target 0 -P "{ node.name=$name node.autoconnect=false }" --format f32 \
     --rate "$MIXYARD_PW_RATE" --channels 2 "$REC_WAV" > "$CASE_OUT/$name.log" 2>&1 &
   REC_PID=$!
-  pwh wait-node "$name" > /dev/null || fail "recorder $name did not appear"
+  wait_node "$name" > /dev/null || fail "recorder $name did not appear"
   pwh link "$node" "$name" $monitor > "$CASE_OUT/$name.link.json" ||
     { kill "$REC_PID"; fail "linking $node -> $name: $(cat "$CASE_OUT/$name.link.json")"; }
 }

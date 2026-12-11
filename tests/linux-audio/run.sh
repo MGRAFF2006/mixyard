@@ -81,7 +81,7 @@ daemon_start() {
   done
   curl -sf -o /dev/null "$API/api/get-devices" || fail "daemon API did not come up"
   for node in mixyard_system mixyard_browser mixyard_chat_mic; do
-    pwh wait-node "$node" > /dev/null || fail "$node did not appear"
+    wait_node "$node" > /dev/null || fail "$node did not appear"
   done
   sleep 1 # let the daemon finish linking its filters
 }
@@ -109,7 +109,7 @@ pwh versions | tee "$CASE_OUT/versions.json"
 # nor Mixyard's. (The daemon ignores application streams that are not linked.)
 pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=harness.app.sink
   media.class=Audio/Sink priority.session=1 audio.position=[FL FR] object.linger=true }" > /dev/null
-pwh wait-node harness.app.sink > /dev/null || fail "harness.app.sink did not appear"
+wait_node harness.app.sink > /dev/null || fail "harness.app.sink did not appear"
 pw-dump | python3 -c 'import json,sys; print("\n".join(sorted(str((o.get("info") or {}).get("props",{}).get("node.name")) for o in json.load(sys.stdin) if o.get("type")=="PipeWire:Interface:Node")))' > "$CASE_OUT/baseline-nodes.txt"
 
 pwh tone "$CASE_OUT/low.wav" --tone "$LOW=$AMP" --seconds "$TONE_SECONDS" > /dev/null
@@ -125,7 +125,7 @@ fake_app() {
   cp "$(command -v pw-cat)" "$CASE_OUT/fake-apps/$1"
   "$CASE_OUT/fake-apps/$1" --playback -P "{ application.name=\"$2\" node.name=harness.app.$1 node.autoconnect=false }" \
     "$CASE_OUT/low.wav" > "$CASE_OUT/app-$1.log" 2>&1 &
-  pwh wait-node "harness.app.$1" > /dev/null || fail "fake $2 stream did not appear"
+  wait_node "harness.app.$1" > /dev/null || fail "fake $2 stream did not appear"
   pwh link "harness.app.$1" harness.app.sink > "$CASE_OUT/app-$1.link.json" ||
     fail "linking fake $2: $(cat "$CASE_OUT/app-$1.link.json")"
 }
@@ -149,6 +149,11 @@ for app in firefox:Firefox chromium:Chromium; do
     pwh_ok app-$app app-identity harness.app.$app --binary "$app" --name "$name"
   check "fake $app stream still plays only into harness.app.sink" app_unmoved "$app"
 done
+BROWSER_ID=$(node_id Browser)
+curl -s -X POST -H 'Content-Type: application/json' \
+  --data "{\"Pipewire\":{\"SetApplicationRoute\":[{\"device_type\":\"Source\",\"process\":\"firefox\",\"name\":\"Firefox\"},\"$BROWSER_ID\"]}}" \
+  "$API/api/command" > "$CASE_OUT/set-app-route.json"
+check "assigning an application is refused by the gate" grep -q 'Moving applications is disabled' "$CASE_OUT/set-app-route.json"
 check "default metadata unchanged: no stream targets or defaults written" \
   pwh_ok metadata-first-start metadata --expect "$CASE_OUT/default-metadata-before.json"
 kill "$FIREFOX_PID" "$CHROMIUM_PID"; wait "$FIREFOX_PID" "$CHROMIUM_PID" 2> /dev/null || true
@@ -191,6 +196,10 @@ rc=0
 curl -s -o /dev/null --max-time 3 "$OTHER_URL/api/get-devices" || rc=$?
 check "request to non-loopback $OTHER_ADDR is refused (curl rc $rc)" test "$rc" = 7
 http_code() { curl -s -o /dev/null -w '%{http_code}' --max-time 3 "$@" || true; }
+check "UI page forbids framing" bash -c \
+  'curl -s -D - -o /dev/null "$1/" | tr -d "\r" | grep -qi "^content-security-policy: frame-ancestors '"'"'none'"'"'$"' _ "$API"
+check "API responses forbid framing" bash -c \
+  'curl -s -D - -o /dev/null "$1/api/get-devices" | tr -d "\r" | grep -qi "^x-frame-options: deny$"' _ "$API"
 check "loopback request without Origin is served" test "$(http_code -X POST -H 'Content-Type: application/json' --data '"Ping"' "$API/api/command")" = 200
 check "DNS-rebinding Host is rejected" test "$(http_code -H 'Host: rebind.example:6498' "$API/api/get-devices")" = 403
 check "cross-origin command is rejected" \
@@ -215,7 +224,7 @@ cli node create virtual-source Music
 cli node create virtual-source Call
 cli node create virtual-target Stream
 cli node create virtual-target CallSend
-for n in mixyard_music mixyard_call mixyard_stream mixyard_callsend; do pwh wait-node "$n" > /dev/null || fail "$n did not appear"; done
+for n in mixyard_music mixyard_call mixyard_stream mixyard_callsend; do wait_node "$n" > /dev/null || fail "$n did not appear"; done
 # New targets listen to mix A; the CLI rejects setting the mix they already have.
 cli node edit Music set-volume 80 a
 cli node edit Call set-volume 100 a
@@ -278,8 +287,9 @@ cli node create physical-target Speakers
 cli node edit Speakers attach-physical-node "$(pw_id ci_hw_sink)"
 cli route set Music Speakers true
 sleep 0.5
-hw_sink_linked() { ! pwh links --to ci_hw_sink --expect-count 0 > /dev/null; }
-check "explicit attach links Speakers into ci_hw_sink" hw_sink_linked
+# Both channels of a Mixyard node linked into ci_hw_sink (a probe error fails).
+hw_sink_linked() { pwh_ok hw-sink-linked-$1 links --to ci_hw_sink --from-owned --min-count 2; }
+check "explicit attach links Speakers into ci_hw_sink" hw_sink_linked attach
 record_frames ci_hw_sink "$CASE_OUT/hw-sink.wav" "$CAPTURE_FRAMES" --monitor
 check "attached ci_hw_sink plays Music at volume 50" \
   pwh_ok levels-hw-sink levels --captured "$CASE_OUT/hw-sink.wav" --expect "$LOW=$(gain 50)" --min-seconds "$SECONDS_PER_CAPTURE"
@@ -288,9 +298,9 @@ check "attached ci_hw_sink plays Music at volume 50" \
 curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio.json"
 check "engine reset accepted" grep -q '"Ok"' "$CASE_OUT/reset-audio.json"
 sleep 4 # the daemon waits 2 s before restarting the engine
-pwh wait-node mixyard_music > /dev/null || fail "mixyard_music not back after the reset"
+wait_node mixyard_music > /dev/null || fail "mixyard_music not back after the reset"
 sleep 1
-check "attachment survives an engine reset" hw_sink_linked
+check "attachment survives an engine reset" hw_sink_linked reset
 # One attachment of each kind the profile stores: physical target (Speakers),
 # physical source and virtual target.
 cli node create physical-source Mic
@@ -323,7 +333,7 @@ daemon_stop
 check "no Mixyard nodes or links after SIGTERM" pwh_ok no-owned-after-stop assert-no-owned --wait 5
 check "fake hardware unlinked after stop" hw_untouched after-stop
 daemon_start restart
-for n in mixyard_music mixyard_stream; do pwh wait-node "$n" > /dev/null || fail "$n not restored"; done
+for n in mixyard_music mixyard_stream; do wait_node "$n" > /dev/null || fail "$n not restored"; done
 status_json > "$CASE_OUT/restart.status.json"
 check "Speakers, Mic and CallSend kept in the profile without attachments" python3 -c '
 import json, sys

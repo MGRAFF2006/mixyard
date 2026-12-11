@@ -358,8 +358,7 @@ def load_dump(path):
         with open(path) as f:
             dump = json.load(f)
     else:
-        dump = json.loads(subprocess.run(["pw-dump"], check=True, capture_output=True, text=True,
-                                         timeout=20).stdout)
+        dump = live_dump()
     # Objects created through the daemon's own PipeWire connection carry its client.id.
     _daemon_clients.clear()
     _daemon_clients.update(
@@ -367,6 +366,23 @@ def load_dump(path):
         if o.get("type") == "PipeWire:Interface:Client"
         and props(o).get("application.process.binary") == DAEMON_BINARY)
     return dump
+
+
+def live_dump(attempts=5):
+    """pw-dump of the live session. pw-dump can fail or print nothing while
+    objects are being created or destroyed, so retry briefly before giving up."""
+    error = None
+    for _ in range(attempts):
+        proc = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=20)
+        if proc.returncode == 0 and proc.stdout.strip():
+            try:
+                return json.loads(proc.stdout)
+            except ValueError as e:
+                error = f"invalid JSON: {e}"
+        else:
+            error = f"pw-dump exit {proc.returncode}: {proc.stderr.strip()[-300:]}"
+        time.sleep(0.2)
+    raise RuntimeError(error)
 
 
 def props(obj):
@@ -472,9 +488,11 @@ def cmd_nodes(args):
 
 def cmd_links(args):
     found = [lk for lk in links(load_dump(args.dump))
-             if (args.to is None or lk["to"] == args.to) and (args.source is None or lk["from"] == args.source)]
+             if (args.to is None or lk["to"] == args.to) and (args.source is None or lk["from"] == args.source)
+             and (not args.from_owned or lk["from_owned"] or lk["owned"])]
     return out({"check": "links", "to": args.to, "from": args.source, "links": found},
-               args.expect_count is None or len(found) == args.expect_count)
+               (args.expect_count is None or len(found) == args.expect_count)
+               and (args.min_count is None or len(found) >= args.min_count))
 
 
 def cmd_assert_no_owned(args):
@@ -636,10 +654,18 @@ def cmd_unlink(args):
 
 def cmd_wait_node(args):
     deadline = time.monotonic() + args.timeout
+    error = None
     while True:
-        found = [node_summary(o) for o in nodes(load_dump(None)) if props(o).get("node.name") == args.name]
+        try:
+            found = [node_summary(o) for o in nodes(load_dump(None)) if props(o).get("node.name") == args.name]
+            error = None
+        except (RuntimeError, subprocess.TimeoutExpired) as e:
+            found, error = [], str(e)
         if found or time.monotonic() > deadline:
-            return out({"check": "wait-node", "name": args.name, "nodes": found}, bool(found))
+            result = {"check": "wait-node", "name": args.name, "nodes": found}
+            if error:
+                result["error"] = error
+            return out(result, bool(found))
         time.sleep(0.1)
 
 
@@ -842,7 +868,9 @@ def main():
         if name == "links":
             p.add_argument("--to")
             p.add_argument("--from", dest="source")
+            p.add_argument("--from-owned", action="store_true", help="only links from Mixyard-owned nodes")
             p.add_argument("--expect-count", type=int)
+            p.add_argument("--min-count", type=int)
         if name == "assert-no-owned":
             p.add_argument("--wait", type=float, default=0)
         if name == "assert-not-linked":
