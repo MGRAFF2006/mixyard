@@ -195,10 +195,11 @@ export default {
                    @input="e => volume_changed(e, node.node_id)"/></div>
 
           <div :style="{ width: `calc(${maxDeviceNameWidth} + 25px)` }" class="selector">
-            <div class="inner" @click="open_selector($event, node, index)">
+            <!-- Mixyard does not move application streams yet; the daemon refuses it. -->
+            <div class="inner read-only"
+                 title="Moving applications is not available in this Mixyard version; choose a Mixyard device in your system's sound settings">
               <span v-if="this.get_target(node) === '-1'">Default</span>
               <span v-else>{{ this.get_application_target_name(node) }}</span>
-              <font-awesome-icon :icon="['fas', 'angle-down']" class="selector-icon"/>
             </div>
           </div>
         </div>
@@ -278,6 +279,12 @@ export default {
 .selector .inner:hover {
   background-color: #3b413f;
   cursor: pointer;
+}
+
+.selector .inner.read-only,
+.selector .inner.read-only:hover {
+  cursor: default;
+  background-color: transparent;
 }
 
 .selector .inner span {
