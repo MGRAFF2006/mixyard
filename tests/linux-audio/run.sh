@@ -170,6 +170,8 @@ pwh dump > "$CASE_OUT/first-start.pw-dump.json" || fail "pw-dump failed"
 # The dump must show Mixyard's nodes, so an empty dump cannot pass the negative check.
 check "no node is named or described as Pipeweaver" \
   bash -c "grep -q mixyard_system '$CASE_OUT/first-start.pw-dump.json' && ! grep -qi pipeweaver '$CASE_OUT/first-start.pw-dump.json'"
+check "every node the daemon made has a Mixyard name" \
+  pwh_ok owned-names-first owned-names --dump "$CASE_OUT/first-start.pw-dump.json"
 check "virtual devices are described as Mixyard" \
   pwh_ok system-node nodes --prop node.name=mixyard_system --prop "node.description=Mixyard System" --expect-count 1
 check "Mixyard devices have the lowest default-selection priority" \
@@ -374,7 +376,7 @@ check "the attached device stays linked" hw_sink_linked twin
 pw-cli destroy "$(pw_id ci_hw_sink_twin)" > /dev/null
 # One attachment of each kind the profile stores: physical target (Speakers),
 # physical source and virtual target.
-# A microphone feeds its strips through one capture bridge (bridge-put/-get).
+# A microphone feeds its strips through one capture bridge (mixyard.bridge-put/-get).
 # Deleting the only strip that uses it releases the microphone.
 cli node create physical-source MicTmp
 cli node edit MicTmp attach-physical-node "$(pw_id ci_hw_source)"
@@ -385,7 +387,7 @@ sleep 0.5
 check "deleting the last strip that uses the microphone unlinks it" \
   pwh_ok mic-released links --from ci_hw_source --expect-count 0
 check "and removes its capture bridge" \
-  pwh_ok bridge-gone nodes --prop node.name=bridge-get.ci_hw_source --expect-count 0
+  pwh_ok bridge-gone nodes --prop node.name=mixyard.bridge-get.ci_hw_source --expect-count 0
 # The same microphone on two strips: removing it from Mic2 keeps Mic's input.
 cli node create physical-source Mic
 cli node edit Mic attach-physical-node "$(pw_id ci_hw_source)"
@@ -393,12 +395,13 @@ cli node create physical-source Mic2
 cli node edit Mic2 attach-physical-node "$(pw_id ci_hw_source)"
 sleep 0.5
 check "the microphone is captured" pwh_ok mic-linked-two links --from ci_hw_source --min-count 2
-check "the bridge feeds both strips" pwh_ok bridge-two links --from bridge-get.ci_hw_source --expect-count 4
+check "the bridge feeds both strips" pwh_ok bridge-two links --from mixyard.bridge-get.ci_hw_source --expect-count 4
+check "every node the daemon made has a Mixyard name (filters and bridges too)" pwh_ok owned-names-attached owned-names
 cli node edit Mic2 remove-physical-node 0
 sleep 0.5
 check "removing it from Mic2 keeps the microphone captured" \
   pwh_ok mic-linked-after-remove links --from ci_hw_source --min-count 2
-check "and the bridge feeds only Mic" pwh_ok bridge-one links --from bridge-get.ci_hw_source --expect-count 2
+check "and the bridge feeds only Mic" pwh_ok bridge-one links --from mixyard.bridge-get.ci_hw_source --expect-count 2
 # An engine reset continues from the session's state in memory: once Mic's
 # attachment is saved, block further saves (a directory where the daemon
 # writes its temporary file), detach, reset, and the microphone stays released.
@@ -518,6 +521,7 @@ for _ in $(seq 50); do other_sinks_gone 2> /dev/null && break; sleep 0.1; done
 check "the other sinks are gone" other_sinks_gone
 sleep 1
 pwh defaults > "$CASE_OUT/defaults-no-other-sink.json" || true # evidence: may name a Mixyard sink
+check "graph readable while no other sink exists" pwh_ok no-other-sink.pw-dump dump
 # The metadata must be read in this window (a failed read fails the case), and
 # its configured defaults must be exactly those from the start.
 check "default metadata readable while no other sink exists" \
@@ -536,8 +540,9 @@ for _ in $(seq 50); do hw_untouched sink-back > /dev/null 2>&1 && break; sleep 0
 check "the real sink is the default again" hw_untouched sink-back
 sleep 0.5
 kill "$METADATA_MONITOR"; wait "$METADATA_MONITOR" 2> /dev/null || true
-check "the default sink only fell back to a Mixyard sink and returned; nothing else was written" \
-  pwh_ok metadata-changes metadata-changes "$CASE_OUT/metadata-monitor.log" --baseline "$CASE_OUT/default-metadata-before.json"
+check "the default sink only fell back to a live Mixyard sink and returned; nothing else was written or removed" \
+  pwh_ok metadata-changes metadata-changes "$CASE_OUT/metadata-monitor.log" --baseline "$CASE_OUT/default-metadata-before.json" \
+  --window-dump "$CASE_OUT/no-other-sink.pw-dump.json"
 check "default metadata as before" pwh_ok metadata-sink-back metadata --expect "$CASE_OUT/default-metadata-before.json"
 daemon_stop
 check "no Mixyard nodes or links after the second SIGTERM" pwh_ok no-owned-final assert-no-owned --wait 5

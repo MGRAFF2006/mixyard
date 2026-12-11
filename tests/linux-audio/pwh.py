@@ -147,6 +147,8 @@ def cmd_levels(args):
     errors = []
     if seconds < args.min_seconds:
         errors.append(f"only {seconds} whole seconds after skip, need {args.min_seconds}")
+    if ch != 2:
+        errors.append(f"{ch} channel(s), expected stereo")
     for item in args.expect:
         f, a = item.split("=")
         freq, expect = float(f), float(a)
@@ -524,9 +526,16 @@ def live_dump(attempts=5):
         proc = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=20)
         if proc.returncode == 0 and proc.stdout.strip():
             try:
-                return json.loads(proc.stdout)
+                dump = json.loads(proc.stdout)
             except ValueError as e:
                 error = f"invalid JSON: {e}"
+            else:
+                # A live session always has the core and nodes; anything less is
+                # an incomplete read, which must not satisfy "no such link".
+                types = {o.get("type") for o in dump if isinstance(o, dict)} if isinstance(dump, list) else set()
+                if {"PipeWire:Interface:Core", "PipeWire:Interface:Node"} <= types:
+                    return dump
+                error = "pw-dump returned no core or no nodes"
         else:
             error = f"pw-dump exit {proc.returncode}: {proc.stderr.strip()[-300:]}"
         time.sleep(0.2)
@@ -634,8 +643,33 @@ def cmd_nodes(args):
                args.expect_count is None or len(found) == args.expect_count)
 
 
+def cmd_owned_names(args):
+    """Every node the daemon created through its PipeWire connection is named
+    `mixyard_<name>` (devices) or `mixyard.<filter>` (filters, bridges), so
+    none takes a generic or upstream name; at least one such node exists."""
+    dump = load_dump(args.dump)
+    made = [props(o) for o in nodes(dump) if _int(props(o).get("client.id")) in _daemon_clients]
+    names = sorted(str(p.get("node.name")) for p in made)
+    bad = [n for n in names if not (n.startswith("mixyard_") or n.startswith("mixyard."))]
+    return out({"check": "owned-names", "names": names, "bad": bad}, bool(names) and not bad)
+
+
+def _int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return -1
+
+
 def cmd_links(args):
-    found = [lk for lk in links(load_dump(args.dump))
+    dump = load_dump(args.dump)
+    names = {props(o).get("node.name") for o in nodes(dump)}
+    missing = [n for n in (args.to, args.source) if n is not None and n not in names]
+    if missing:
+        # "No link from X" only means something while X exists.
+        return out({"check": "links", "to": args.to, "from": args.source,
+                    "error": f"no node named {', '.join(missing)}"}, False)
+    found = [lk for lk in links(dump)
              if (args.to is None or lk["to"] == args.to) and (args.source is None or lk["from"] == args.source)
              and (not args.from_owned or lk["from_owned"] or lk["owned"])]
     return out({"check": "links", "to": args.to, "from": args.source, "links": found},
@@ -729,6 +763,8 @@ def default_metadata_entries():
     """Every entry of the `default` metadata, all subjects (default devices and
     per-stream targets such as target.object), as sorted [subject, key, value, type]."""
     proc = subprocess.run(["pw-metadata", "-n", "default"], capture_output=True, text=True, timeout=10)
+    if proc.returncode != 0:
+        raise LookupError(f"pw-metadata exit {proc.returncode}: {proc.stderr.strip()[-300:]}")
     text = proc.stdout + proc.stderr
     if 'Found "default" metadata' not in text:
         raise LookupError("no default metadata")
@@ -769,7 +805,13 @@ def cmd_metadata_changes(args):
     with open(args.baseline) as f:
         before = [list(e) for e in json.load(f)]
     fallbacks = [e for e in seen if fallback_sink(e)]
-    unexpected = [e for e in seen if e not in before and not fallback_sink(e)]
+    # The fallback must name a Mixyard sink that existed while no other sink
+    # did (the --window-dump), not just any name with the prefix.
+    with open(args.window_dump) as f:
+        live = {props(o).get("node.name") for o in nodes(json.load(f))
+                if props(o).get("media.class") == "Audio/Sink"}
+    fallbacks = [e for e in fallbacks if json.loads(e[2]).get("name") in live]
+    unexpected = [e for e in seen if e not in before and e not in fallbacks]
     sinks = [e for e in seen if e[:2] == [0, "default.audio.sink"]]
     restored = bool(sinks) and sinks[-1] in before
     res = {"check": "metadata-changes", "entries": len(seen), "fallbacks": fallbacks,
@@ -1038,7 +1080,7 @@ def main():
     p.add_argument("--min-frames", type=int, default=48000)
     p.add_argument("--max-offset", type=int, default=48000, help="max expected frames lost before the match")
     p.add_argument("--max-gaps", type=int, default=0,
-                   help="allowed silent gaps after which the signal continues unchanged (dropouts)")
+                   help="allowed silent gaps after which the signal continues unchanged")
     p.add_argument("--max-settle", type=int, default=16384,
                    help="max frames from onset to the start of the exact copy (link setup)")
     p.add_argument("--max-onset", type=int, help="fail if the first sound comes later than this frame")
@@ -1070,6 +1112,7 @@ def main():
 
     for name, fn, helptext in (("nodes", cmd_nodes, "list nodes matching --prop key=value"),
                                ("links", cmd_links, "list links, optionally --to/--from a node name"),
+                               ("owned-names", cmd_owned_names, "the daemon's nodes all have Mixyard names"),
                                ("assert-no-owned", cmd_assert_no_owned, "no Mixyard-owned objects or links remain"),
                                ("assert-not-linked", cmd_assert_not_linked, "no owned node links into NODE"),
                                ("defaults", cmd_defaults, "default sink/source are not owned (and as expected)")):
@@ -1114,6 +1157,7 @@ def main():
     p = sub.add_parser("metadata-changes", help="a pw-metadata -m log shows only effective-default changes")
     p.add_argument("log")
     p.add_argument("--baseline", required=True)
+    p.add_argument("--window-dump", required=True, help="pw-dump taken while no other sink existed")
     p.set_defaults(fn=cmd_metadata_changes)
 
     p = sub.add_parser("link", help="link SOURCE outputs (or --monitor ports) to TARGET inputs by channel")
