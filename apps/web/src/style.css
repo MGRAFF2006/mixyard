@@ -36,6 +36,7 @@ main { padding-top: 22px; }
 .error { color: #8a2828; border-color: #d7a2a2; background: #fff3f3; }
 .warning { color: #714300; border-color: #cfb37e; background: #fff9eb; }
 .success { color: #125e58; border-color: #93bcb6; background: #edf8f5; }
+.info { color: #34495e; border-color: #c6d3df; background: #fff; }
 .message button { margin: 3px; }
 .simulated { color: var(--caution); border-left: 3px solid #ba7d24; padding: 5px 12px; margin: 16px 0 0; }
 .validation { color: var(--teal); margin-top: 12px; }

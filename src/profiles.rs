@@ -351,6 +351,11 @@ impl Store {
         snapshot.store_revision = next;
         snapshot.validate()
     }
+    /// Startup check: fails on an unsafe or foreign existing directory; a
+    /// missing directory is fine and is created privately on first write.
+    pub fn check_location(&self) -> Result<(), Error> {
+        self.check_directory().map(|_| ())
+    }
     fn check_directory(&self) -> Result<bool, Error> {
         check_directory(&self.directory, &[DATA, LOCK, PENDING])
     }

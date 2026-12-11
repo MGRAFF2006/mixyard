@@ -5,7 +5,23 @@ runner. `linux-lanes.json` records the original workflow, job, matrix row and
 lane deadline. Each local composite contains explicit action invocations and
 commands; there is no runtime workflow interpreter. Path selection uses Git
 objects, includes both sides of renames, and falls back to all lanes for missing
-history, unknown paths, shared sources, manifests and CI changes.
+history, unknown paths, shared sources, manifests and CI changes. Unmapped
+Markdown at the root, under `docs/` or directly in `.github/`, and issue/PR
+templates select no lane; lane-mapped docs still select their lane.
+
+A root `tests/` path selects only the lanes that match it, provided some lane
+names it with a pattern narrower than a catch-all (`tests/**`, `tests/*`,
+`tests/*.rs`). Lanes that format, lint or run every test target (`cargo fmt`,
+`--all-targets`, an unfiltered `cargo test`) carry `tests/**`, so any test
+change still selects them; lanes running `--test` subsets name those targets
+and their `#[path]`/`include_*` support directories. A new or unmapped test or
+support path matches only catch-alls and runs every lane. Prefix families such
+as `tests/runtime*.rs` deliberately claim new files of that name; the all-test
+lanes still compile and run them. `TestMapping` in `test_select_linux_fixtures.py`
+parses the lanes' cargo commands (plus two pinned non-cargo readers) and fails
+when a lane uses a test target or support file it does not match. Mapping a new
+test file is optional; until then it runs every lane. `src/` stays all-lane: the root library, bins and `#[path]`-included
+sources reach nearly every Rust lane under several feature and target sets.
 
 Individual workflow dispatch entrypoints retain their original jobs. Mixed
 matrices select only native rows on automatic events and their original rows
@@ -36,6 +52,9 @@ explicitly select stable or 1.99.0 through RUSTUP_TOOLCHAIN. Setup actions retai
 their original versions and inputs. Installations and tool caches are shared;
 this is state isolation, not a security sandbox. Public apt dependencies and
 Cargo-installed tools can remain installed between lanes.
+Before any lane, `disable_apt_source.py` disables only the runner image's unused
+ondrej/php PPA, whose changed release Label makes every `apt-get update` fail;
+signature and release-info checks for all other sources are unchanged.
 
 Every composite invocation has its original job deadline. The aggregate job
 has a 360-minute ceiling, conservatively respecting the documented six-hour CI

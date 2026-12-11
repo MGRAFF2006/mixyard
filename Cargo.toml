@@ -4,7 +4,14 @@ default-run = "mixyard"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Read-only configuration validation and dry-run audio routing policy"
+description = "Open-source audio router core: routing policy, offline DSP, local runtime and web console service"
+repository = "https://github.com/MGRAFF2006/mixyard"
+homepage = "https://github.com/MGRAFF2006/mixyard"
+readme = "README.md"
+keywords = ["audio", "routing", "mixer", "dsp", "patchbay"]
+categories = ["multimedia::audio", "command-line-utilities"]
+# Binaries ship through GitHub releases; crates.io publishing is a separate decision.
+publish = false
 
 [features]
 default = ["desktop"]

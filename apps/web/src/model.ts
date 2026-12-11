@@ -11,7 +11,7 @@ export type Config = Raw & { schemaVersion: 2; revision: number; sources: Source
 export type Inventory = Raw & { schemaVersion: 2; revision: number; platform: string; evidence: 'simulated' | 'native-discovery'; sources: Raw[]; outputs: Raw[] }
 export type Profile = { id: string; name: string; config: Config }
 export type Snapshot = { format: string; schemaVersion: 1; storeRevision: number; configRevision: number; profiles: Profile[]; draft: Config | null; previousDraft: Config | null }
-export type Status = { connected: boolean; snapshot: Raw | null; error: string | null }
+export type Status = { connected: boolean; snapshot: Raw | null; error: string | null; runtimeAbsent?: boolean }
 export type Inspection = Raw & { planAvailable: boolean; preflightError: string | null; inventoryEvidence: string; findings: { subject: string; code: string }[]; sources: Raw[]; outputs: Raw[] }
 export const MAX_INPUT_BYTES = 131_072
 export const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
