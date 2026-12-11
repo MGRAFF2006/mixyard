@@ -37,7 +37,8 @@ API=http://127.0.0.1:$PORT
 DAEMON_PID=""
 RATE=48000
 CAPTURE_FRAMES=$((SECONDS_PER_CAPTURE * RATE + RATE / 4))
-TONE_SECONDS=$((SECONDS_PER_CAPTURE + 4))
+# Long enough for every capture the players feed (seven at most) plus pauses.
+TONE_SECONDS=$((7 * SECONDS_PER_CAPTURE + 30))
 LOW=300  # Music
 HIGH=1300 # Call
 AMP=0.25
@@ -111,8 +112,8 @@ pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=har
 pwh wait-node harness.app.sink > /dev/null || fail "harness.app.sink did not appear"
 pw-dump | python3 -c 'import json,sys; print("\n".join(sorted(str((o.get("info") or {}).get("props",{}).get("node.name")) for o in json.load(sys.stdin) if o.get("type")=="PipeWire:Interface:Node")))' > "$CASE_OUT/baseline-nodes.txt"
 
-pwh tone "$CASE_OUT/low.wav" --tone "$LOW=$AMP" --seconds 60 > /dev/null
-pwh tone "$CASE_OUT/high.wav" --tone "$HIGH=$AMP" --seconds 60 > /dev/null
+pwh tone "$CASE_OUT/low.wav" --tone "$LOW=$AMP" --seconds "$TONE_SECONDS" > /dev/null
+pwh tone "$CASE_OUT/high.wav" --tone "$HIGH=$AMP" --seconds "$TONE_SECONDS" > /dev/null
 pwh_ok metadata-baseline metadata --save "$CASE_OUT/default-metadata-before.json"
 
 # fake_app BINARY NAME: a playback stream into harness.app.sink whose client
@@ -282,6 +283,14 @@ check "explicit attach links Speakers into ci_hw_sink" hw_sink_linked
 record_frames ci_hw_sink "$CASE_OUT/hw-sink.wav" "$CAPTURE_FRAMES" --monitor
 check "attached ci_hw_sink plays Music at volume 50" \
   pwh_ok levels-hw-sink levels --captured "$CASE_OUT/hw-sink.wav" --expect "$LOW=$(gain 50)" --min-seconds "$SECONDS_PER_CAPTURE"
+# An engine reset (as from a buffer-size change) stays in the same session:
+# the attachment must come back.
+curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio.json"
+check "engine reset accepted" grep -q '"Ok"' "$CASE_OUT/reset-audio.json"
+sleep 4 # the daemon waits 2 s before restarting the engine
+pwh wait-node mixyard_music > /dev/null || fail "mixyard_music not back after the reset"
+sleep 1
+check "attachment survives an engine reset" hw_sink_linked
 # One attachment of each kind the profile stores: physical target (Speakers),
 # physical source and virtual target.
 cli node create physical-source Mic
@@ -290,11 +299,11 @@ cli node edit CallSend attach-physical-node "$(pw_id ci_hw_sink)"
 MUSIC_ID=$(node_id Music)
 curl -s -X POST -H 'Content-Type: application/json' \
   --data "{\"Pipewire\":{\"SetDefaultOutput\":\"$MUSIC_ID\"}}" "$API/api/command" > "$CASE_OUT/set-default-output.json"
-check "setting the default output is refused" grep -q '"Err"' "$CASE_OUT/set-default-output.json"
+check "setting the default output is refused by the gate" grep -q 'disabled in this Mixyard version' "$CASE_OUT/set-default-output.json"
 STREAM_ID=$(node_id Stream)
 curl -s -X POST -H 'Content-Type: application/json' \
   --data "{\"Pipewire\":{\"SetDefaultInput\":\"$STREAM_ID\"}}" "$API/api/command" > "$CASE_OUT/set-default-input.json"
-check "setting the default input is refused" grep -q '"Err"' "$CASE_OUT/set-default-input.json"
+check "setting the default input is refused by the gate" grep -q 'disabled in this Mixyard version' "$CASE_OUT/set-default-input.json"
 sleep 0.5
 check "default sink and source unchanged" pwh_ok defaults-after-set-default defaults --expect-sink ci_hw_sink --expect-source ci_hw_source
 check "default metadata unchanged after the refused requests" \

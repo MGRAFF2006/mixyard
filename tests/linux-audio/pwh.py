@@ -119,14 +119,14 @@ def cmd_tone(args):
     return out({"check": "tone", "path": args.out, "tones": tones, "frames": n}, True)
 
 
-def tone_amplitude(samples, channels, rate, freq, start, count):
+def tone_amplitude(samples, channels, rate, freq, start, count, channel=0):
     """Amplitude of one sine component by correlation with sin/cos over `count`
-    frames of channel 0. Over whole seconds of integer-Hz tones, other tones in
+    frames of one channel. Over whole seconds of integer-Hz tones, other tones in
     the same signal contribute nothing."""
     w = 2 * math.pi * freq / rate
     i_sum = q_sum = 0.0
     for k in range(count):
-        v = samples[(start + k) * channels]
+        v = samples[(start + k) * channels + channel]
         i_sum += v * math.cos(w * k)
         q_sum += v * math.sin(w * k)
     return 2 * math.hypot(i_sum, q_sum) / count
@@ -135,8 +135,9 @@ def tone_amplitude(samples, channels, rate, freq, start, count):
 def cmd_levels(args):
     """Each --expect FREQ=AMPLITUDE tone is present at that amplitude within
     --rel-tol (relative), or, for AMPLITUDE 0, below --floor. Measured per
-    whole second after --skip seconds; every second must pass, so a level that
-    drifts or drops out fails."""
+    whole second after --skip seconds on every channel; every second of every
+    channel must pass, so a level that drifts, drops out or is wrong on one
+    side fails."""
     rate, ch, samp = read_wav(args.captured)
     frames = len(samp) // ch
     start = int(args.skip * rate)
@@ -149,16 +150,19 @@ def cmd_levels(args):
     for item in args.expect:
         f, a = item.split("=")
         freq, expect = float(f), float(a)
-        measured = [tone_amplitude(samp, ch, rate, freq, start + k * rate, rate) for k in range(seconds)]
+        measured = [[tone_amplitude(samp, ch, rate, freq, start + k * rate, rate, c) for k in range(seconds)]
+                    for c in range(ch)]
         res["tones"][f] = {"expect": expect, "measured": measured}
-        for m in measured:
-            if expect == 0.0:
-                if m > args.floor:
-                    errors.append(f"{f} Hz at {m:.3g}, expected below {args.floor:g}")
+        for c, per_second in enumerate(measured):
+            for m in per_second:
+                if expect == 0.0:
+                    if m > args.floor:
+                        errors.append(f"{f} Hz on channel {c} at {m:.3g}, expected below {args.floor:g}")
+                        break
+                elif abs(m - expect) > args.rel_tol * expect:
+                    errors.append(f"{f} Hz on channel {c} at {m:.6g}, expected {expect:.6g} "
+                                  f"(rel tol {args.rel_tol:g})")
                     break
-            elif abs(m - expect) > args.rel_tol * expect:
-                errors.append(f"{f} Hz at {m:.6g}, expected {expect:.6g} (rel tol {args.rel_tol:g})")
-                break
     if res["non_finite"]:
         errors.append("non-finite samples")
     if errors:
