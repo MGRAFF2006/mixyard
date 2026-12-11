@@ -195,10 +195,11 @@ impl PhysicalDevices for PipewireManager {
 
                         self.link_create_filter_to_filter(src, dest_id).await?;
 
-                        if let Some(devices) = self.physical_source.get_mut(&device.description.id)
-                            && !devices.contains(&node.node_id)
-                        {
-                            devices.push(node.node_id);
+                        // Mixyard: record the use (see connect_for_node), also for a strip
+                        // that has no entry yet.
+                        let users = self.physical_source.entry(dest_id).or_default();
+                        if !users.contains(&node_id) {
+                            users.push(node_id);
                         }
 
                         // We'll force upgrade the description regardless, just to ensure the
@@ -213,7 +214,9 @@ impl PhysicalDevices for PipewireManager {
                         // Let the Primary Worker know we've changed the config
                         let _ = sender.send(WorkerMessage::ProfileChanged).await;
 
-                        break 'start;
+                        // Mixyard: every strip that lists this device gets it back (upstream stopped
+                        // at the first), so a device shared by two strips survives an engine reset.
+                        continue 'start;
                     }
                 }
             }
@@ -306,7 +309,9 @@ impl PhysicalDevices for PipewireManager {
                         // Let the Primary Worker know we've changed the config
                         let _ = sender.send(WorkerMessage::ProfileChanged).await;
 
-                        break 'start;
+                        // Mixyard: every strip that lists this device gets it back (upstream stopped
+                        // at the first), so a device shared by two strips survives an engine reset.
+                        continue 'start;
                     }
                 }
             }
@@ -389,7 +394,9 @@ impl PhysicalDevices for PipewireManager {
                         // Let the Primary Worker know we've changed the config
                         let _ = sender.send(WorkerMessage::ProfileChanged).await;
 
-                        break 'start;
+                        // Mixyard: every strip that lists this device gets it back (upstream stopped
+                        // at the first), so a device shared by two strips survives an engine reset.
+                        continue 'start;
                     }
                 }
             }
