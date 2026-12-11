@@ -4,7 +4,7 @@ import LevelControl from './LevelControl.vue'
 import ProcessingPanel from './ProcessingPanel.vue'
 import type { ApiClient } from './api.ts'
 import { ConsoleSession } from './session.ts'
-import { copy, MAX_INPUT_BYTES, object, parseImport, readConfig, readInventory, setLevel } from './model.ts'
+import { copy, MAX_INPUT_BYTES, MAX_SEND_GAIN, object, parseImport, readConfig, readInventory, setLevel } from './model.ts'
 import type { Config, Level, Mix, Source } from './model.ts'
 import exampleConfig from './example-config.json?raw'
 import exampleInventory from './example-inventory.json?raw'
@@ -23,7 +23,7 @@ const simulated = computed(() => s.simulated || s.inventory?.evidence === 'simul
   Object.values(source.selector).some(value => typeof value === 'string' && value.startsWith('example:'))))
 const runtimeLabel = computed(() => s.status?.connected ? 'Runtime connected · read only' : s.status ? 'Runtime disconnected' : 'Runtime status unavailable')
 function canReplace(action: string) { return !s.dirty || window.confirm(`${action}? Unsaved local draft edits will be discarded. Export the config first to keep a copy.`) }
-function mutate(level: Level, patch: Partial<Pick<Level, 'gain' | 'mute'>>) { setLevel(level, patch); s.changed() }
+function mutate(level: Level, patch: Partial<Pick<Level, 'gain' | 'mute'>>, max = 1) { setLevel(level, patch, max); s.changed() }
 function master(mix: Mix): Level { return mix.master ?? { gain: 1, mute: false } }
 function changeMaster(mix: Mix, patch: Partial<Pick<Level, 'gain' | 'mute'>>) { mix.master ??= { gain: 1, mute: false }; mutate(mix.master, patch) }
 function send(source: string, mix: string) { return s.local?.sends.find(value => value.source === source && value.mix === mix) }
@@ -148,8 +148,8 @@ onUnmounted(() => { window.removeEventListener('beforeunload', beforeUnload); s.
               </th></tr></thead>
               <tbody><tr v-for="source in s.local.sources" :key="source.id"><th scope="row"><strong>{{ source.id }}</strong><span class="secondary">{{ source.selector.kind }}</span><small class="identity-detail">{{ source.selector.deviceUid ?? source.selector.applicationId }}</small></th>
                 <td v-for="mix in s.local.mixes" :key="mix.id">
-                  <LevelControl v-if="send(source.id, mix.id)" :level="send(source.id, mix.id)!" :label="`${source.id} to ${mix.name}`" :disabled="s.busy"
-                    @gain="mutate(send(source.id, mix.id)!, { gain: $event })" @mute="mutate(send(source.id, mix.id)!, { mute: $event })" />
+                  <LevelControl v-if="send(source.id, mix.id)" :level="send(source.id, mix.id)!" :label="`${source.id} to ${mix.name}`" :disabled="s.busy" :max="MAX_SEND_GAIN"
+                    @gain="mutate(send(source.id, mix.id)!, { gain: $event }, MAX_SEND_GAIN)" @mute="mutate(send(source.id, mix.id)!, { mute: $event }, MAX_SEND_GAIN)" />
                   <div v-else-if="excluded(source, mix)" class="unconfigured"><span>Call return excluded</span></div>
                   <div v-else class="unconfigured"><span>No send</span><button :disabled="s.busy" :aria-label="`Add ${source.id} to ${mix.name} send at zero gain`" @click="addSend(source.id, mix.id)">Add at 0%</button></div>
                 </td>

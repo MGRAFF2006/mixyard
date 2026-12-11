@@ -84,8 +84,9 @@ Live gain and mute (`mx_host_control_v1`) change send, mix master and output
 levels on a running host without rebuilding it. A control thread sends one JSON
 batch (`sends`/`mixes`/`outputs` with `gain` and `mute`, addressed by config
 ids). The batch is validated as a whole by the same `mixyard::plan` that admitted
-the host (gain range, mix headroom, output peak), so moving two sends together
-can be accepted where either change alone would not. The control side computes
+the host (send gains up to +12 dB, mix master and output gains up to 1), and a
+batch applies all of its changes or none. A summed peak above full scale is a
+plan warning, not a rejection; nothing is limited. The control side computes
 every compiled send/output coefficient exactly as the planner does (send level
 times mix master) and publishes the complete snapshot through a lock-free triple
 buffer. The graph owner adopts the newest snapshot at the start of its next
@@ -93,7 +94,7 @@ block: every changed coefficient ramps linearly from its current value over
 `max(1, rate / 200)` frames (5 ms; 240 at 48 kHz) and then holds the target
 exactly, so a settled live level is bit-identical to a fresh admission of the
 same config. All changed edges restart on one shared ramp, so every frame is a
-convex combination of two policy-valid states and mix headroom holds throughout.
+convex combination of two policy-valid states.
 `mx_host_control_applied_v1` reports the newest sequence a successful process
 call used, plus that block's engine first frame, through a seqlock. A worker
 acknowledges a change only after that. The C handle keeps graph-owner state in

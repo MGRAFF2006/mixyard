@@ -1,10 +1,21 @@
 #[path = "audio/support.rs"]
 mod support;
-use mixyard::audio::{Processor, RenderError};
+use mixyard::audio::{Pcm, Processor, Processor64, RenderError};
 use mixyard::{
     AudioFormat, Gain, Mix, Origin, OutputObservation, OutputRoute, Send, Source, Target,
+    MAX_SEND_GAIN,
 };
 use support::*;
+
+fn pcm64(channels: u16, samples: &[f64]) -> Option<Pcm<'_, f64>> {
+    Some(Pcm {
+        format: AudioFormat {
+            channels,
+            sample_rate_hz: 48_000,
+        },
+        samples,
+    })
+}
 
 /// Runnable offline demo and independent literal PCM oracle, using the public
 /// schema-2 example rather than a separate audio routing configuration.
@@ -347,7 +358,7 @@ fn invalid_blocks_fail_closed_before_any_output_and_recover_next_block() {
 }
 
 #[test]
-fn compiler_reuses_policy_for_exclusions_consent_recapture_headroom_and_capacity() {
+fn compiler_reuses_policy_for_exclusions_consent_recapture_and_capacity() {
     let (config, inventory) = example();
     let mut invalid = Vec::new();
     let mut c = config.clone();
@@ -370,7 +381,7 @@ fn compiler_reuses_policy_for_exclusions_consent_recapture_headroom_and_capacity
         .iter_mut()
         .find(|s| s.source == "mic" && s.mix == "record")
         .unwrap()
-        .gain = 0.75;
+        .gain = f64::from_bits(MAX_SEND_GAIN.to_bits() + 1);
     invalid.push((c, inventory.clone()));
     let mut i = inventory.clone();
     i.sources[0].origin = Origin::MixyardProducer;
@@ -389,6 +400,33 @@ fn compiler_reuses_policy_for_exclusions_consent_recapture_headroom_and_capacity
             policy
         );
     }
+}
+
+/// +12 dB boost reaches the PCM unchanged: a summed peak above full scale is a
+/// planner warning, and the core neither clips, limits nor normalizes it.
+#[test]
+fn boosted_sends_sum_above_full_scale_without_clipping() {
+    let (mut config, inventory) = example();
+    for send in config.sends.iter_mut().filter(|s| s.mix == "record") {
+        send.gain = MAX_SEND_GAIN;
+    }
+    let mut p = Processor64::compile(&config, &inventory, 48_000, limits()).unwrap();
+    assert!(p
+        .plan()
+        .diagnostics
+        .iter()
+        .any(|d| d.subject == "mix:record" && d.code == "peak-above-full-scale"));
+    let mut inputs = vec![None; p.plan().sources.len()];
+    inputs[source(&p, "mic")] = pcm64(1, &[0.5]);
+    inputs[source(&p, "spotify")] = pcm64(2, &[0.25, -0.25]);
+    p.render(1, &inputs).unwrap();
+    // Independent oracle: mic duplicated to both channels plus spotify, each x 10^(12/20).
+    let boost = 10f64.powf(12.0 / 20.0);
+    for (actual, expected) in mix(&p, "record").iter().zip([0.75 * boost, 0.25 * boost]) {
+        assert!((actual - expected).abs() < 1e-12, "{actual} vs {expected}");
+    }
+    assert!(mix(&p, "record")[0] > 1.0);
+    assert_eq!(output(&p, "record-input"), mix(&p, "record"));
 }
 
 #[test]

@@ -9,8 +9,10 @@
 //! of call returns are rejected. Every physical output carrying any configured mic
 //! send needs allowMicMonitor consent, including muted/zero sends. Omitted sends OFF.
 //! Outputs use the complete target channel layout; converging routes are rejected.
-//! Renaming changes presentation only. Linear gains finite [0,1]; conservative peak
-//! = master * sum(unmuted sends), including absent sources, then * output gain.
+//! Renaming changes presentation only. Linear gains are finite; sends lie in
+//! [0, MAX_SEND_GAIN] (+12 dB boost), masters and output gains in [0,1].
+//! Conservative peak = master * sum(unmuted sends), including absent sources,
+//! times output gain. A peak above full scale (1) is a plan warning, never an error.
 //! Never normalize. No limiter/DSP. Exact missing/ambiguous targets stay disconnected.
 //! Duplicate observations deduplicate; conflicts fail. Known backend capacities
 //! reject the whole plan, never truncate. Unknown limits/formats are unverified.
@@ -111,6 +113,11 @@ impl Default for Gain {
         }
     }
 }
+/// Largest linear send gain: +12 dB (10^(12/20)). Sends may boost a quiet
+/// source; the summed mix can then exceed full scale, which `plan` reports as a
+/// `peak-above-full-scale` warning. Nothing is limited or normalized.
+pub const MAX_SEND_GAIN: f64 = 3.981_071_705_534_972_2;
+
 impl Gain {
     fn amplitude(self) -> f64 {
         if self.mute {
@@ -119,9 +126,18 @@ impl Gain {
             self.gain
         }
     }
+    /// Mix master and output gains attenuate only.
     fn validate(self) -> Result<(), String> {
         if !self.gain.is_finite() || !(0.0..=1.0).contains(&self.gain) {
             return Err("gain must be finite and in [0,1]".into());
+        }
+        Ok(())
+    }
+    fn validate_send(self) -> Result<(), String> {
+        if !self.gain.is_finite() || !(0.0..=MAX_SEND_GAIN).contains(&self.gain) {
+            return Err(format!(
+                "send gain must be finite and in [0,{MAX_SEND_GAIN}] (at most +12 dB)"
+            ));
         }
         Ok(())
     }
@@ -492,7 +508,7 @@ impl Config {
             let mix = mixes
                 .get(&send.mix)
                 .ok_or_else(|| format!("unknown send mix: {}", send.mix))?;
-            send.level().validate()?;
+            send.level().validate_send()?;
             if !sends.insert((&send.source, &send.mix)) {
                 return Err("duplicate source->mix send".into());
             }
@@ -503,12 +519,6 @@ impl Config {
                         mix.id
                     ));
                 }
-            }
-        }
-        for mix in &self.mixes {
-            let peak = self.peak_bound(mix);
-            if peak > 1.0 {
-                return Err(format!("mix {} peak bound {peak} exceeds headroom 1; lower this mix's sends or master, or mute a send", mix.id));
             }
         }
         let mut output_ids = BTreeSet::new();
@@ -533,13 +543,6 @@ impl Config {
                 })
             {
                 return Err(format!("output {} needs explicit allowMicMonitor consent for microphone monitoring, regardless of mix name or current mute", output.id));
-            }
-            let peak = self.peak_bound(mix) * output.level().amplitude();
-            if peak > 1.0 {
-                return Err(format!(
-                    "output {} peak bound {peak} exceeds headroom 1; lower this output gain",
-                    output.id
-                ));
             }
         }
         let mut policies = BTreeSet::new();
@@ -586,6 +589,18 @@ fn diagnostic(
         code,
         message: message.into(),
     });
+}
+/// Boosted sends may sum above full scale. That is the operator's choice, so it
+/// is a warning on the plan, not a validation error; no limiter is applied.
+fn peak_warning(diagnostics: &mut Vec<Diagnostic>, subject: &str, peak: f64) {
+    if peak > 1.0 {
+        diagnostic(
+            diagnostics,
+            subject,
+            "peak-above-full-scale",
+            format!("Warning: conservative peak bound {peak} exceeds full scale 1 (unmuted sends x master, absent sources included). Nothing is limited or normalized; lower sends, master or output gain if this clips."),
+        );
+    }
 }
 fn resolution_diagnostic(
     diagnostics: &mut Vec<Diagnostic>,
@@ -800,6 +815,13 @@ pub fn plan(config: &Config, inventory: &Inventory) -> Result<Plan, String> {
             rate_conversion_required: rate_conversion,
         });
     }
+    for mix in mixes.values() {
+        peak_warning(
+            &mut diagnostics,
+            &format!("mix:{}", mix.id),
+            config.peak_bound(mix),
+        );
+    }
     let mut outputs = Vec::new();
     let mut desired_outputs: Vec<_> = config.outputs.iter().collect();
     desired_outputs.sort_by(|a, b| a.id.cmp(&b.id));
@@ -836,6 +858,11 @@ pub fn plan(config: &Config, inventory: &Inventory) -> Result<Plan, String> {
         if rate_conversion == Some(true) {
             diagnostic(&mut diagnostics, &format!("output:{}", output.id), "rate-conversion-required", "Negotiate native output conversion and independent clock adaptation before execution.");
         }
+        peak_warning(
+            &mut diagnostics,
+            &format!("output:{}", output.id),
+            config.peak_bound(mix) * output.level().amplitude(),
+        );
         outputs.push(PlannedOutput {
             id: output.id.clone(),
             mix: output.mix.clone(),

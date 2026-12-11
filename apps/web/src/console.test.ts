@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { Api, ApiError } from './api.ts'
 import { ConsoleSession } from './session.ts'
-import { copy, parseImport, readConfig, readInspection, readInventory, readSnapshot, setLevel, signature } from './model.ts'
+import { copy, MAX_SEND_GAIN, parseImport, readConfig, readInspection, readInventory, readSnapshot, setLevel, signature } from './model.ts'
 import type { Snapshot } from './model.ts'
 
 const config = () => readConfig(JSON.parse(readFileSync(new URL('./example-config.json', import.meta.url), 'utf8')))
@@ -59,6 +59,12 @@ test('source sends, master and outputs edit independently; unrelated schema fiel
   assert.deepEqual(readConfig(withUneditedFields).futureField, { keep: true })
   assert.throws(() => setLevel(call, { gain: NaN }), /Gain/)
   assert.equal(call.gain, 0.37)
+  // Sends boost up to +12 dB and round-trip through import; outputs stay at most 1.
+  setLevel(call, { gain: MAX_SEND_GAIN }, MAX_SEND_GAIN)
+  assert.equal(readConfig(parseImport(signature(c))).sends.find(s => s.source === 'mic' && s.mix === 'call')!.gain, MAX_SEND_GAIN)
+  assert.throws(() => setLevel(call, { gain: 4 }, MAX_SEND_GAIN), /\+12 dB/)
+  assert.throws(() => setLevel(output, { gain: 1.01 }), /0–1/)
+  assert.throws(() => readConfig({ ...copy(c), outputs: [{ ...c.outputs[0]!, gain: 2 }, ...c.outputs.slice(1)] }), /0–1/)
 })
 
 test('imports reject wrong schema, duplicate cells and unsafe revisions without coercion', () => {

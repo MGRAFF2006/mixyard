@@ -10,10 +10,12 @@ authoritative schema-2 `mixyard::plan` first. It consumes that plan's exact sour
 resolution, channel mappings, send effective gains (including mix master), and
 output effective gains. It does not accept an independently editable routing
 graph or plan. Exclusions, microphone-monitoring consent, recapture rejection,
-conservative headroom, backend capacity and observation conflicts retain the
-planner's validation. Missing/ambiguous sources and outputs remain disconnected;
-there is no default-device or alternate-source fallback. Conservative headroom
-still includes configured absent sources.
+gain ranges, backend capacity and observation conflicts retain the planner's
+validation. Missing/ambiguous sources and outputs remain disconnected; there is
+no default-device or alternate-source fallback. Sends may boost up to +12 dB
+(`MAX_SEND_GAIN`); the planner reports a conservative peak bound above full
+scale as a `peak-above-full-scale` warning, never an error, and the bound still
+includes configured absent sources.
 
 The caller explicitly selects interleaved IEEE754 Float32 (`Processor`, `Pcm`)
 or Float64 (`Processor64`, `Pcm<f64>`) input, mix and output storage at compilation.
@@ -118,8 +120,9 @@ is independent for each source-to-mix edge; mix master is applied once via the
 planner's send coefficient. Each output applies its own gain/mute after the mix.
 Summation and channel folding use Float64. Float32 processing rounds to Float32
 at the mix and output boundaries; Float64 processing retains Float64 there. No
-limiter, clipping, gain fitting or normalization is performed. With normalized input, planner headroom provides the conservative peak
-bound; finite input above full scale is not silently altered. A single-source,
+limiter, clipping, gain fitting or normalization is performed. With normalized input, the planner's peak bound is conservative;
+a bound above 1 is a warning, and boosted or finite input above full scale is
+not silently altered. A single-source,
 same-layout unity path preserves the selected floating-point bits, including
 signed zero/subnormals. Averaging avoids intermediate overflow for maximum-finite
 Float64 inputs. Other gains, folds and sums incur normal Float64 arithmetic

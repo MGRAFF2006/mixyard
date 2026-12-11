@@ -422,7 +422,8 @@ Runtime → worker:
   `{"sends","mixes","outputs"}` object (without `op`, `id` and `revision`)
   to the engine's `mx_host_control_v1`, which rejects unknown fields and
   empty batches and validates all-or-nothing against the admitted plan
-  (gain in [0, 1], headroom, output peak). The runtime never sends an empty
+  (sends up to +12 dB, mix master and output gain in [0, 1]; a summed peak
+  above full scale is only a plan warning). The runtime never sends an empty
   `control`.
 - `{"op":"links","id":N,"captures":[{key,nodeSerial,nodeName}],"playbacks":[{key,nodeSerial,nodeName}]}`
   replaces the set of real-device links. It is handled immediately, even
