@@ -382,6 +382,11 @@ impl PrimaryWorker {
             dev.attached_devices.retain(|i| seen.insert(i.clone()));
         }
 
+        // Mixyard: attachments to real devices last for one daemon session. A restart (or a crash)
+        // must not silently reconnect a microphone or speakers; the user attaches them again.
+        // This holds until Mixyard's consent and arming model replaces it.
+        profile.forget_device_attachments();
+
         profile
     }
 

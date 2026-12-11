@@ -35,6 +35,10 @@ impl DefaultHandlers for PipewireManager {
     }
 }
 
+// Mixyard: the daemon never changes the system's default sink or source until Mixyard's consent
+// and arming model decides when that is allowed. The UI's "set default" action returns an error.
+const ALLOW_DEFAULT_DEVICE_CHANGES: bool = false;
+
 trait DefaultHandlersInternal {
     fn find_physical_device(&self, id: Ulid, device_type: DeviceType) -> Option<u32>;
     async fn set_default_device(&self, id: Ulid, class: MediaClass) -> Result<()>;
@@ -60,6 +64,10 @@ impl DefaultHandlersInternal for PipewireManager {
     }
 
     async fn set_default_device(&self, id: Ulid, class: MediaClass) -> Result<()> {
+        if !ALLOW_DEFAULT_DEVICE_CHANGES {
+            bail!("Changing the system default device is disabled in this Mixyard version");
+        }
+
         let (valid_types, device_type) = match class {
             MediaClass::Source => (
                 &[NodeType::PhysicalSource, NodeType::VirtualTarget] as &[_],

@@ -1,4 +1,5 @@
 mod default;
+mod session;
 
 use enum_map::{EnumMap, enum_map};
 use pipeweaver_shared::{

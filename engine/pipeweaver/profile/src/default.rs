@@ -1,7 +1,6 @@
 use crate::{
-    DeviceDescription, Devices, Mix, MuteState, MuteStates, PhysicalSourceDevice,
-    PhysicalTargetDevice, Profile, SourceDevices, TargetDevices, VirtualSourceDevice,
-    VirtualTargetDevice, Volumes,
+    DeviceDescription, Devices, Mix, MuteState, MuteStates, Profile, SourceDevices, TargetDevices,
+    VirtualSourceDevice, VirtualTargetDevice, Volumes,
 };
 use enum_map::enum_map;
 use pipeweaver_shared::{Colour, DeviceType, OrderGroup};
@@ -10,41 +9,16 @@ use ulid::Ulid;
 
 impl Profile {
     pub fn base_settings() -> Self {
-        let mic_id = Ulid::generate();
         let system_id = Ulid::generate();
         let browser_id = Ulid::generate();
-        let headphones_id = Ulid::generate();
         let chat_mic_id = Ulid::generate();
 
         Self {
             devices: Devices {
                 sources: SourceDevices {
-                    physical_devices: vec![PhysicalSourceDevice {
-                        description: DeviceDescription {
-                            id: mic_id,
-                            name: "Microphone".to_string(),
-                            colour: Colour {
-                                red: 47,
-                                green: 24,
-                                blue: 71,
-                            },
-                        },
-                        mute_states: MuteStates {
-                            mute_state: HashSet::new(),
-                            mute_targets: Default::default(),
-                        },
-                        volumes: Volumes {
-                            volume: enum_map! {
-                                Mix::A => 100,
-                                Mix::B => 100,
-                            },
-                            volumes_linked: Some(1.),
-                        },
-                        filters: vec![],
-                        sync_with_devices: false,
-                        attached_devices: vec![],
-                        attached_port_maps: vec![],
-                    }],
+                    // Mixyard: no physical devices by default. Real microphones and outputs are
+                    // only used after the user explicitly creates and attaches them.
+                    physical_devices: vec![],
                     virtual_devices: vec![
                         VirtualSourceDevice {
                             description: DeviceDescription {
@@ -99,24 +73,11 @@ impl Profile {
                             browser_id,
                         ],
                         OrderGroup::Hidden => vec![],
-                        OrderGroup::Pinned => vec![mic_id],
+                        OrderGroup::Pinned => vec![],
                     },
                 },
                 targets: TargetDevices {
-                    physical_devices: vec![PhysicalTargetDevice {
-                        description: DeviceDescription {
-                            id: headphones_id,
-                            name: "Headphones".to_string(),
-                            colour: Default::default(),
-                        },
-                        mute_state: MuteState::Unmuted,
-                        volume: 100,
-                        mix: Mix::A,
-                        filters: vec![],
-                        attached_devices: vec![],
-                        sync_with_devices: false,
-                        attached_port_maps: vec![],
-                    }],
+                    physical_devices: vec![],
                     virtual_devices: vec![VirtualTargetDevice {
                         description: DeviceDescription {
                             id: chat_mic_id,
@@ -138,22 +99,16 @@ impl Profile {
 
                     device_order: enum_map! {
                         OrderGroup::Default => vec![
-                            headphones_id,
                             chat_mic_id,
                         ],
                         OrderGroup::Hidden => vec![],
-                        OrderGroup::Pinned => vec![mic_id],
+                        OrderGroup::Pinned => vec![],
                     },
                 },
                 physical_device_port_maps: Default::default(),
             },
-            routes: vec![
-                (mic_id, [chat_mic_id].into_iter().collect()),
-                (system_id, [headphones_id].into_iter().collect()),
-                (browser_id, [headphones_id].into_iter().collect()),
-            ]
-            .into_iter()
-            .collect(),
+            // Upstream routed the microphone to Chat Mic and System/Browser to Headphones.
+            routes: HashMap::new(),
 
             audio_node_quantum: None,
             application_mapping: enum_map! {
