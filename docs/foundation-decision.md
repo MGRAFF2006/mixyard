@@ -78,8 +78,12 @@ PipeWire 1.0.5 (Ubuntu 24.04) and 1.4.2 (Debian 13):
   daemon serves.
 - **Upstream has no consent, arming or foreign-link policing.** This fork starts
   with no real devices, forgets attachments to real devices when the daemon
-  restarts, and never changes the default sink or source. Consent, arming and
-  foreign-link policing follow in separate PRs.
+  restarts, never changes the default sink or source, and moves no
+  application until the user assigns it. Consent, arming and foreign-link
+  policing follow in separate PRs.
+- **WirePlumber can still pick a Mixyard node as the default** when no other
+  sink or source exists. Mixyard nodes have the lowest priority, so any
+  other device wins.
 - **Only two mixes (A/B), and gain is an integer 0–100.** There is no boost or
   smoothing. Further mixes and finer gain are separate roadmap items.
 - **Upstream has no tests.** The fork carries its own unit tests and the

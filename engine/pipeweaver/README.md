@@ -1,3 +1,11 @@
+> [!IMPORTANT]
+> **This directory is Mixyard's fork of Pipeweaver, not Pipeweaver itself.** It builds
+> `mixyard-daemon` and `mixyard-client` with different names, ports and safety defaults. Start
+> with the [Mixyard engine guide](../README.md). Everything below is upstream's README, kept as
+> reference: its install instructions, binaries, port and support channels are Pipeweaver's.
+> Report Mixyard problems in the [Mixyard repository](https://github.com/MGRAFF2006/mixyard), never
+> to Pipeweaver.
+
 # Pipeweaver
 
 **Pipeweaver** is an audio management tool for Linux built on top of [PipeWire](https://pipewire.org), designed

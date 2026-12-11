@@ -30,18 +30,26 @@ What differs from upstream at runtime:
   `~/.local/share/mixyard-daemon`.
 - **Control API:** `http://127.0.0.1:6498`, loopback only, with no option to
   change that. Requests need a loopback `Host` and, if they carry an `Origin`,
-  the UI's own origin. The Vite dev server (`npm run dev`) is a different
+  exactly `http://` plus that `Host`. The Vite dev server (`npm run dev`) is a different
   origin, so its commands are rejected: build the UI into the daemon instead.
 - **Local socket:** `$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket`, directory
-  0700 and socket 0600.
+  0700 and socket 0600. Daemon and client refuse a runtime directory that is a
+  symlink, belongs to another user or is accessible to others.
 - **Real devices:** the first-start layout has none; attachments to real
   devices last for one daemon session; the daemon never changes the default
   sink or source.
+- **Applications:** none are pre-assigned (upstream moved browsers into
+  Browser). The daemon moves an application's stream only after you assign
+  it, by writing that stream's target into PipeWire's `default` metadata, as
+  any mixer does.
+- **Default selection:** Mixyard nodes have the lowest `priority.session`, so
+  WirePlumber prefers any other sink or source. With no other device at all,
+  WirePlumber may still fall back to a Mixyard node.
 
 ## Build and run
 
-Needs Rust 1.85 or newer (CI uses 1.97.1), `libpipewire-0.3-dev`, `clang`,
-`pkg-config` and Node.js 24 with npm.
+Needs a recent stable Rust (CI uses 1.97.1; older versions are not tested),
+`libpipewire-0.3-dev`, `clang`, `pkg-config` and Node.js 24 with npm.
 
 ```sh
 cd engine/pipeweaver
