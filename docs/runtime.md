@@ -117,7 +117,7 @@ initial snapshot, exposes bounded nonblocking `poll`, and disconnects on drop;
 it cannot send mutations or shutdown. Unknown capabilities/fields, version or
 request-ID mismatch, oversized/partial frames and event order mismatch fail
 closed. No GUI dependency is added to the root library.
-The isolated native harness in `verification/desktop-native` checks actual
+The isolated native harness in `tests/desktop-native` checks actual
 WebKit Connect and runtime process/IPC survival across UI exit. Only a passing
 current artifact establishes that scope. Native audio, device permission flows,
 audio/UI independence under load, routing, recovery, latency and quality remain
@@ -251,10 +251,7 @@ native evidence.
 `cargo test --locked --test runtime_inventory` exercises actual helper/runtime
 child processes and typed IPC with owned fixtures: precision, formats,
 refresh/restart/content changes, malformed/partial/oversized output, timeouts,
-concurrent busy, cancellation, shutdown and secure revision state. It also
-starts the actual HTTP service and confirms `/api/automation/live` accepts the
-actual runtime IPC inventory and its stable restart revision, with both
-`audioApplied` and `backendAvailable` false. These are
+concurrent busy, cancellation, shutdown and secure revision state. These are
 process and IPC proofs, not native PipeWire discovery or audio qualification.
 
 Linux native capture recipe (run in the laptop user's actual PipeWire session,
@@ -316,27 +313,9 @@ They copy artifacts only; they do not launch a service, install drivers or SDKs,
 or change login startup. The Windows installer also rejects unsafe Known Folder
 ancestry before copying the selected runtime/helper executables.
 
-Build using the existing SDK recipes in [native inventory](platform-native-inventory.md),
-then install on Windows in PowerShell 7 with an already installed toolchain:
-
-```powershell
-cargo build --locked --bin mixyard-runtime
-./scripts/install-inventory-runtime.ps1 -Runtime target/debug/mixyard-runtime.exe -Helper build/inventory-windows/Release/mixyard-windows-inventory.exe -Name dev-2026-10-29
-# The script prints the installed runtime's absolute path under LocalAppData.
-# Run that exact executable with: serve --instance native-check
-# Query it with: inventory --instance native-check
-# Stop it with the existing mixyard shutdown --instance native-check command.
-```
-
-On macOS, with developer tools and SDK 14.2+ already installed:
-
-```sh
-cargo build --locked --bin mixyard-runtime
-bash adapters/macos/inventory/build.sh
-bash scripts/install-inventory-runtime.sh "$PWD/target/debug/mixyard-runtime" "$PWD/adapters/macos/inventory/build/mixyard-macos-inventory" "$HOME/MixyardRuntime-2026-10-29"
-# Use the printed runtime path with serve/inventory --instance native-check.
-# Shut down explicitly with mixyard shutdown --instance native-check.
-```
+The Windows and macOS helper sources and their installer scripts were parked on
+2026-12-11 (tag `archive/pre-pipeweaver-2026-12-11/main`); the runtime keeps the
+lookup and trust checks above until it is retired.
 
 The provider spawns exactly `snapshot`, with null stdin and private pipes.
 Windows creates the process suspended, assigns an owned job with kill-on-close
@@ -398,12 +377,8 @@ descendant cleanup, shutdown, large replies, corruption, hardlinks and exhaustio
 Kernel-level state tests additionally reject insecure ACLs/modes, including a
 private leaf under a shared parent before initialization and after prior pins
 close. That regression retains an existing revision-2 record while rejecting
-all delete/ACL/owner mutation grants and replacement-tree initialization. Runtime CI
-builds the unchanged native SDK helpers, installs the actual sibling artifacts,
-and exercises the production provider over real IPC. It accepts a scoped OS
-helper failure on a headless runner, but fails for missing/untrusted installation,
-unimplemented providers, malformed helper output or insecure state. It uploads
-no raw native catalog. These are hosted OS/SDK and process/IPC checks, not physical
+all delete/ACL/owner mutation grants and replacement-tree initialization.
+These run in the nightly Windows/macOS jobs. They are process/IPC checks, not physical
 Windows/macOS audio, hardware, privacy-prompt, Bluetooth, latency or quality
 qualification. `backendAvailable: false`, unavailable apply/mute/native dispatch
 and `audioApplied: false` remain unchanged.

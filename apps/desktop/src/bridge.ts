@@ -3,7 +3,7 @@ import type { ConnectionStatus } from './runtime.ts'
 import type { Invoke } from './transport.ts'
 
 export type ShellStatus = { schemaVersion: 1; connected: boolean; runtime: ConnectionStatus; trayCreated: boolean; platform: string; compact: boolean }
-export type SessionSummary = { deviceId: string | null; authorityId: string | null; revision: number | null; displayName: string; connected: boolean; epoch: number }
+export type SessionSummary = { connected: boolean; epoch: number }
 export const inDesktopShell = '__TAURI_INTERNALS__' in window
 export const nativeInvoke: Invoke = async <T>(command: string, args?: Record<string, unknown>): Promise<T> => {
   if (!inDesktopShell) throw new Error('This action requires the native desktop shell.')

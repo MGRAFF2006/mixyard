@@ -1,4 +1,4 @@
-//! Local browser console and reviewed stored-profile automation; never owns audio.
+//! Local browser console for profiles, inspection and offline DSP; never owns audio.
 #[path = "../web/mod.rs"]
 mod web;
 

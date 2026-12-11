@@ -60,9 +60,7 @@ frames, 2 MiB additional probe storage and 250 million conservative work units.
 The isolated chain retains its existing compile admission. Larger observations
 remain possible through the library with explicit larger resource budgets.
 
-Network timing is a separate observation domain. The paired transport's
-`Session::probe_rtt` measures authenticated application control round-trip time;
-its snapshot distinguishes freshness, queue occupancy and capacity. Clock
+Network timing is a separate observation domain and is not measured here. Clock
 synchronization, actual consumer prebuffer, one-way network delay, native device
 latency and total end-to-end audio delay remain unknown until measured at those
 boundaries. RTT/2 is not substituted. Queue capacity or occupancy cannot establish

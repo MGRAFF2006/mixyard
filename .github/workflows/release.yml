@@ -2,8 +2,9 @@ name: Release
 # Tag pushes (v<Cargo.toml version>) build every archive and create a DRAFT
 # GitHub release for manual review. Manual dispatch (on any ref, including a
 # tag) and pull requests that edit this file run the same build as a dry run and
-# only upload workflow artifacts. Third-party actions are pinned to commit SHAs
-# because their output ships in release binaries.
+# only upload workflow artifacts. Tag pushes and manual dispatches first run the
+# nightly matrix (nightly.yml) as the release-candidate gate. Third-party
+# actions are pinned to commit SHAs because their output ships in release binaries.
 'on':
   push:
     tags:
@@ -20,9 +21,17 @@ concurrency:
   # Never cancel a tag run half way through creating its draft release.
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 jobs:
+  gate:
+    name: Release-candidate gate
+    # A pull request that edits this file only dry-runs the packaging.
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/nightly.yml
+
   prepare:
     name: Version and web console
-    # Hosted runners keep release inputs off the shared Boat build hosts.
+    needs: gate
+    # Skipped gate (pull request dry run) is fine; a failed or cancelled gate is not.
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     outputs:
@@ -90,12 +99,13 @@ jobs:
   build:
     name: Build ${{ matrix.target }}
     needs: prepare
+    if: ${{ !failure() && !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
         include:
         # Ubuntu 22.04 (glibc 2.35) so the Linux binaries also run on older
-        # distributions than the Boat CI hosts.
+        # distributions than the CI runners.
         - target: x86_64-unknown-linux-gnu
           os: ubuntu-22.04
           exe: ''
@@ -185,6 +195,7 @@ jobs:
   checksums:
     name: Collect archives and checksums
     needs: [prepare, build]
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     steps:
@@ -209,8 +220,8 @@ jobs:
 
   release:
     name: Create draft GitHub release
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [prepare, checksums]
+    if: ${{ !failure() && !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' }}
+    needs: [gate, prepare, checksums]
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     permissions:
@@ -235,7 +246,7 @@ jobs:
         **Included**
         - \`mixyard\`: configuration validation, routing plans and explanations, local profiles and drafts.
         - \`mixyard-web\`: loopback-only web console for editing routing drafts, profiles and offline DSP previews. Run it from the extracted folder with \`./mixyard-web --assets web\` and open the printed URL.
-        - \`mixyard-runtime\`, \`mixyard-context\`, \`mixyard-automation\`: headless lifecycle runtime, read-only device discovery, passive context observation and stored-profile automation.
+        - \`mixyard-runtime\`: headless lifecycle runtime and read-only device discovery.
 
         **Not working yet**
         - No live native audio routing. The runtime reports the audio backend as unavailable; gain and mute edits change saved intent, not live audio.

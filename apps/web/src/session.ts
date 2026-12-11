@@ -22,8 +22,7 @@ export class ConsoleSession {
   private operation = 0
   constructor(api: ApiClient = new Api()) { this.api = api }
   get dirty() { return signature(this.local) !== this.baseline }
-  get canRead() { return this.api.mode === 'local' || !!this.api.identity?.permissions.includes('view') }
-  get canWrite() { return this.api.connected && !!this.snapshot && !this.busy && !this.needsRefresh && (this.api.mode === 'local' || !!this.api.identity?.permissions.includes('control')) }
+  get canWrite() { return this.api.connected && !!this.snapshot && !this.busy && !this.needsRefresh }
   invalidate() {
     this.operation++; this.busy = false; this.snapshot = null; this.status = null
     this.needsRefresh = true; this.changed(); this.error = this.api.connectionError
@@ -51,10 +50,6 @@ export class ConsoleSession {
       this.status = null; this.statusError = ''
       await connection
       current()
-      if (!this.canRead) {
-        this.error = 'View permission was not granted. Ask the owning device for view access to routing, profiles and runtime status. Other explicitly granted rights remain available.'
-        return
-      }
       const [store, status] = await Promise.allSettled([this.api.post('/api/profiles/read'), this.api.post('/api/status')])
       current()
       if (status.status === 'fulfilled') {

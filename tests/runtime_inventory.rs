@@ -1,7 +1,5 @@
 //! Actual owned helper/runtime/typed IPC tests. All helper evidence is simulated.
 #![cfg(target_os = "linux")]
-#[path = "web_support/mod.rs"]
-mod support;
 use mixyard::{
     runtime::{self, ReadOnlyClient, ServerError},
     Evidence,
@@ -527,32 +525,5 @@ fn valid_inventory_larger_than_lifecycle_frame_is_not_truncated() {
     let inv = r.inventory();
     assert_eq!(inv.sources.len(), 151);
     assert!(serde_json::to_vec(&inv).unwrap().len() > runtime::MAX_FRAME);
-    r.stop();
-}
-
-#[test]
-fn real_http_service_reads_actual_runtime_discovery_over_private_ipc() {
-    let f = support::Fixture::new();
-    let mut r = Runtime::named(f.instance());
-    r.start();
-    let settings = mixyard::automation::settings::Settings { graph: Some(serde_json::from_value(json!({"schemaVersion":1,"id":"inventory-proof","name":"Hold with actual inventory","revision":1,"root":"hold","nodes":[{"kind":"terminal","id":"hold","action":{"kind":"no-change"}}]})).unwrap()), catalog: mixyard::automation::standard_catalog(), ..Default::default() };
-    mixyard::automation::settings::Store::sibling_of_profiles(f.root.join("store"))
-        .unwrap()
-        .write(0, &settings)
-        .unwrap();
-    let service = f.start();
-    let live = service.ok("/api/automation/live", json!({}));
-    assert_eq!(live["blocked"], Value::Null, "{live}");
-    assert_eq!(live["inventory"]["evidence"], "simulated");
-    assert_eq!(live["inventory"]["sources"].as_array().unwrap().len(), 1);
-    assert_eq!(live["audioApplied"], false);
-    assert_eq!(live["backendAvailable"], false);
-    let revision = live["inventory"]["revision"].as_u64().unwrap();
-    r.stop();
-    r.start();
-    let live = service.ok("/api/automation/live", json!({}));
-    assert_eq!(live["blocked"], Value::Null, "{live}");
-    assert_eq!(live["inventory"]["revision"], revision);
-    drop(service);
     r.stop();
 }

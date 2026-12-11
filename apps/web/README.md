@@ -157,250 +157,29 @@ The UI can add sends and mixes; source/output identity creation, policy editing
 and removal use imported config. Arbitrary imported mixes render horizontally;
 on narrow screens the matrix scrolls in its own region with sticky source labels.
 
-## Situations workspace (format 1)
+## Host embedding
 
-Situations edits one complete decision configuration in browser memory. Export
-**full configuration** before closing: it includes graph, catalog, simulation
-snapshot, monotonic clock, revision context and manual-override input. Switching
-workspaces keeps the draft. Simulation does not change profiles or audio.
-Saving policy and granting automatic selection authority are explicit operations
-in the separate Automatic selection section.
+`App.vue` mounts the complete console from `ConsoleWorkspace.vue` for exactly one
+local service. A host may pass `api?: Api` with its own trusted transport to that
+service (the desktop shell uses its loopback bridge); otherwise the browser uses
+the same-origin service. `new Api(fetcher)` keeps the protected local
+`/api/session` + CSRF behavior and only sends relative `/api/...` paths.
 
-Start with configurable headphones, explicit interface endpoint-group hardware monitoring, or
-application-combination presets. Supply exact device/profile/source/mix/output
-IDs; saved profile IDs and current routing identities are offered as suggestions.
-No display-name-to-ID inference occurs. The monitor preset requires a complete
-connected endpoint set equal to an explicitly listed group (contains-all plus
-exact count), with a hardware-monitor declaration on a chosen listed member. A
-single UID is a group of one. It suppresses only the chosen source-to-monitor
-send; multiple endpoints are never inferred to be one physical box. Unknown gets its own configurable profile or
-no-change terminal. Time windows compose provider-supplied timezone and civil
-minutes; the browser does no fixed-offset conversion.
+Unmounting the console disconnects its API epoch. Refresh explicitly reconnects
+and reads current state before writes; it never replays a write. Pending old
+completions cannot restore snapshots, DSP/delay results or inspection. Offline
+or uncertain writes need a fresh read and review before a new explicit save.
 
-The same graph has recursive all/any/not conditions, every typed predicate,
-three explicit branch links, profile/scoped-reduction actions and expert Request
-JSON. Node renaming relinks incoming branches/root atomically; referenced nodes
-cannot be deleted. Cycles, missing targets, invalid bounds/types and excessive
-input are rejected. Lists and identities are never trimmed or truncated.
-Changing a condition/operator/action type intentionally replaces its operands;
-unrecognized raw fields remain attached for authoritative rejection. Ordinary
-edits retain all other parameters and raw fields. Automation requests/exports
-use finite Float64 JSON, preserving signed zero and low bits, with separate
-safe-integer revision/time checks; legacy routing JSON is unchanged.
+The console emits `session-state` with `{connected, epoch}`. `navigate(page)`
+opens an existing workspace page; `hasUnsavedDrafts()` is a synchronous close
+guard covering routing, import fields and the processing editor, including hidden
+ones. A native close/quit action must ask before discarding drafts when this
+returns true. Hiding the window does not discard them.
 
-The directed diagram shows all three labeled branches, selected nodes and the
-evaluated path. Its scroll region is keyboard-focusable; an equivalent node and
-branch button list provides full keyboard navigation without dragging or color.
-Simulation reasons link to deduplicated evidence by observationIndex. Core
-traceTruncated is explicitly shown as an incomplete prefix; facts remain supplied
-claims even when their evidence label says platform-observed. Every edit,
-including invalid text, invalidates prior trace/validation; older asynchronous
-responses cannot replace later edits.
-
-The fixed integration boundary uses the existing same-origin Api/CSRF session:
-
-- `POST /api/automation/validate {graph,catalog}` -> `{valid:true}`
-- `POST /api/automation/evaluate <complete Request>` ->
-  `{mode:"simulation",evaluation:<core Evaluation>}`
-- `POST /api/automation/context {}` ->
-  `{mode:"read-only-live-context",snapshot,nowMs,catalog,providers}`
-
-Provider reports contain `{provider,status,reason}` with complete/partial/
-unsupported/error status. Application mapping-domain IDs are displayed when reported. Unmapped
-applications stay unknown; their absence never proves they are stopped.
-Collection never changes simulation inputs until the
-explicit copy action. Collection failure keeps local work and allows retry.
-Imports run graph validation **and full-request simulation** before replacing
-any active data. Services lacking these endpoints return a visible error;
-editing/export remain available. No fabricated local evaluator substitutes for
-the authoritative service.
-
-Format-1 admission: 256 nodes, graph/condition depth 32, 512 catalog/fact entries,
-256 items per set/list/override collection, 1024-byte text, 4096 admitted work
-items, 1 MiB request. Rust enforces the complete work budget and reserved catalog
-policy; frontend shape checks do not replace it. Trace has at most 256 entries
-and a shared 256 KiB compact evidence budget.
-
-`src/situations.test.ts` covers exact edits/presets, full-parameter preservation,
-safe metadata, unknown-path expectations, import failure atomicity, stale-response
-suppression and offline recovery. `tests/situations.spec.ts` exercises the real
-Vue forms and accessible diagram against mocked API responses, including 390 px
-keyboard use, shared evidence and bounded trace. These are frontend contract
-checks, not actual Rust evaluator/provider or automatic activation evidence.
-The core is PR #41; the service adapter and live-context collector are separate
-dependencies under issue #40.
-
-
-Copied mapped `application.running` sets remain explicitly partial in simulation
-and exports: format 1 has no field carrying a provider's restricted mapping domain.
-The original read-only provider report retains `applicationScope`. This prevents
-an unmapped application's absence becoming false after copying or changing rules;
-scoped live comparisons require the separate service adapter's domain check.
-Integer metadata uses exact nonnegative decimal integer literals (no fractional or
-exponent forms); predicate and fact numeric values retain finite Float64 precision.
-Successful imports/context replacements rebuild form controls to discard obsolete
-DOM validation errors. Simulation responses must agree with graph terminals,
-actions, branches, manual override and shared observation identities; truncated
-trace prefixes remain valid.
-A non-truncated explanation must finish exactly once at its declared terminal or
-manual override; only explicitly truncated prefixes may omit completion. Node
-editors are keyed by their exact node identity, so invalid numeric controls do
-not transfer hidden validity errors when navigating to another node.
-Numeric draft validity is synchronized through one shared directive: input capture
-retains invalid literal text before a render, and patched controls revalidate when
-their operand/model changes. Indexed condition, membership, fact and reduction rows have stable private keys
-across model clones. Removing a row disposes only that row; surviving drafts stay
-attached to their original keys, including equal-valued rows. Ordinary
-updates keep a displayed invalid draft invalid; fractional integer literals remain
-blocked. Browser regressions cover every indexed numeric editor and operand
-replacement, alongside import and node-navigation recovery.
-
-
-## Saved policy and automatic selection
-
-**Automatic selection** is a frontend client for the protected activation API.
-Opening the tab makes no activation/settings requests. **Read saved settings**
-connects explicitly and reads settings, then status. Status polling starts only
-once connected, runs sequentially while Situations and the document are visible,
-and never replaces unsaved settings or the console routing draft.
-
-There is one graph/catalog editor: the existing Situations builder. **Load saved
-graph into builder** replaces only that policy, preserving supplied simulation
-facts, clocks and claims. **Save builder graph and settings** replaces the whole
-saved graph/catalog together with the ordinary settings forms. **Save settings**
-keeps the graph currently in the settings draft. Both writes disarm and invalidate
-reviews. A completed builder save adopts returned defaults only if no later edit
-occurred. The two graph names and replacement notice make the operation explicit.
-
-Ordinary forms expose settle/hold/cooldown (0–86400000 ms), exact host executable
-path → application-ID mappings (up to 32), nullable host label, zoneinfo timezone,
-and explicit boolean hardware-monitor/manual-flag declarations. Simulation's
-hardware declaration checkbox is never copied into saved declarations. Physical
-groups, native consent and app IDs are never inferred. Duplicate mapping paths
-remain separate editable rows and block saving. Shared private row keys and the
-numeric draft directive preserve surviving invalid inputs.
-
-**Read live decision** and **Review automatic selection** use saved policy and
-server-owned capture/request/evaluation, separately labeled from simulation.
-Review displays every reachable Select terminal, concrete candidate, changes,
-all sensitive paths before/after, unavailable identities and full plans. Granular
-fields are expandable, and the complete review can be downloaded. No bounded list
-is silently shortened. An explicit inspection checkbox precedes **Arm reviewed
-automatic selection**. The opaque review expires for starting arm after up to
-five minutes; existing armed authority continues while approved state is unchanged.
-Local policy/settings edits and observed revision changes invalidate the review.
-After a service restart, use the console **Refresh**, then **Read saved settings**
-to establish fresh process-local ownership status without reloading the page or
-losing local drafts. Automatic polls still reject decreasing revisions within
-that baseline. Settings forms synchronize when the settings response is adopted;
-a delayed status response never remounts timing text entered in the meantime.
-Concrete previews must advance the captured config revision and agree on one
-prospective high-water revision. Plan selectors, targets, mix references and
-static parameters must match their candidates before any review can enable Arm.
-**Disarm automatic selection** remains usable during capture/review and pending
-Arm or manual updates. It sends its own cancellation request; superseded replies
-cannot restore client authority or unlock a newer Disarm. Late capture responses
-also become obsolete. Manual pause/clear controls retain already armed
-ownership but never grant authority to a disarmed policy. Timed expiry is confirmed
-by server status, not guessed from the browser wall clock.
-
-All operations use the existing same-origin Api and CSRF token:
-
-- `settings/read {}` → format-1 settings snapshot.
-- `settings/write {expectedSettingsRevision,settings}` → replacement snapshot.
-- `status {}` → stored-intent-only status and revisions.
-- `live {}` / `review {}` → server capture, exact request/evaluation, inventory,
-  optional current preview, blocked reason and (for review) concrete actions/token.
-- `arm {reviewId}`, `disarm {}`, `manual {mode:"until-cleared"}`,
-  `manual {mode:"for",durationMs}` or `manual {mode:"clear"}` → status.
-
-These paths all have the `/api/automation/` prefix. The reader checks the complete
-DTO shapes, exact safe integer metadata, matching capture/token/revisions,
-candidate/plan identities and every reachable Select action. Kind-only `waiting`
-after manual clear is allowed; a waiting report containing timers requires all
-three. Native backend availability and audio application must both be false.
-Inventory absence blocks approval; missing individual identities and provider gaps
-are shown explicitly. Native device/network latency remains unmeasured.
-
-Conflict, offline, uncertain or malformed write outcomes retain local drafts,
-require a fresh read before another write and never retry automatically. Expert
-settings JSON imports are local drafts only; imported revisions cannot replace
-current write authority. Supported raw fields, Float64 low bits and signed zero
-survive transport/export. Unknown fields stay attached for authoritative rejection.
-
-`src/activation.test.ts` exercises malformed DTOs, stale authority, conflicts,
-uncertain writes, precision, imports, manual ownership and cancellation races.
-`tests/activation.spec.ts` drives the actual Vue interface in isolated Chromium
-with an intercepted contract API, including complete review, pause/disarm while
-busy, missing inventory, draft preservation and 390 px keyboard operation.
-These fixtures do not prove the Rust service, runtime IPC, persistence or actual
-native observations. Combined backend integration belongs to the parent task;
-this frontend leaf does not apply audio or include backend/runtime changes.
-
-## Device-scoped shared console
-
-`App.vue` keeps the complete console in `ConsoleWorkspace.vue`. A host may pass
-`api?: Api` for one local service, or a mount-time trusted `targets` list of
-`{id, displayName, api}`. IDs must be stable and unique; transports must stay
-bound to their original endpoint. The selector remembers only its opaque target
-ID in localStorage. Routing, DSP, situation, settings and invalid form drafts
-remain in their own retained workspace memory until the window closes. No draft
-or credential is copied to another target or persisted by target selection.
-
-Switching/deactivating a workspace disconnects its API epoch. Returning explicitly
-reconnects and reads current authority before writes; it never replays a write.
-Pending old completions cannot restore snapshots, DSP/delay results, inspection,
-live context, saved-settings authority, reviews or arm approvals. Settings and
-builder drafts remain local, including invalid numeric form text. Offline or
-uncertain writes need a fresh read and review before a new explicit save.
-
-The shared native seam emits `session-state` with
-`{deviceId, authorityId, revision, displayName, connected, epoch}`. Legacy local
-CSRF services have null identity fields and grant no remote-login claim.
-`navigate(page)` opens an existing workspace page; `hasUnsavedDrafts()` is a
-synchronous close guard covering every retained target, including hidden editors.
-A native close/quit action must ask before discarding drafts when this returns
-true. Hiding a retained window does not discard them.
-
-`new Api(fetcher)` retains the protected local `/api/session` + CSRF behavior.
-`Api.forControl(fetcher, {deviceId, credential})` is the authenticated control
-adapter. Its injected fetcher must bind the relative `/control/session` and
-`/control/request` paths to one explicitly configured, trusted TLS endpoint and
-verify the service certificate/pin. The ordinary browser does not implement
-pairing, certificate trust or an arbitrary remote-origin fetcher. The fixed local
-HTTP/native CSRF bridge cannot authenticate remote control.
-
-The control adapter sends the frozen `{deviceId, authorityId, revision, path, body}`
-envelope and checks every matching response identity, exact safe-integer revision,
-HTTP/canonical status and JSON body. The bearer stays in ephemeral client memory;
-it is never added to drafts, profile exports or localStorage. View, control and
-settings rights remain independent; missing view access does not revoke granted
-settings access. Revoked credentials, process restart and revision conflicts stop
-the session and require explicit reconciliation. Remote automatic-selection
-live/review/arm are currently unsupported and rejected before dispatch. Neither
-connection nor imported inventory establishes native backend/audio availability.
-
-`src/device.test.ts` exercises the production API/session boundary with two owned
-loopback HTTP services, delayed operations, independent stores, competing clients,
-revocation and restart. These are protocol fixtures, not TLS or native evidence.
-`tests/devices.spec.ts` drives the actual mounted Vue console with trusted fixture
-transports: A/B in-flight writes, complete host-local drafts/invalid settings,
-close guard, stale native summaries/reviews/results, rights/revocation, secret-free
-exports and a 390 px layout. The fixture entry is never imported by production.
-Real TLS service/client and native-shell qualification belong to their owning
-integration layers.
+`src/session.test.ts` exercises the API/session boundary with delayed operations,
+reconnects and concurrent disconnects.
 
 For bounded verification with reusable read-only dependencies, set
 `MIXYARD_WEB_CACHE_DIR` to an owned artifact directory to keep Vite metadata out
 of the dependency cache. The existing Playwright executable override remains
 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`.
-
-## Network codec intent
-
-**Network codecs** edits exact per-stream raw, bit-preserving Zstd, or explicitly
-consented Opus intent without an audio connection. Import/export valid v1 config
-or preserve unfinished numeric/text fields with a portable draft backup. Drafts
-remain with their existing management-target workspace and close guard. Optional
-host capability probes are read-only and bound to the exact management session,
-stream and generation; live apply is unavailable. See the
-[codec UI contract and verification](../../docs/network-codec-controls.md).
