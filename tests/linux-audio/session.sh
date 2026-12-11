@@ -17,8 +17,9 @@
 #   ci_hw_sink    Audio/Sink (null sink), the default sink; record its monitor
 #   ci_hw_source  Audio/Source, the default source: a never-ending stream of
 #                 the "mic" ramp signal (pwh.py stream | pw-cat)
-# Both exist in every case, so "no Mixyard node becomes a default while
-# non-Mixyard hardware exists" is always testable.
+# Both exist from the start of every case, so "no Mixyard node becomes a
+# default while non-Mixyard hardware exists" is testable; case 7 removes the
+# sink on purpose and creates it again.
 
 HARNESS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SESSION_PIDS=()

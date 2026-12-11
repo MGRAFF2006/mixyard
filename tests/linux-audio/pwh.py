@@ -791,9 +791,10 @@ def fallback_sink(entry):
 def cmd_metadata_changes(args):
     """Checks a `pw-metadata -n default -m` log across the removal and return of
     every other sink. The window is the part of the log between byte offsets
-    --window-start (just before the other sinks were removed) and --window-end
-    (just before they started to come back); the --window-dump, taken in it,
-    must show no other sink. Rules:
+    --window-start (just before the last other output was removed) and
+    --window-end (just before the outputs started to come back); the
+    --window-dump, taken in it, must show no other output a default sink
+    could be (an Audio/Sink or Audio/Duplex node not named mixyard_*). Rules:
     - before the window (the monitor's initial listing), every entry must be
       one in the --baseline snapshot;
     - in the window, the effective default sink may only fall back to a
@@ -806,19 +807,26 @@ def cmd_metadata_changes(args):
     a stream target at any point. When Mixyard sinks are no longer picked as
     the fallback (ROADMAP), the evidence check needs another transition to look
     for. Not seen: a rewrite of an entry to its baseline value."""
-    with open(args.log) as f:
-        log = f.read()
-    entries = [([int(m.group(1)), m.group(2), m.group(3), m.group(4)],
-                args.window_start <= m.start() < args.window_end)
+    with open(args.log, "rb") as f:
+        raw = f.read()
+    log = raw.decode("utf-8", errors="replace")
+    # The window is given in bytes (stat); match positions are characters.
+    start = len(raw[:args.window_start].decode("utf-8", errors="replace"))
+    end = len(raw[:args.window_end].decode("utf-8", errors="replace"))
+    entries = [([int(m.group(1)), m.group(2), m.group(3), m.group(4)], start <= m.start() < end)
                for m in METADATA_ENTRY.finditer(log)]
-    after_window = [m.start() >= args.window_end for m in METADATA_ENTRY.finditer(log)]
+    after_window = [m.start() >= end for m in METADATA_ENTRY.finditer(log)]
     removals = [[int(m.group(1)), m.group(2) or "*"] for m in METADATA_REMOVAL.finditer(log)]
     with open(args.baseline) as f:
         before = [list(e) for e in json.load(f)]
     with open(args.window_dump) as f:
-        window_sinks = {props(o).get("node.name") for o in nodes(json.load(f))
-                        if props(o).get("media.class") == "Audio/Sink"}
-    other_sinks = sorted(n or "?" for n in window_sinks if not (n or "").startswith("mixyard_"))
+        window_nodes = nodes(json.load(f))
+    window_sinks = {props(o).get("node.name") for o in window_nodes
+                    if props(o).get("media.class") == "Audio/Sink"}
+    # WirePlumber may also pick an Audio/Duplex node as the default sink.
+    outputs = {props(o).get("node.name") for o in window_nodes
+               if str(props(o).get("media.class", "")).startswith(("Audio/Sink", "Audio/Duplex"))}
+    other_sinks = sorted(n or "?" for n in outputs if not (n or "").startswith("mixyard_"))
 
     def accepted(entry, in_window):
         if in_window and entry[:2] == [0, "default.audio.sink"]:
