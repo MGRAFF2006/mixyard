@@ -268,10 +268,18 @@ impl PrimaryWorker {
                         return MessageResult::None;
                     }
                     DaemonCommand::SetAudioQuantum(value) => {
-                        let (tx, rx) = oneshot::channel();
-                        let _ = pw_tx.send(SetAudioQuantum(value, tx)).await;
-                        let _ = rx.await;
-
+                        // Mixyard: acknowledge only once the session holds the new value (as for
+                        // RunPipewire), so the engine restart that applies it cannot lose it.
+                        let (quantum_tx, quantum_rx) = oneshot::channel();
+                        let kept = pw_tx.send(SetAudioQuantum(value, quantum_tx)).await.is_ok()
+                            && quantum_rx.await.is_ok()
+                            && self.update_status(pw_tx, false).await;
+                        if !kept {
+                            let message = "The audio engine stopped before the change could be \
+                                           kept; it restarts from the previous state";
+                            let _ = tx.send(DaemonResponse::Err(String::from(message)));
+                            return MessageResult::None;
+                        }
                         reset = true;
                     }
                     DaemonCommand::OpenInterface => {

@@ -330,11 +330,22 @@ sleep 0.5
 check "the microphone is captured" pwh_ok mic-linked-two links --from ci_hw_source --min-count 2
 check "the bridge feeds both strips" pwh_ok bridge-two links --from mixyard.bridge-get.ci_hw_source --expect-count 4
 check "every node the daemon made has a Mixyard name (filters and bridges too)" pwh_ok owned-names-attached owned-names
-# A device on two strips: both get it back after an engine reset.
+# A device on two strips of each kind: every strip gets it back after an
+# engine reset (two physical outputs, two virtual outputs, two microphones).
 cli node create physical-target Speakers2
 cli node edit Speakers2 attach-physical-node "$(pw_id ci_hw_sink)"
+cli node create virtual-target Vout1
+cli node edit Vout1 attach-physical-node "$(pw_id ci_hw_sink)"
+cli node create virtual-target Vout2
+cli node edit Vout2 attach-physical-node "$(pw_id ci_hw_sink)"
 sleep 0.5
-check "two output strips linked into ci_hw_sink" pwh_ok hw-sink-two links --to ci_hw_sink --from-owned --expect-count 4
+check "two physical and two virtual output strips linked into ci_hw_sink" \
+  pwh_ok hw-sink-four links --to ci_hw_sink --from-owned --expect-count 8
+vout_linked() {
+  pwh_ok "vout1-$1" links --from mixyard_vout1 --to ci_hw_sink --expect-count 2 &&
+    pwh_ok "vout2-$1" links --from mixyard_vout2 --to ci_hw_sink --expect-count 2
+}
+check "each virtual output strip is linked into ci_hw_sink" vout_linked attached
 ALPHA_SERIAL=$(pw_serial mixyard_alpha)
 [ -n "$ALPHA_SERIAL" ] || fail "no object.serial for mixyard_alpha before the shared-device reset"
 curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio-shared.json"
@@ -343,11 +354,14 @@ wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the sh
 sleep 1
 check "after the reset the bridge feeds both microphone strips" \
   pwh_ok bridge-two-reset links --from mixyard.bridge-get.ci_hw_source --expect-count 4
-check "after the reset both output strips are linked into ci_hw_sink" \
-  pwh_ok hw-sink-two-reset links --to ci_hw_sink --from-owned --expect-count 4
+check "after the reset all four output strips are linked into ci_hw_sink" \
+  pwh_ok hw-sink-four-reset links --to ci_hw_sink --from-owned --expect-count 8
+check "after the reset each virtual output strip is linked into ci_hw_sink" vout_linked reset
+cli node edit Vout1 remove
+cli node edit Vout2 remove
 cli node edit Speakers2 remove
 sleep 0.5
-check "deleting Speakers2 leaves Speakers linked" pwh_ok hw-sink-one links --to ci_hw_sink --from-owned --expect-count 2
+check "deleting Speakers2, Vout1 and Vout2 leaves Speakers linked" pwh_ok hw-sink-one links --to ci_hw_sink --from-owned --expect-count 2
 cli node edit Mic2 remove-physical-node 0
 sleep 0.5
 check "removing it from Mic2 keeps the microphone captured" \
