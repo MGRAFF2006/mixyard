@@ -1,4 +1,7 @@
 //! Bounded loopback HTTP transport for the existing core APIs.
+// Handlers return a finished `Reply` as their error so validation failures can
+// exit early with `?`; one reply per request makes its size irrelevant.
+#![allow(clippy::result_large_err)]
 mod api;
 mod assets;
 mod processing;
