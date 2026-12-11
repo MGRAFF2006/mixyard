@@ -3,7 +3,11 @@ use anyhow::{Result, bail};
 use log::warn;
 use pipeweaver_pipewire::{LinkPorts, oneshot};
 use pipeweaver_pipewire::{LinkType, PipewireMessage};
+use std::time::Duration;
 use ulid::Ulid;
+
+/// How long a link request waits for PipeWire to confirm or refuse it.
+const LINK_ACK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// So this trait is INCREDIBLY verbose, I could simply just use LinkType and have a single function
 /// but from a readability perspective having incoming calls define exactly what they want to do
@@ -367,9 +371,17 @@ impl LinkManagementLocal for PipewireManager {
 
     async fn create_link_acked(&self, source: LinkType, target: LinkType) -> Result<bool> {
         let (send, recv) = oneshot::channel();
-        let message = PipewireMessage::CreateDeviceLink(source, target, send);
+        let message = PipewireMessage::CreateDeviceLink(source.clone(), target.clone(), send);
         self.pipewire().send_message(message)?;
-        Ok(recv.await?)
+        // PipeWire may never answer (a port that went away mid-request): count
+        // that as a failed link rather than hold the command loop.
+        match tokio::time::timeout(LINK_ACK_TIMEOUT, recv).await {
+            Ok(acked) => Ok(acked?),
+            Err(_) => {
+                warn!("No answer from PipeWire for a link from {source:?} to {target:?}");
+                Ok(false)
+            }
+        }
     }
 
     async fn remove_link(&self, source: LinkType, target: LinkType) -> Result<()> {

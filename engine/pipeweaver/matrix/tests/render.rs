@@ -172,6 +172,64 @@ fn a_topology_swap_continues_a_running_fade() {
     assert_eq!(*seen.last().unwrap(), 0.25, "ends on source 1 alone");
 }
 
+/// A core swapped in mid-fade keeps the fade's timing: it still ends one ramp
+/// after the command, not one ramp after the swap.
+#[test]
+fn a_swap_keeps_a_running_fade_on_time() {
+    let ramp = (RATE * RAMP_MS / 1000) as usize;
+    let (mut control, mut rt) = matrix(1, 2);
+    control.apply(spec(&[0], &[0], &[(0, 0, 1.0)])).unwrap();
+    let mut io = Io::new(1, 2, 32);
+    for buffer in io.inputs.iter_mut() {
+        buffer.as_mut().unwrap().fill(0.5);
+    }
+    settle(&mut rt, &mut io, RATE, 32);
+    control.apply(spec(&[0], &[0], &[(0, 0, 0.0)])).unwrap();
+    let mut seen = vec![];
+    rt.process(RATE, 32, &mut io);
+    seen.extend_from_slice(io.out(0, 0));
+    // An unrelated mix joins: a new core while the fade runs.
+    control.apply(spec(&[0], &[0, 1], &[(0, 0, 0.0)])).unwrap();
+    for _ in 0..ramp / 32 + 2 {
+        rt.process(RATE, 32, &mut io);
+        seen.extend_from_slice(io.out(0, 0));
+    }
+    assert!(seen[ramp - 2] > 0.0, "still fading just before the end");
+    assert!(
+        seen[ramp - 1..].iter().all(|&v| v == 0.0),
+        "silent from one ramp after the command on"
+    );
+    for (j, pair) in seen.windows(2).enumerate() {
+        let step = pair[0] - pair[1];
+        assert!(
+            (step - 0.5 / ramp as f32).abs() < 1e-6 || (pair[0] == 0.0 && pair[1] == 0.0),
+            "frame {j}: step {step} is not one linear fade"
+        );
+    }
+}
+
+/// `settled` holds only once the callback renders every port, the desired
+/// topology and every gain command.
+#[test]
+fn settled_waits_for_topology_and_commands() {
+    let (mut control, mut rt) = matrix(1, 1);
+    let mut io = Io::new(1, 1, FRAMES);
+    control.apply(spec(&[0], &[0], &[(0, 0, 1.0)])).unwrap();
+    assert!(!control.settled(), "published, not adopted");
+    rt.process(RATE, FRAMES, &mut io);
+    assert!(control.settled());
+    control.apply(spec(&[0], &[0], &[(0, 0, 0.5)])).unwrap();
+    assert!(!control.settled(), "command not taken");
+    rt.process(RATE, FRAMES, &mut io);
+    assert!(control.settled());
+    let before = rt.shared().frames.load(Ordering::Relaxed);
+    rt.process(RATE, FRAMES, &mut io);
+    assert_eq!(
+        rt.shared().frames.load(Ordering::Relaxed),
+        before + FRAMES as u64
+    );
+}
+
 /// A NaN, infinite or huge sample drops only that source's block.
 #[test]
 fn a_non_finite_source_is_dropped_alone() {

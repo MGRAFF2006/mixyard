@@ -52,7 +52,7 @@ fn golden(name: &str) -> (Value, Profile) {
     let mut profile: Profile = serde_json::from_value(v2.clone()).unwrap();
     assert_eq!(profile.version, PROFILE_VERSION);
     assert!(
-        profile.repair_matrix().is_empty(),
+        profile.repair_matrix().unwrap().is_empty(),
         "{:?}",
         profile.repair_matrix()
     );

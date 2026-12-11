@@ -146,6 +146,14 @@ impl Mapping {
     }
 }
 
+/// A send's ramp as [`Processor::send_ramp`] reports it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SendRamp {
+    pub current: f64,
+    pub target: f64,
+    pub remaining: usize,
+}
+
 /// One compiled edge gain. Fixed at compile; `retarget` starts a linear ramp
 /// from the gain of the last rendered frame to `to` over `frames` frames. The
 /// ramp ends on exactly `to`, so a ramp to 0.0 ends in exact silence and a ramp
@@ -556,14 +564,17 @@ impl<S: Sample> TypedProcessor<S> {
         Ok(())
     }
 
-    /// The gain one compiled send renders at now: mid-ramp, the point the ramp
-    /// has reached. `None` for an index that is not compiled.
+    /// Where one compiled send's ramp stands: the gain it renders at now, the
+    /// gain it is heading to and the frames left until it gets there (0 when
+    /// steady). `None` for an index that is not compiled.
     /// No allocation, locks or I/O.
-    pub fn send_gain(&mut self, send: usize) -> Option<f64> {
+    pub fn send_ramp(&mut self, send: usize) -> Option<SendRamp> {
         self.settle_levels();
-        self.sends
-            .get(send)
-            .map(|send| send.level.value(send.level.position))
+        self.sends.get(send).map(|send| SendRamp {
+            current: send.level.value(send.level.position),
+            target: send.level.to,
+            remaining: send.level.frames.saturating_sub(send.level.position),
+        })
     }
 
     /// Retarget one output's effective gain, indexed like `plan().outputs`.

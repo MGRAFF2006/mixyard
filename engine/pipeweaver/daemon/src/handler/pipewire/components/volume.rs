@@ -423,8 +423,11 @@ impl VolumeManagerLocal for PipewireManager {
                 }
             }
         } else {
-            // Virtual Targets use pipewire
+            // Virtual Targets use pipewire, for the mute too
             let message = PipewireMessage::SetNodeVolume(id, volume);
+            self.pipewire().send_message(message)?;
+            let muted = self.get_target_mute_state(id).await? == MuteState::Muted;
+            let message = PipewireMessage::SetNodeMute(id, muted);
             self.pipewire().send_message(message)?;
         }
 

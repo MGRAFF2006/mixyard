@@ -23,11 +23,16 @@ pub(crate) trait IPCHandler {
 impl IPCHandler for PipewireManager {
     async fn handle_command(&mut self, command: Cmd) -> Result<Resp, Error> {
         let silent_before = self.synced_source_silence();
-        let response = self.handle_command_inner(command).await?;
+        let response = self.handle_command_inner(command).await;
         // Sends, levels and mutes live in the profile; push them to the matrix
-        // after every change (the matrix ignores what did not change).
-        self.matrix_apply().await?;
-        self.sync_device_mutes(&silent_before).await?;
+        // after every command, failed ones too: a command can fail after part
+        // of its change (or its rollback) is in the profile. The matrix
+        // ignores what did not change.
+        let applied = self.matrix_apply().await;
+        let synced = self.sync_device_mutes(&silent_before).await;
+        let response = response?;
+        applied?;
+        synced?;
         Ok(response)
     }
 }
@@ -98,7 +103,13 @@ impl IPCHandlerLocal for PipewireManager {
                 .map(|_| Resp::Ok),
             Cmd::CreateMix(name) => {
                 let id = self.profile.create_mix(&name).map_err(profile_err)?;
-                self.matrix_sync_mixes().await?;
+                if let Err(e) = self.matrix_sync_mixes().await {
+                    // A mix without an output would be one nobody can hear.
+                    if let Err(undo) = self.profile.delete_mix(id) {
+                        warn!("Could not undo mix {id}: {undo}");
+                    }
+                    return Err(e);
+                }
                 Ok(Resp::Id(id))
             }
             Cmd::RenameMix(id, name) => self

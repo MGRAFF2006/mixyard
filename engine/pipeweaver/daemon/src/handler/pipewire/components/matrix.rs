@@ -14,7 +14,7 @@ use anyhow::{Result, anyhow, bail};
 use log::{debug, warn};
 use pipeweaver_pipewire::{
     LinkType, MATRIX_MAX_MIXES, MATRIX_MAX_SOURCES, MatrixProperties, MatrixSend, MatrixShared,
-    MatrixSlot, MatrixSpec, PipewireMessage, oneshot,
+    MatrixSlot, MatrixSpec, MatrixSyncRequest, PipewireMessage, oneshot,
 };
 use pipeweaver_shared::NodeType;
 use std::collections::{HashMap, HashSet};
@@ -47,6 +47,11 @@ pub(crate) struct MatrixState {
 
     /// Every (source, mix) pair the matrix has a send for, while both exist.
     edges: HashSet<(MatrixSlot, MatrixSlot)>,
+
+    /// Freed slots the callback may still render with their old sends. They
+    /// are not reused until a sync has confirmed a core without them.
+    retired_sources: HashSet<MatrixSlot>,
+    retired_mixes: HashSet<MatrixSlot>,
 }
 
 impl MatrixState {
@@ -61,15 +66,52 @@ impl MatrixState {
             target_links: HashMap::new(),
             edges: HashSet::new(),
             ports: (0, 0),
+            retired_sources: HashSet::new(),
+            retired_mixes: HashSet::new(),
+        }
+    }
+
+    /// Free a source slot: its sends go, and the slot waits for a sync.
+    fn free_source(&mut self, id: Ulid) {
+        if let Some(slot) = self.sources.remove(&id) {
+            self.edges.retain(|(source, _)| *source != slot);
+            self.retired_sources.insert(slot);
+        }
+    }
+
+    /// The lowest free source (or mix) slot, if any.
+    fn free_slot(&self, source: bool) -> Option<MatrixSlot> {
+        if source {
+            free_slot(&self.sources, &self.retired_sources, MATRIX_MAX_SOURCES)
+        } else {
+            free_slot(&self.mixes, &self.retired_mixes, MATRIX_MAX_MIXES)
+        }
+    }
+
+    fn has_retired(&self, source: bool) -> bool {
+        if source {
+            !self.retired_sources.is_empty()
+        } else {
+            !self.retired_mixes.is_empty()
+        }
+    }
+
+    /// Free a mix slot: its sends go, and the slot waits for a sync.
+    fn free_mix(&mut self, id: Ulid) {
+        if let Some(slot) = self.mixes.remove(&id) {
+            self.edges.retain(|(_, mix)| *mix != slot);
+            self.retired_mixes.insert(slot);
         }
     }
 }
 
-/// The lowest slot not in use.
-fn free_slot(used: &HashMap<Ulid, MatrixSlot>, max: usize) -> Result<MatrixSlot> {
-    (0..max as MatrixSlot)
-        .find(|slot| !used.values().any(|s| s == slot))
-        .ok_or_else(|| anyhow!("The matrix holds at most {max} of these"))
+/// The lowest slot neither in use nor retired.
+fn free_slot(
+    used: &HashMap<Ulid, MatrixSlot>,
+    retired: &HashSet<MatrixSlot>,
+    max: usize,
+) -> Option<MatrixSlot> {
+    (0..max as MatrixSlot).find(|slot| !retired.contains(slot) && !used.values().any(|s| s == slot))
 }
 
 /// Meter percentage of a linear peak, as the node meters report it.
@@ -110,6 +152,9 @@ pub(crate) trait MatrixManagement {
 
     /// Send the profile's sends, levels and mutes to the matrix.
     async fn matrix_apply(&mut self) -> Result<()>;
+    /// Wait until the matrix has rendered the current state, including one
+    /// full ramp: every fade the last change started has ended.
+    async fn matrix_wait_fade(&mut self) -> Result<()>;
 
     /// Peak meter of every mix since the last call.
     fn matrix_meters(&self) -> Vec<(Ulid, u8)>;
@@ -139,32 +184,80 @@ impl MatrixManagement for PipewireManager {
 
     async fn matrix_sync_mixes(&mut self) -> Result<()> {
         let mixes: Vec<Ulid> = self.profile.mixes.iter().map(|m| m.id).collect();
-        self.matrix.mixes.retain(|id, _| mixes.contains(id));
+        let gone: Vec<Ulid> = (self.matrix.mixes.keys())
+            .filter(|id| !mixes.contains(id))
+            .copied()
+            .collect();
+        for id in gone {
+            self.matrix.free_mix(id);
+        }
+        let mut added = vec![];
+        let mut result = Ok(());
         for mix in mixes {
             if !self.matrix.mixes.contains_key(&mix) {
-                let slot = free_slot(&self.matrix.mixes, MATRIX_MAX_MIXES)?;
-                self.matrix.mixes.insert(mix, slot);
+                match self.matrix_alloc(false).await {
+                    Ok(slot) => {
+                        self.matrix.mixes.insert(mix, slot);
+                        added.push(mix);
+                    }
+                    Err(e) => {
+                        result = Err(e);
+                        break;
+                    }
+                }
             }
         }
-        self.matrix_ensure_ports().await
+        if result.is_ok() {
+            result = self.matrix_sync(false).await;
+        }
+        if result.is_err() {
+            // The new mixes stay without output; the caller undoes them.
+            for mix in added {
+                self.matrix.free_mix(mix);
+            }
+        }
+        result
     }
 
     async fn matrix_attach_source(&mut self, id: Ulid) -> Result<()> {
         if self.matrix.source_links.contains_key(&id) {
             return Ok(());
         }
-        let slot = match self.matrix.sources.get(&id) {
-            Some(slot) => *slot,
+        let (slot, new) = match self.matrix.sources.get(&id) {
+            Some(slot) => (*slot, false),
             None => {
-                let slot = free_slot(&self.matrix.sources, MATRIX_MAX_SOURCES)?;
+                let slot = self.matrix_alloc(true).await?;
                 self.matrix.sources.insert(id, slot);
-                slot
+                (slot, true)
             }
         };
-        self.matrix_ensure_ports().await?;
-        let end = self.source_chain_end(id)?;
-        self.link_create_type_to_type(end.clone(), LinkType::Matrix(self.matrix.id, slot))
-            .await?;
+        // Link only once the callback renders this slot as the profile has
+        // it: a reused slot must not carry its previous owner's sends.
+        let result = match self.matrix_sync(false).await {
+            Ok(()) => self.source_chain_end(id),
+            Err(e) => Err(e),
+        };
+        let end = match result {
+            Ok(end) => end,
+            Err(e) => {
+                if new {
+                    self.matrix.free_source(id);
+                }
+                return Err(e);
+            }
+        };
+        let input = LinkType::Matrix(self.matrix.id, slot);
+        if let Err(e) = self
+            .link_create_type_to_type_checked(end.clone(), input.clone())
+            .await
+        {
+            // Drop whatever half of the stereo pair PipeWire did create.
+            let _ = self.link_remove_type_to_type(end, input).await;
+            if new {
+                self.matrix.free_source(id);
+            }
+            return Err(e);
+        }
         self.matrix.source_links.insert(id, end);
         Ok(())
     }
@@ -177,7 +270,7 @@ impl MatrixManagement for PipewireManager {
                 .await?;
         }
         if free {
-            self.matrix.sources.remove(&id);
+            self.matrix.free_source(id);
         }
         Ok(())
     }
@@ -199,6 +292,8 @@ impl MatrixManagement for PipewireManager {
             bail!("Mix {mix} has no matrix output");
         };
         let start = self.target_chain_start(id)?;
+        // A reused mix slot must not play the previous mix's sends.
+        self.matrix_sync(false).await?;
         let output = LinkType::Matrix(self.matrix.id, slot);
         if let Err(e) = self
             .link_create_type_to_type_checked(output.clone(), start.clone())
@@ -213,13 +308,21 @@ impl MatrixManagement for PipewireManager {
     }
 
     fn matrix_link_wanted(&self, source: &LinkType, target: &LinkType) -> bool {
-        let LinkType::Matrix(_, slot) = source else {
-            return true;
-        };
-        self.matrix
-            .target_links
-            .values()
-            .any(|(mix, start)| start == target && self.matrix.mixes.get(mix) == Some(slot))
+        if let LinkType::Matrix(_, slot) = source {
+            return self
+                .matrix
+                .target_links
+                .values()
+                .any(|(mix, start)| start == target && self.matrix.mixes.get(mix) == Some(slot));
+        }
+        if let LinkType::Matrix(_, slot) = target {
+            return self
+                .matrix
+                .source_links
+                .iter()
+                .any(|(id, end)| end == source && self.matrix.sources.get(id) == Some(slot));
+        }
+        true
     }
 
     async fn matrix_detach_target(&mut self, id: Ulid) -> Result<()> {
@@ -236,8 +339,49 @@ impl MatrixManagement for PipewireManager {
         if !self.matrix.ready {
             return Ok(());
         }
-        let sources = &self.matrix.sources;
-        let mixes = &self.matrix.mixes;
+        let spec = self.matrix_spec(self.matrix.ports);
+        self.pipewire()
+            .send_message(PipewireMessage::MatrixApply(self.matrix.id, spec))
+    }
+
+    async fn matrix_wait_fade(&mut self) -> Result<()> {
+        self.matrix_sync(true).await
+    }
+
+    fn matrix_meters(&self) -> Vec<(Ulid, u8)> {
+        self.matrix
+            .mixes
+            .iter()
+            .map(|(&mix, &slot)| (mix, meter_percent(self.matrix.shared.take_peak(slot))))
+            .collect()
+    }
+}
+
+trait MatrixLocal {
+    /// The profile's matrix, limited to slots with ports (`ports`): a slot
+    /// without ports would make the filter reject the whole spec.
+    fn matrix_spec(&mut self, ports: (u16, u16)) -> MatrixSpec;
+    /// A free source (or mix) slot; when only retired ones are left, sync
+    /// first so that they can be reused.
+    async fn matrix_alloc(&mut self, source: bool) -> Result<MatrixSlot>;
+    /// Give every slot ports, send the profile's matrix and wait until the
+    /// callback renders it (`fade`: and one ramp after that). Retired slots
+    /// are free again afterwards.
+    async fn matrix_sync(&mut self, fade: bool) -> Result<()>;
+    fn source_chain_end(&self, id: Ulid) -> Result<LinkType>;
+    fn target_chain_start(&self, id: Ulid) -> Result<LinkType>;
+}
+
+impl MatrixLocal for PipewireManager {
+    fn matrix_spec(&mut self, ports: (u16, u16)) -> MatrixSpec {
+        let sources: HashMap<Ulid, MatrixSlot> = (self.matrix.sources.iter())
+            .filter(|(_, slot)| **slot < ports.0)
+            .map(|(id, slot)| (*id, *slot))
+            .collect();
+        let mixes: HashMap<Ulid, MatrixSlot> = (self.matrix.mixes.iter())
+            .filter(|(_, slot)| **slot < ports.1)
+            .map(|(id, slot)| (*id, *slot))
+            .collect();
         let sends = self
             .profile
             .sends
@@ -277,27 +421,23 @@ impl MatrixManagement for PipewireManager {
         self.matrix
             .edges
             .extend(spec.sends.iter().map(|send| (send.source, send.mix)));
-        self.pipewire()
-            .send_message(PipewireMessage::MatrixApply(self.matrix.id, spec))
+        spec
     }
 
-    fn matrix_meters(&self) -> Vec<(Ulid, u8)> {
-        self.matrix
-            .mixes
-            .iter()
-            .map(|(&mix, &slot)| (mix, meter_percent(self.matrix.shared.take_peak(slot))))
-            .collect()
+    async fn matrix_alloc(&mut self, source: bool) -> Result<MatrixSlot> {
+        if self.matrix.free_slot(source).is_none() && self.matrix.has_retired(source) {
+            self.matrix_sync(false).await?;
+        }
+        self.matrix.free_slot(source).ok_or_else(|| {
+            if source {
+                anyhow!("The matrix holds at most {MATRIX_MAX_SOURCES} sources")
+            } else {
+                anyhow!("The matrix holds at most {MATRIX_MAX_MIXES} mixes")
+            }
+        })
     }
-}
 
-trait MatrixLocal {
-    async fn matrix_ensure_ports(&mut self) -> Result<()>;
-    fn source_chain_end(&self, id: Ulid) -> Result<LinkType>;
-    fn target_chain_start(&self, id: Ulid) -> Result<LinkType>;
-}
-
-impl MatrixLocal for PipewireManager {
-    async fn matrix_ensure_ports(&mut self) -> Result<()> {
+    async fn matrix_sync(&mut self, fade: bool) -> Result<()> {
         if !self.matrix.ready {
             bail!("The matrix is not running");
         }
@@ -305,16 +445,28 @@ impl MatrixLocal for PipewireManager {
             |slots: &HashMap<Ulid, MatrixSlot>| slots.values().max().map_or(0, |&slot| slot + 1);
         let sources = need(&self.matrix.sources).max(self.matrix.ports.0);
         let mixes = need(&self.matrix.mixes).max(self.matrix.ports.1);
-        if (sources, mixes) == self.matrix.ports {
-            return Ok(());
-        }
+        let spec = self.matrix_spec((sources, mixes));
         let (done_tx, done_rx) = oneshot::channel();
-        let message = PipewireMessage::MatrixPorts(self.matrix.id, sources, mixes, done_tx);
-        self.pipewire().send_message(message)?;
+        let request = MatrixSyncRequest {
+            sources,
+            mixes,
+            spec,
+            fade,
+        };
+        self.pipewire().send_message(PipewireMessage::MatrixSync(
+            self.matrix.id,
+            request,
+            done_tx,
+        ))?;
+        // The filter has the ports now, whether or not the callback confirms.
+        self.matrix.ports = (sources, mixes);
         tokio::time::timeout(READY_TIMEOUT, done_rx)
             .await
-            .map_err(|_| anyhow!("PipeWire did not confirm the matrix ports"))??;
-        self.matrix.ports = (sources, mixes);
+            .map_err(|_| anyhow!("The matrix did not confirm the change in time"))?
+            .map_err(|_| anyhow!("The matrix went away"))?;
+        // The callback renders a core without the retired slots now.
+        self.matrix.retired_sources.clear();
+        self.matrix.retired_mixes.clear();
         Ok(())
     }
 
@@ -349,18 +501,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn slots_reuse_the_lowest_free_one() {
+    fn slots_reuse_the_lowest_free_one_once_not_retired() {
         let mut used = HashMap::new();
-        assert_eq!(free_slot(&used, 4).unwrap(), 0);
+        let mut retired = HashSet::new();
+        assert_eq!(free_slot(&used, &retired, 4), Some(0));
         used.insert(Ulid::generate(), 0);
         let one = Ulid::generate();
         used.insert(one, 1);
         used.insert(Ulid::generate(), 2);
         used.remove(&one);
-        assert_eq!(free_slot(&used, 4).unwrap(), 1);
+        retired.insert(1);
+        assert_eq!(free_slot(&used, &retired, 4), Some(3), "1 is retired");
+        retired.clear();
+        assert_eq!(free_slot(&used, &retired, 4), Some(1));
         used.insert(Ulid::generate(), 1);
         used.insert(Ulid::generate(), 3);
-        assert!(free_slot(&used, 4).is_err());
+        assert_eq!(free_slot(&used, &retired, 4), None);
+    }
+
+    #[test]
+    fn a_freed_slot_drops_its_sends_and_is_retired() {
+        let mut state = MatrixState::new();
+        let (a, b, m) = (Ulid::generate(), Ulid::generate(), Ulid::generate());
+        state.sources.insert(a, 0);
+        state.sources.insert(b, 1);
+        state.mixes.insert(m, 0);
+        state.edges.extend([(0, 0), (1, 0)]);
+        state.free_source(a);
+        assert_eq!(state.edges, HashSet::from([(1, 0)]));
+        assert!(state.retired_sources.contains(&0));
+        state.free_mix(m);
+        assert!(state.edges.is_empty());
+        assert!(state.retired_mixes.contains(&0));
     }
 
     #[test]

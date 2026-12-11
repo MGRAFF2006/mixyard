@@ -43,6 +43,10 @@ fn check_name(name: &str) -> Result<String, String> {
             "Mix name must be 1 to {MAX_MIX_NAME_LENGTH} characters"
         ));
     }
+    // Clients take a mix by id or by name; a name must never read as an id.
+    if name.parse::<Ulid>().is_ok() {
+        return Err("A mix name cannot look like a mix id".into());
+    }
     Ok(name.to_string())
 }
 
@@ -356,17 +360,27 @@ impl Profile {
     /// Make the stored matrix consistent: drop sends and mute assignments to
     /// unknown sources or mixes and duplicate sends, clamp levels, release mute
     /// buttons whose mixes are all gone, and give a target without a valid mix
-    /// a silent one: a mix without sends, a new empty mix, or (with all mixes
-    /// in use and audible) the last mix with its sends cleared.
-    /// Returns what was changed.
-    pub fn repair_matrix(&mut self) -> Vec<String> {
+    /// a silent one: a mix without sends, or a new empty mix.
+    /// Returns what was changed. A profile the matrix cannot hold (more sources
+    /// or mixes than it has, or a target without a mix when every mix is
+    /// audible and there is no room for another) is an error: repairing it
+    /// would drop or silence something the user set up.
+    pub fn repair_matrix(&mut self) -> Result<Vec<String>, String> {
         let mut notes = vec![];
         let sources: HashSet<Ulid> = self.source_ids().into_iter().collect();
+        if sources.len() > MAX_SOURCES {
+            return Err(format!(
+                "{} sources; the matrix holds {MAX_SOURCES}",
+                sources.len()
+            ));
+        }
         let mut seen_mixes = HashSet::new();
         self.mixes.retain(|m| seen_mixes.insert(m.id));
         if self.mixes.len() > MAX_MIXES {
-            notes.push(format!("dropped mixes beyond {MAX_MIXES}"));
-            self.mixes.truncate(MAX_MIXES);
+            return Err(format!(
+                "{} mixes; the matrix holds {MAX_MIXES}",
+                self.mixes.len()
+            ));
         }
         let mixes: HashSet<Ulid> = self.mixes.iter().map(|m| m.id).collect();
 
@@ -426,12 +440,11 @@ impl Profile {
                     id
                 }
                 None => {
-                    let last = self.mixes.last().expect("MAX_MIXES mixes").id;
-                    self.sends.retain(|s| s.mix != last);
-                    notes.push(format!(
-                        "cleared the sends of mix {last} to give targets without a mix a silent one"
+                    return Err(format!(
+                        "{} targets have no mix, every one of the {MAX_MIXES} mixes is audible \
+                         and there is no room for another",
+                        orphaned.len()
                     ));
-                    last
                 }
             };
             for target in orphaned {
@@ -439,7 +452,7 @@ impl Profile {
                 let _ = self.set_target_mix(target, fallback);
             }
         }
-        notes
+        Ok(notes)
     }
 }
 
@@ -650,7 +663,7 @@ mod tests {
             .virtual_devices
             .push(VirtualSourceDevice::default());
 
-        let notes = p.repair_matrix();
+        let notes = p.repair_matrix().unwrap();
         assert!(!notes.is_empty());
         assert_eq!(p.sends.len(), 1);
         assert_eq!(p.sends[0].gain_db, MAX_SEND_DB);
@@ -673,11 +686,14 @@ mod tests {
         );
         assert!(p.mix(orphan_mix).is_some());
         assert!(!p.sends.iter().any(|s| s.mix == orphan_mix));
-        assert!(p.repair_matrix().is_empty(), "repair is idempotent");
+        assert!(
+            p.repair_matrix().unwrap().is_empty(),
+            "repair is idempotent"
+        );
     }
 
     #[test]
-    fn an_orphan_at_full_capacity_gets_a_silenced_mix() {
+    fn an_orphan_at_full_capacity_is_refused_not_given_another_mix() {
         let (mut p, source, target) = profile();
         while p.mixes.len() < MAX_MIXES {
             let mix = p.create_mix(&format!("M{}", p.mixes.len())).unwrap();
@@ -686,17 +702,44 @@ mod tests {
         let first = p.target_mix(target).unwrap();
         p.add_send(source, first, 0.0).unwrap();
         p.devices.targets.virtual_devices[0].mix = Ulid::generate();
-        p.repair_matrix();
-        let mix = p.target_mix(target).unwrap();
-        assert_eq!(p.mixes.len(), MAX_MIXES);
-        assert!(!p.sends.iter().any(|s| s.mix == mix));
+        let sends = p.sends.clone();
+        assert!(p.repair_matrix().is_err());
+        assert_eq!(p.sends, sends, "no mix was silenced");
+    }
+
+    #[test]
+    fn a_profile_beyond_the_matrix_is_refused_by_repair() {
+        let (mut p, _, _) = profile();
+        while p.mixes.len() <= MAX_MIXES {
+            p.mixes.push(Mix {
+                id: Ulid::generate(),
+                name: format!("M{}", p.mixes.len()),
+            });
+        }
+        assert!(p.repair_matrix().is_err());
+        let (mut p, _, _) = profile();
+        while p.source_ids().len() <= MAX_SOURCES {
+            let mut source = VirtualSourceDevice::default();
+            source.description.id = Ulid::generate();
+            p.devices.sources.virtual_devices.push(source);
+        }
+        assert!(p.repair_matrix().is_err());
+    }
+
+    #[test]
+    fn a_mix_name_cannot_look_like_an_id() {
+        let (mut p, _, _) = profile();
+        let id = Ulid::generate().to_string();
+        assert!(p.create_mix(&id).is_err());
+        let mix = p.create_mix("Stream").unwrap();
+        assert!(p.rename_mix(mix, &id).is_err());
     }
 
     #[test]
     fn repair_creates_a_mix_when_none_exists() {
         let (mut p, _, target) = profile();
         p.mixes.clear();
-        p.repair_matrix();
+        p.repair_matrix().unwrap();
         assert_eq!(p.mixes.len(), 1);
         assert_eq!(p.target_mix(target), Some(p.mixes[0].id));
     }

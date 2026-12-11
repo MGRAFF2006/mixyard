@@ -1,5 +1,6 @@
 use crate::handler::pipewire::components::filters::FilterManagement;
 use crate::handler::pipewire::components::links::LinkManagement;
+use crate::handler::pipewire::components::mute::MuteManager;
 use crate::handler::pipewire::components::node::NodeManagement;
 use crate::handler::pipewire::components::profile::ProfileManagement;
 use crate::handler::pipewire::manager::PipewireManager;
@@ -125,6 +126,7 @@ impl PhysicalDevices for PipewireManager {
                             if !users.contains(&node_id) {
                                 users.push(node_id);
                             }
+                            self.reconcile_device_mute(node_id);
                         }
                     }
                 }
@@ -195,6 +197,7 @@ impl PhysicalDevices for PipewireManager {
                         {
                             devices.push(node.node_id);
                         }
+                        self.reconcile_device_mute(node.node_id);
 
                         // We'll force upgrade the description regardless, just to ensure the
                         // node is accurately represented
@@ -228,6 +231,7 @@ impl PhysicalDevices for PipewireManager {
                         {
                             devices.push(node.node_id);
                         }
+                        self.reconcile_device_mute(node.node_id);
 
                         debug!("Updating Profile Node to Name: {:?}", node.name);
 
@@ -553,6 +557,7 @@ impl PhysicalDevices for PipewireManager {
                     if !users.contains(&node_id) {
                         users.push(node_id);
                     }
+                    self.reconcile_device_mute(node_id);
                 }
             }
             NodeType::PhysicalTarget => {
@@ -648,6 +653,7 @@ impl PhysicalDevices for PipewireManager {
                         if let Some(src) = self.physical_source.get_mut(&id) {
                             src.retain(|id| *id != node_id);
                         }
+                        self.reconcile_device_mute(node_id);
 
                         // And finally, check whether this node is attached anywhere else
                         if !self

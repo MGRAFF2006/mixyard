@@ -41,7 +41,8 @@ branch provides today.
   rendered in one PipeWire filter in the engine daemon. Each source has a send
   into each mix, with a level from −90 to +12 dB and a mute; a source without
   a send is not in that mix (mix-minus). Level changes and mutes ramp over
-  10 ms. Each target plays one mix. Mixes and sends can be managed with
+  10 ms; switching the mix a target plays cuts over without a fade. Each
+  target plays one mix. Mixes and sends can be managed with
   `mixyard-client mix …` and the control API; the web UI shows a source × mix
   grid, a mix choice per target and a meter per mix
   ([decision](docs/foundation-decision.md#mix-matrix-one-engine-filter-for-all-mixes-2026-12-11)).
@@ -51,8 +52,10 @@ branch provides today.
 - **Microphone mute sync in the Linux engine** follows the matrix: with
   "sync with device" on, the microphone hardware is muted when the source is
   silent in every mix (all sends muted, at −90 dB or absent) and unmuted when
-  it becomes audible again. Only such a change touches the hardware, after
-  the 10 ms fade; other commands leave a device mute alone.
+  it becomes audible again. Only such a change touches the hardware, once the
+  engine has rendered the 10 ms fade; other commands leave a device mute
+  alone. A microphone attached to a synced source takes its mute state at
+  once.
 - **Sends can boost by up to +12 dB,** in the planner and in the Linux
   engine. A mix whose peak can exceed full scale gets a warning, not an
   error; nothing limits it.
@@ -62,8 +65,9 @@ branch provides today.
   in dB that gives the same gain. The original file is kept as
   `<profile>.ab-backup`, written completely before the profile is migrated;
   if it cannot be written, the daemon does not start and the file is left as
-  it was. A profile that would need more than 64 sources or 32 mixes is
-  refused. Linked A/B volumes are not carried over. A profile
+  it was. A profile that would need more than 64 sources or 32 mixes, or a
+  matrix profile with a target left without a mix and no room for another,
+  is refused and left as it is. Linked A/B volumes are not carried over. A profile
   from a newer version is set aside like any unreadable profile, as
   `<name>.unreadable-<time>.json`, before the defaults replace it.
 - **Desktop runtime diagnostics** show the runtime's own status at connect

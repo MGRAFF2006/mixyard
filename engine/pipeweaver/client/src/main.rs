@@ -288,16 +288,17 @@ fn is_source(status: &DaemonStatus, id: Ulid) -> bool {
             .any(|d| d.description.id == id)
 }
 
-/// Finds a mix by name, or by its ID.
+/// Finds a mix by its ID, or else by name (the daemon refuses names that
+/// read as an ID, so the two cannot be confused).
 fn get_mix_id(status: &DaemonStatus, name: &str) -> Result<Ulid> {
     let mixes = &status.audio.profile.mixes;
-    if let Some(mix) = mixes.iter().find(|m| m.name == name) {
-        return Ok(mix.id);
-    }
     if let Ok(id) = name.parse::<Ulid>()
         && mixes.iter().any(|m| m.id == id)
     {
         return Ok(id);
+    }
+    if let Some(mix) = mixes.iter().find(|m| m.name == name) {
+        return Ok(mix.id);
     }
     bail!("Mix {} not Found", name);
 }

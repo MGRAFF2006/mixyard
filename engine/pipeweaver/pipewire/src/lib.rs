@@ -38,9 +38,10 @@ pub enum PipewireMessage {
 
     /// Create the matrix filter; its `ready_sender` fires once it has a node id.
     CreateMatrix(MatrixProperties),
-    /// Make sure input pairs `0..sources` and output pairs `0..mixes` exist;
-    /// the sender fires once they can be linked.
-    MatrixPorts(Ulid, u16, u16, oneshot::Sender<()>),
+    /// Make sure the requested ports exist and make the spec the rendered
+    /// matrix; the sender fires once the callback renders exactly that (see
+    /// [`MatrixSyncRequest`]), so links to the ports can be created.
+    MatrixSync(Ulid, MatrixSyncRequest, oneshot::Sender<()>),
     /// Make this the rendered matrix (gains ramp; topology changes swap in).
     MatrixApply(Ulid, MatrixSpec),
 
@@ -82,10 +83,9 @@ pub enum PipewireInternalMessage {
     ),
 
     CreateMatrix(MatrixProperties, oneshot::Sender<Result<()>>),
-    MatrixPorts(
+    MatrixSync(
         Ulid,
-        u16,
-        u16,
+        MatrixSyncRequest,
         oneshot::Sender<()>,
         oneshot::Sender<Result<()>>,
     ),
@@ -221,8 +221,8 @@ impl PipewireRunner {
             PipewireMessage::CreateMatrix(props) => {
                 PipewireInternalMessage::CreateMatrix(props, tx)
             }
-            PipewireMessage::MatrixPorts(id, sources, mixes, done) => {
-                PipewireInternalMessage::MatrixPorts(id, sources, mixes, done, tx)
+            PipewireMessage::MatrixSync(id, request, done) => {
+                PipewireInternalMessage::MatrixSync(id, request, done, tx)
             }
             PipewireMessage::MatrixApply(id, spec) => {
                 PipewireInternalMessage::MatrixApply(id, spec, tx)
@@ -411,6 +411,18 @@ impl Debug for FilterProperties {
 }
 
 /// The N-mix matrix filter.
+/// A [`PipewireMessage::MatrixSync`] request.
+#[derive(Debug)]
+pub struct MatrixSyncRequest {
+    /// Input pairs `0..sources` and output pairs `0..mixes` must exist.
+    pub sources: u16,
+    pub mixes: u16,
+    pub spec: MatrixSpec,
+    /// Also wait until one ramp has been rendered after the callback took the
+    /// spec: a fade started by it has ended.
+    pub fade: bool,
+}
+
 pub struct MatrixProperties {
     pub matrix_id: Ulid,
     pub name: String,

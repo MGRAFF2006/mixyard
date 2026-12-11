@@ -68,7 +68,7 @@ pub(crate) struct Store {
 
     // The N-mix matrix filter, and core syncs that confirm its new ports
     matrix: Option<matrix::ManagedMatrix>,
-    pending_matrix_syncs: HashMap<i32, oneshot::Sender<()>>,
+    pending_matrix_syncs: HashMap<i32, matrix::MatrixWaiter>,
 
     // These are devices and device nodes not created by us
     pub(crate) unmanaged_devices: HashMap<u32, RegistryDevice>,

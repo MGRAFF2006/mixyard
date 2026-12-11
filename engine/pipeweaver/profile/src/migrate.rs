@@ -163,7 +163,8 @@ fn send_level(volume: u64) -> (f32, bool) {
 fn mix_name(names: &[String], taken: &HashSet<String>) -> String {
     let joined = names.join(" + ");
     let base: String = joined.chars().take(MAX_MIX_NAME_LENGTH).collect();
-    let base = if base.trim().is_empty() {
+    // A mix name must not read as an id (clients take either).
+    let base = if base.trim().is_empty() || base.trim().parse::<Ulid>().is_ok() {
         "Mix".to_string()
     } else {
         base.trim().to_string()

@@ -485,7 +485,9 @@ impl NodeManagementLocal for PipewireManager {
             self.link_create_filter_to_filter(last, desc.id).await?;
         }
 
-        // This target's mix feeds the start of its chain
+        // Its saved volume and mute first, then this target's mix feeds the
+        // start of its chain: a muted target must not play for a moment.
+        self.load_initial_volume(desc.id).await?;
         self.matrix_attach_target(desc.id).await?;
 
         Ok(())
@@ -508,7 +510,9 @@ impl NodeManagementLocal for PipewireManager {
             self.link_create_filter_to_node(last, desc.id).await?;
         }
 
-        // This target's mix feeds the start of its chain
+        // Its saved volume and mute first, then this target's mix feeds the
+        // start of its chain: a muted target must not play for a moment.
+        self.load_initial_volume(desc.id).await?;
         self.matrix_attach_target(desc.id).await?;
 
         Ok(())
@@ -518,7 +522,10 @@ impl NodeManagementLocal for PipewireManager {
     /// until sends are added. Never another target's mix: that would play
     /// audio meant for somewhere else.
     async fn mix_for_new_target(&mut self, name: &str) -> Result<Ulid> {
-        let base: String = name.chars().take(MAX_MIX_NAME_LENGTH).collect();
+        let mut base: String = name.chars().take(MAX_MIX_NAME_LENGTH).collect();
+        if base.parse::<Ulid>().is_ok() {
+            base = "Mix".into(); // A mix name must not read as an id.
+        }
         let mut candidate = base.clone();
         let mut n = 2;
         while self.profile.mixes.iter().any(|m| m.name == candidate) {
@@ -531,7 +538,12 @@ impl NodeManagementLocal for PipewireManager {
             .profile
             .create_mix(&candidate)
             .map_err(|e| anyhow!(e))?;
-        self.matrix_sync_mixes().await?;
+        if let Err(e) = self.matrix_sync_mixes().await {
+            if let Err(undo) = self.profile.delete_mix(mix) {
+                warn!("Could not undo mix {mix}: {undo}");
+            }
+            return Err(e);
+        }
         Ok(mix)
     }
 

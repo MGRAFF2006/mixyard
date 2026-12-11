@@ -119,17 +119,21 @@ of buffers, and the port stays silent until the graph renegotiates, even
 though PipeWire reports the link as active. The first product build hit this
 for sources linked before the callback rendered them: in about one harness
 run in three, one source was silent in every mix. The matrix now reads every
-input port once per cycle, on silent cycles too. It also links a new port
-only after the callback has adopted it; if that does not happen within the
-daemon's timeout, the change fails rather than link a port the callback may
-skip.
+input port once per cycle, on silent cycles too. It also links a port
+only after the callback renders the matrix as the profile has it (ports,
+sources, mixes and sends); if that does not happen within the daemon's
+timeout, the change fails and is undone rather than link a port the callback
+may skip. A freed source or mix slot is reused only after the callback has
+rendered without it, so a new source or mix never inherits another's sends.
 
 **Ramps across graph changes.** A new source, mix or send compiles a new
 engine core. The new core starts each send where the old one was and ramps
 to its level over 10 ms, so a fade that was running continues and a new send
 fades in. A removed send stays in the engine at zero gain while its source
-and mix exist, so removing it fades like a mute. Only a send whose source or
-mix goes away stops at once.
+and mix exist, so removing it fades like a mute. A fade that is running when
+a new core arrives keeps its timing: it still ends 10 ms after it began. Only
+a send whose source or mix goes away stops at once. Switching the mix a
+target plays relinks the target, so it cuts over without a fade.
 
 **Latency on PipeWire 1.4.** The matrix adds no latency on 1.0 or 1.4: what
 enters it and what leaves the target are the same sample in the same cycle.
@@ -172,6 +176,12 @@ before the matrix, so the latency case measures from the source node.
   exists (accepted for 0.1). Mixyard never writes or configures a default, its
   nodes have the lowest priority, and a real sink takes over again when it
   appears; suite case 11 checks both.
+- **Microphone mute sync waits for the fade.** With "sync with device" on,
+  the microphone hardware is muted once the engine has rendered the 10 ms
+  fade to silence, as its callback reports it; if the callback does not
+  confirm within 5 s, the device is muted anyway, since the source is silent
+  in every mix. A microphone attached to such a source takes its mute state
+  at once.
 - **Mix management in the UI is minimal.** The first matrix UI shows sends and
   lets each target choose its mix. Creating, renaming and deleting mixes from
   the UI, and sends on faders, follow in a separate PR; the CLI and the API

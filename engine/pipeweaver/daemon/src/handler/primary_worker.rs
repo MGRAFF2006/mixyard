@@ -369,7 +369,13 @@ impl PrimaryWorker {
         }
 
         // Mixyard: make the mix matrix consistent (dangling sends, orphan targets, ...).
-        for note in profile.repair_matrix() {
+        // A profile the matrix cannot hold stays as it is on disk.
+        let notes = profile.repair_matrix().map_err(|e| {
+            anyhow!(
+                "The profile at {path:?} does not fit the mix matrix ({e}); it was left as it is"
+            )
+        })?;
+        for note in notes {
             warn!("[Profile] {}", note);
         }
 

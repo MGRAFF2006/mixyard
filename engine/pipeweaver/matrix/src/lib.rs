@@ -144,6 +144,10 @@ pub struct Shared {
     pub render_errors: AtomicU64,
     /// Generation of the core the callback renders with.
     adopted: AtomicU32,
+    /// Gain commands the callback has taken off the ring, applied or superseded.
+    taken: AtomicU64,
+    /// Frames the callback has rendered or skipped.
+    pub frames: AtomicU64,
     /// Old cores the callback had to leak instead of freeing on the RT thread.
     /// Stays 0 unless the in-flight accounting is broken.
     pub leaked_cores: AtomicU64,
@@ -164,6 +168,8 @@ impl Shared {
             silent_cycles: AtomicU64::new(0),
             render_errors: AtomicU64::new(0),
             adopted: AtomicU32::new(0),
+            taken: AtomicU64::new(0),
+            frames: AtomicU64::new(0),
             leaked_cores: AtomicU64::new(0),
             missing_inputs: std::array::from_fn(|_| AtomicU64::new(0)),
         })
@@ -417,33 +423,46 @@ impl<P> Core<P> {
     }
 }
 
-/// Start a newly adopted core's sends where the old core's are now, then ramp
-/// them to their compiled gains: a send both cores render continues its fade
-/// instead of jumping, and a new send fades in from silence. (A send only the
-/// old core had stops at once; it goes with a removed source, mix or send.)
+fn ramp_frames(rate: u32) -> usize {
+    (rate as u64 * RAMP_MS as u64 / 1000) as usize
+}
+
+/// Start a newly adopted core's sends where the old core's are now: a send both
+/// cores render continues its fade where it is, with the frames it has left, if
+/// both head to the same gain, and otherwise ramps over [`RAMP_MS`] from there
+/// to its compiled gain; a new send fades in from silence. (A send only the old
+/// core had stops at once; it goes with a removed source or mix.)
 /// A fixed loop over the edge table: no allocation, locks or I/O.
 fn carry_gains<P>(old: &mut Core<P>, new: &mut Core<P>) {
-    let ramp = (new.rate as u64 * RAMP_MS as u64 / 1000) as usize;
+    let ramp = ramp_frames(new.rate);
     for key in 0..new.edge.len() {
         let index = new.edge[key];
         if index == NO_EDGE {
             continue;
         }
         let index = index as usize;
-        let Some(target) = new.processor.send_gain(index) else {
+        let Some(target) = new.processor.send_ramp(index).map(|r| r.target) else {
             continue;
         };
-        let current = match old.edge.get(key) {
+        let (current, frames) = match old.edge.get(key) {
             Some(&old_index) if old_index != NO_EDGE => {
-                old.processor.send_gain(old_index as usize).unwrap_or(0.0)
+                match old.processor.send_ramp(old_index as usize) {
+                    // The same time left, at the new core's rate.
+                    Some(was) if was.target == target => (
+                        was.current,
+                        (was.remaining as u64 * new.rate as u64 / old.rate.max(1) as u64) as usize,
+                    ),
+                    Some(was) => (was.current, ramp),
+                    None => (0.0, ramp),
+                }
             }
-            _ => 0.0,
+            _ => (0.0, ramp),
         };
         if current == target {
             continue;
         }
         let _ = new.processor.set_send_gain(index, current, 0);
-        let _ = new.processor.set_send_gain(index, target, ramp);
+        let _ = new.processor.set_send_gain(index, target, frames.max(1));
     }
 }
 
@@ -479,7 +498,6 @@ impl<P> Rt<P> {
     }
 
     fn drain_commands(&mut self) {
-        let ramp = (self.core.rate as u64 * RAMP_MS as u64 / 1000) as usize;
         while let Ok(cmd) = self.cmds.peek() {
             let generation = cmd.generation;
             if generation > self.core.generation {
@@ -491,6 +509,7 @@ impl<P> Rt<P> {
                 }
             }
             let Ok(cmd) = self.cmds.pop() else { break };
+            self.shared.taken.fetch_add(1, Ordering::Release);
             if cmd.generation != self.core.generation {
                 continue; // Superseded: the newer core was compiled with it.
             }
@@ -498,6 +517,8 @@ impl<P> Rt<P> {
             if let Some(&index) = self.core.edge.get(key)
                 && index != NO_EDGE
             {
+                // The core's rate after any adoption above.
+                let ramp = ramp_frames(self.core.rate);
                 let _ = self
                     .core
                     .processor
@@ -509,6 +530,15 @@ impl<P> Rt<P> {
 
     /// One graph cycle of `frames` frames at graph rate `rate`.
     pub fn process(&mut self, rate: u32, frames: usize, io: &mut impl PortIo<P>) {
+        self.render_cycle(rate, frames, io);
+        // After the cycle: a reader that sees these frames also sees the core
+        // and commands this cycle adopted.
+        self.shared
+            .frames
+            .fetch_add(frames as u64, Ordering::Release);
+    }
+
+    fn render_cycle(&mut self, rate: u32, frames: usize, io: &mut impl PortIo<P>) {
         self.shared.cycles.fetch_add(1, Ordering::Relaxed);
         self.adopt_cores();
         self.drain_commands();
@@ -625,6 +655,13 @@ impl<P> Rt<P> {
     }
 }
 
+/// A published state of the matrix, see [`Control::mark`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark {
+    generation: u32,
+    pushed: u64,
+}
+
 /// The main-loop side: desired state, compilation and publication.
 pub struct Control<P> {
     shared: Arc<Shared>,
@@ -639,6 +676,8 @@ pub struct Control<P> {
     ports_changed: bool,
     generation: u32,
     in_flight: usize,
+    /// Gain commands pushed onto the ring.
+    pushed: u64,
     next: rtrb::Producer<Box<Core<P>>>,
     garbage: rtrb::Consumer<Box<Core<P>>>,
     cmds: rtrb::Producer<Cmd>,
@@ -661,6 +700,7 @@ pub fn new<P: Clone>(rate: u32, shared: Arc<Shared>) -> Result<(Control<P>, Rt<P
         ports_changed: false,
         generation: 0,
         in_flight: 0,
+        pushed: 0,
         next: next_tx,
         garbage: garbage_rx,
         cmds: cmd_tx,
@@ -685,6 +725,43 @@ impl<P: Clone> Control<P> {
     /// callback does not read every cycle starves.
     pub fn ports_live(&self) -> bool {
         !self.ports_changed && self.shared.adopted.load(Ordering::Acquire) == self.generation
+    }
+
+    /// Whether everything desired has gone out to the callback: every port,
+    /// the desired topology at the current rate, and every gain. False while a
+    /// full ring holds something back for [`Control::tick`].
+    pub fn published(&self) -> bool {
+        !self.ports_changed
+            && self.sent_topology.as_ref() == Some(&(self.rate, self.desired.topology()))
+            && self.sent == self.desired.gains()
+    }
+
+    /// The point the callback must reach to render what has been published.
+    pub fn mark(&self) -> Mark {
+        Mark {
+            generation: self.generation,
+            pushed: self.pushed,
+        }
+    }
+
+    /// Whether the callback has adopted the core and taken every command of
+    /// `mark` (or later ones).
+    pub fn reached(&self, mark: Mark) -> bool {
+        let adopted = self.shared.adopted.load(Ordering::Acquire);
+        adopted.wrapping_sub(mark.generation) < 1 << 31
+            && self.shared.taken.load(Ordering::Acquire) >= mark.pushed
+    }
+
+    /// Whether the callback renders exactly the desired matrix: published, and
+    /// reached. Links to a slot wait for this (through a [`Mark`]), so a reused
+    /// slot never carries its previous owner's sends, and a fade has started.
+    pub fn settled(&self) -> bool {
+        self.published() && self.reached(self.mark())
+    }
+
+    /// Frames of one ramp at the current rate.
+    pub fn ramp_frames(&self) -> usize {
+        ramp_frames(self.rate)
     }
 
     /// The rate the newest core renders at.
@@ -771,6 +848,7 @@ impl<P: Clone> Control<P> {
                 // Full: the rest goes out on the next tick.
                 return Ok(());
             }
+            self.pushed += 1;
             self.sent.insert(key, gain);
         }
         Ok(())

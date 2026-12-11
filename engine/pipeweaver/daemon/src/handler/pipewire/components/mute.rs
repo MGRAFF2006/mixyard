@@ -6,17 +6,16 @@
 //! links. Targets mute through their own volume filter or node, as before.
 
 use crate::handler::pipewire::components::filters::FilterManagement;
+use crate::handler::pipewire::components::matrix::MatrixManagement;
 use crate::handler::pipewire::components::node::NodeManagement;
 use crate::handler::pipewire::components::profile::ProfileManagement;
 use crate::handler::pipewire::manager::PipewireManager;
 use anyhow::{Result, anyhow, bail};
-use log::{debug, info};
-use pipeweaver_pipewire::{MATRIX_RAMP_MS, PipewireMessage};
+use log::{debug, info, warn};
+use pipeweaver_pipewire::PipewireMessage;
 use pipeweaver_profile::MuteStates;
 use pipeweaver_shared::{MuteState, MuteTarget, NodeType};
 use std::collections::HashMap;
-use std::time::Duration;
-use tokio::time::sleep;
 use ulid::Ulid;
 
 pub(crate) trait MuteManager {
@@ -49,7 +48,11 @@ pub(crate) trait MuteManager {
     /// Mute or unmute the hardware behind the synced physical sources whose
     /// silence changed since `before`. Only a change touches the hardware, so
     /// an explicit device mute stays until the source's silence changes.
-    async fn sync_device_mutes(&self, before: &HashMap<Ulid, bool>) -> Result<()>;
+    async fn sync_device_mutes(&mut self, before: &HashMap<Ulid, bool>) -> Result<()>;
+    /// After a device joined or left a physical source: if a synced source
+    /// uses it, mute or unmute it to match (a newly attached microphone must
+    /// not stay live behind a silent source).
+    fn reconcile_device_mute(&self, node: u32);
 }
 
 impl MuteManager for PipewireManager {
@@ -197,7 +200,7 @@ impl MuteManager for PipewireManager {
             .collect()
     }
 
-    async fn sync_device_mutes(&self, before: &HashMap<Ulid, bool>) -> Result<()> {
+    async fn sync_device_mutes(&mut self, before: &HashMap<Ulid, bool>) -> Result<()> {
         let after = self.synced_source_silence();
         let changed: Vec<Ulid> = after
             .iter()
@@ -223,8 +226,11 @@ impl MuteManager for PipewireManager {
         }
         if !mute.is_empty() {
             // Let the matrix finish its fade first; muting the hardware at
-            // once would cut the signal mid-fade.
-            sleep(Duration::from_millis(u64::from(MATRIX_RAMP_MS) * 2)).await;
+            // once would cut the signal mid-fade. If the callback does not
+            // confirm it, mute anyway: the source is silent in every mix.
+            if let Err(e) = self.matrix_wait_fade().await {
+                warn!("Muting devices without a confirmed matrix fade: {e}");
+            }
             for node in mute {
                 let _ = self
                     .pipewire()
@@ -232,6 +238,23 @@ impl MuteManager for PipewireManager {
             }
         }
         Ok(())
+    }
+
+    fn reconcile_device_mute(&self, node: u32) {
+        let synced = self
+            .physical_source
+            .iter()
+            .filter(|(_, devices)| devices.contains(&node))
+            .any(|(source, _)| {
+                self.get_physical_source(*source)
+                    .is_some_and(|device| device.sync_with_devices)
+            });
+        if synced {
+            let muted = self.is_device_effectively_muted(node);
+            let _ = self
+                .pipewire()
+                .send_message(PipewireMessage::SetDeviceMute(node, muted));
+        }
     }
 }
 

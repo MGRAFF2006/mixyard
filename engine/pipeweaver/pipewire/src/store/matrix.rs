@@ -7,10 +7,10 @@
 //! what links address. A freed slot is reused by the next source or mix.
 
 use super::{PortLocation, Store};
-use crate::{Direction, MatrixProperties};
+use crate::{Direction, MatrixProperties, MatrixSyncRequest};
 use anyhow::{Result, anyhow, bail};
 use log::{debug, warn};
-use mixyard_engine_matrix::{Control, PortIo, Slot, Spec};
+use mixyard_engine_matrix::{Control, Mark, PortIo, Slot, Spec};
 use oneshot::Sender;
 use pipewire::core::CoreRc;
 use pipewire::filter::{
@@ -88,20 +88,76 @@ pub(crate) struct ManagedMatrix {
     ticks: u32,
     /// Missing-input counts per source slot at the last stats line.
     logged_missing: Vec<u64>,
-    /// Port requests PipeWire has confirmed, waiting for the callback to
-    /// render with the new ports (see [`Control::ports_live`]). There is no
+    /// Sync requests whose ports PipeWire knows, waiting for the callback to
+    /// render exactly their spec (see [`Control::settled`]). There is no
     /// fallback: the daemon gives up after its own timeout and reports it,
-    /// rather than link ports the callback may skip.
-    waiting_ports: Vec<Sender<()>>,
+    /// rather than link ports the callback may skip or render stale.
+    waiting: Vec<MatrixWaiter>,
     ready_sender: Option<Sender<()>>,
 
-    // Declared last: dropped after the control, the listener (which owns the
-    // process callback) before the filter.
-    _listener: FilterListener<()>,
+    // Dropped in Drop below: the filter is disconnected first, so the data
+    // thread no longer runs the process callback the listener owns.
+    listener: Option<FilterListener<()>>,
     filter: FilterRc,
 }
 
+impl Drop for ManagedMatrix {
+    fn drop(&mut self) {
+        // pw_filter_disconnect takes the node off the data loop (a blocking
+        // invoke on it), so the callback is not running and will not run when
+        // the listener, with the Rt and its cores, is freed.
+        if let Err(e) = self.filter.disconnect() {
+            warn!("[{}] Matrix disconnect failed: {e}", self.id);
+        }
+        self.listener.take();
+    }
+}
+
+/// A sync request: fires once the callback renders the spec, and for a fade
+/// once one ramp has been rendered after that.
+pub(crate) struct MatrixWaiter {
+    done: Option<Sender<()>>,
+    fade: bool,
+    /// The published state to wait for, once everything is published.
+    mark: Option<Mark>,
+    /// Rendered-frame count at which the fade has ended, once reached.
+    until: Option<u64>,
+}
+
 impl ManagedMatrix {
+    /// Fire every sync request the callback has caught up with. A request
+    /// marks the matrix once its spec (and anything newer) is published, then
+    /// waits for the callback to reach that mark, so later changes never hold
+    /// it back.
+    fn release_waiters(&mut self) {
+        if self.waiting.is_empty() {
+            return;
+        }
+        let control = &self.control;
+        let frames = control.shared().frames.load(Ordering::Acquire);
+        let ramp = control.ramp_frames() as u64;
+        let published = control.published();
+        self.waiting.retain_mut(|waiter| {
+            if waiter.mark.is_none() && published {
+                waiter.mark = Some(control.mark());
+            }
+            match waiter.mark {
+                Some(mark) if control.reached(mark) => {}
+                _ => return true,
+            }
+            if waiter.fade {
+                let until = *waiter.until.get_or_insert(frames + ramp);
+                if frames < until {
+                    return true;
+                }
+            }
+            if let Some(done) = waiter.done.take() {
+                let _ = done.send(());
+            }
+            false
+        });
+    }
+
     /// One debug line with the callback's counters, and a warning for every
     /// source slot that had cycles without input since the last line.
     fn log_stats(&mut self) {
@@ -132,6 +188,10 @@ impl ManagedMatrix {
     }
 }
 
+/// Add one slot's port pair. The binding's `add_port` cannot report a failure
+/// (pw_filter_add_port fails only beyond filter.c's 1024 ports, or out of
+/// memory, and the binding then panics); the matrix has at most 192 ports, so a
+/// lone port that would shift later slots' `slot * 2 + channel` ids cannot occur.
 fn add_pair(filter: &FilterRc, direction: utils::Direction, slot: Slot) -> Result<[MatrixPort; 2]> {
     let (prefix, flow) = match direction {
         utils::Direction::Input => ("source", "input"),
@@ -237,9 +297,9 @@ impl Store {
             output_pairs: 0,
             ticks: 0,
             logged_missing: vec![],
-            waiting_ports: vec![],
+            waiting: vec![],
             ready_sender: props.ready_sender,
-            _listener: listener,
+            listener: Some(listener),
             filter,
         });
         Ok(())
@@ -261,17 +321,23 @@ impl Store {
             .ok_or_else(|| anyhow!("Matrix {id} not found"))
     }
 
-    /// Make sure input pairs `0..sources` and output pairs `0..mixes` exist.
-    /// `done` fires once PipeWire has processed the new ports, so links to
-    /// them can be created.
-    pub fn matrix_ensure_ports(
+    /// Make sure the request's ports exist and make its spec the rendered
+    /// matrix. `done` fires once PipeWire knows the new ports and the callback
+    /// renders exactly the spec ([`Control::settled`]), and for a fade once one
+    /// ramp has been rendered after that.
+    pub fn matrix_sync(
         &mut self,
         id: Ulid,
-        sources: u16,
-        mixes: u16,
+        request: MatrixSyncRequest,
         core: &CoreRc,
         done: Sender<()>,
     ) -> Result<()> {
+        let MatrixSyncRequest {
+            sources,
+            mixes,
+            spec,
+            fade,
+        } = request;
         if sources as usize > mixyard_engine_matrix::MAX_SOURCES
             || mixes as usize > mixyard_engine_matrix::MAX_MIXES
         {
@@ -293,33 +359,36 @@ impl Store {
             matrix.output_pairs += 1;
             added = true;
         }
+        // Hands new ports to the callback (the spec names only slots with
+        // ports now) before anything links them.
+        self.matrix_apply(id, spec)?;
+        let waiter = MatrixWaiter {
+            done: Some(done),
+            fade,
+            mark: None,
+            until: None,
+        };
         if added {
-            // Hand the new ports to the callback before anything links them.
-            if let Err(e) = matrix.control.tick() {
-                warn!("[{id}] Matrix publish failed: {e}");
-            }
             let seq = core.sync(0).map_err(|e| anyhow!("Core sync failed: {e}"))?;
-            self.pending_matrix_syncs.insert(seq.raw(), done);
+            self.pending_matrix_syncs.insert(seq.raw(), waiter);
         } else {
-            let _ = done.send(());
+            let matrix = self.matrix_mut(id)?;
+            matrix.waiting.push(waiter);
+            matrix.release_waiters();
         }
         Ok(())
     }
 
-    /// PipeWire has processed new ports. Links to them wait until the callback
-    /// reads them every cycle: a linked input port it skips starves for good.
+    /// PipeWire has processed new ports; the request now waits for the callback.
     pub fn matrix_sync_done(&mut self, seq: i32) -> bool {
-        let Some(done) = self.pending_matrix_syncs.remove(&seq) else {
+        let Some(waiter) = self.pending_matrix_syncs.remove(&seq) else {
             return false;
         };
-        match self.matrix.as_mut() {
-            Some(matrix) if !matrix.control.ports_live() => {
-                matrix.waiting_ports.push(done);
-            }
-            _ => {
-                let _ = done.send(());
-            }
+        if let Some(matrix) = self.matrix.as_mut() {
+            matrix.waiting.push(waiter);
+            matrix.release_waiters();
         }
+        // Without a matrix the waiter drops and the daemon sees the request fail.
         true
     }
 
@@ -349,11 +418,7 @@ impl Store {
         if let Err(e) = matrix.control.tick() {
             warn!("[{}] Matrix tick failed: {e}", matrix.id);
         }
-        if !matrix.waiting_ports.is_empty() && matrix.control.ports_live() {
-            for done in matrix.waiting_ports.drain(..) {
-                let _ = done.send(());
-            }
-        }
+        matrix.release_waiters();
         matrix.ticks = matrix.ticks.wrapping_add(1);
         if matrix.ticks % STATS_EVERY_TICKS == 0 {
             matrix.log_stats();

@@ -33,13 +33,17 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       mix-minus; per-mix meters warn above full scale. A/B profiles migrate
       once, with a backup. Tested at 48 and 44.1 kHz.
 - [ ] Mix management in the UI (create, rename, delete mixes) and sends on
-      faders. The CLI and API have mix management already.
+      faders. The CLI and API have mix management already. Until then, a mix
+      created for a target outlives it, so after 32 targets in total new
+      outputs fail until `mixyard-client mix delete` removes unused mixes.
+- [ ] Switching the mix a target plays with a fade, not a cut.
 - [ ] Real-time-safe audio callbacks: no allocation, locks or blocking sends.
       The mix matrix's callback is; Pipeweaver's per-source filters and
       meter are not. Also open: adding a port to the running matrix filter
       races, inside PipeWire, with its process callback (`alloc_port`
       against `impl_node_process`, in 1.0.5 and 1.4); harmless on x86 so
-      far, unproven elsewhere.
+      far, unproven elsewhere. Pipeweaver's other filters free their process
+      callback before disconnecting the filter (the matrix disconnects first).
 - [ ] Soak test: 30–60 minutes with bounded xruns and memory.
 - [ ] Source loss gives silence and leaves no nodes or links behind. (Done:
       removing a source leaves the other sources in every mix untouched.)

@@ -11,6 +11,10 @@ export default {
     target_id: {type: String, required: true},
   },
 
+  data() {
+    return {error: null};
+  },
+
   methods: {
     getMixes() {
       return store.getProfile().mixes || [];
@@ -21,8 +25,14 @@ export default {
     },
 
     changed(e) {
+      const select = e.target;
+      this.error = null;
       // SetTargetMix(Ulid, Ulid)
-      websocket.send_command({"SetTargetMix": [this.target_id, e.target.value]});
+      websocket.send_command({"SetTargetMix": [this.target_id, select.value]}).catch(err => {
+        // The daemon kept the previous mix: show that one again, and why.
+        select.value = this.getCurrentMix();
+        this.error = `Could not switch the mix: ${err}`;
+      });
     }
   }
 }
@@ -35,6 +45,7 @@ export default {
             @change="changed">
       <option v-for="mix of getMixes()" :key="mix.id" :value="mix.id">{{ mix.name }}</option>
     </select>
+    <div v-if="error" class="mix-error" role="alert">{{ error }}</div>
   </div>
 </template>
 
@@ -52,6 +63,13 @@ select {
   font-weight: bold;
   background: transparent;
   border: none;
+  text-align: center;
+}
+
+.mix-error {
+  padding: 4px;
+  color: #ff9b9b;
+  font-size: 0.8em;
   text-align: center;
 }
 

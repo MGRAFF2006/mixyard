@@ -386,9 +386,7 @@ impl PipewireManager {
                             }
 
                             debug!("Loading Profile, Clock Rate: {:?}", self.clock_rate);
-                            if let Err(e) = guard!(&mut exit_rx, self.load_profile(), pipewire_exited) {
-                                error!("Error Loading Profile: {}", e);
-                            }
+                            let loaded = guard!(&mut exit_rx, self.load_profile(), pipewire_exited);
                             loaded_profile = true;
 
                             // Let the primary worker know we're ready
@@ -398,6 +396,13 @@ impl PipewireManager {
                                 .expect("Ready Sender Missing")
                                 .send(());
 
+                            // Mixyard: without its matrix (or with a half-built graph) the
+                            // engine would run silent. Stop, so the primary worker restarts it
+                            // after its back-off, from the session's profile.
+                            if let Err(e) = loaded {
+                                error!("Error Loading Profile, restarting the engine: {}", e);
+                                break;
+                            }
                             continue;
                         }
                     } else if !loaded_profile {

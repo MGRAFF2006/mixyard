@@ -2,7 +2,8 @@ use crate::registry::PipewireRegistry;
 use crate::store::{Store, create_port_link};
 use crate::{
     FilterHandler, FilterProperties, FilterProperty, FilterValue, LinkType, MatrixProperties,
-    MatrixSpec, NodeProperties, NodeTarget, PipewireInternalMessage, PipewireReceiver,
+    MatrixSpec, MatrixSyncRequest, NodeProperties, NodeTarget, PipewireInternalMessage,
+    PipewireReceiver,
 };
 use crate::{MediaClass, PWReceiver};
 use anyhow::Result;
@@ -169,16 +170,15 @@ impl PipewireManager {
         Ok(())
     }
 
-    pub fn matrix_ports(
+    pub fn matrix_sync(
         &mut self,
         id: Ulid,
-        sources: u16,
-        mixes: u16,
+        request: MatrixSyncRequest,
         done: Sender<()>,
     ) -> Result<()> {
         self.store
             .borrow_mut()
-            .matrix_ensure_ports(id, sources, mixes, &self.core, done)
+            .matrix_sync(id, request, &self.core, done)
     }
 
     pub fn matrix_apply(&mut self, id: Ulid, spec: MatrixSpec) -> Result<()> {
@@ -454,8 +454,8 @@ pub fn run_pw_main_loop(
             PipewireInternalMessage::CreateMatrix(props, result) => {
                 let _ = result.send(manager.borrow_mut().create_matrix(props));
             }
-            PipewireInternalMessage::MatrixPorts(id, sources, mixes, done, result) => {
-                let _ = result.send(manager.borrow_mut().matrix_ports(id, sources, mixes, done));
+            PipewireInternalMessage::MatrixSync(id, request, done, result) => {
+                let _ = result.send(manager.borrow_mut().matrix_sync(id, request, done));
             }
             PipewireInternalMessage::MatrixApply(id, spec, result) => {
                 let _ = result.send(manager.borrow_mut().matrix_apply(id, spec));
