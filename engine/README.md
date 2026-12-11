@@ -44,8 +44,8 @@ What differs from upstream at runtime:
 - **Applications:** the daemon does not move application streams. Upstream
   did so by writing each stream's target into PipeWire's `default` metadata,
   which WirePlumber remembers across restarts. Choose a Mixyard device as an
-  application's output in your system's sound settings instead. The UI's
-  application assignment returns an error.
+  application's output in your system's sound settings instead. The UI shows
+  application assignments read-only, and the API refuses them.
 - **Default selection:** Mixyard nodes have the lowest `priority.session`, so
   WirePlumber prefers any other sink or source. With no other device at all,
   WirePlumber may still fall back to a Mixyard node.

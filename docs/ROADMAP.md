@@ -30,6 +30,8 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
 - [ ] Real-time-safe audio callback: no allocation, locks or blocking sends.
 - [ ] Soak test: 30–60 minutes with bounded xruns and memory.
 - [ ] Source loss gives silence and leaves no nodes or links behind.
+- [ ] A shared microphone that disappears and returns is reattached to every
+      strip that used it (upstream reattaches only the first).
 - [ ] Microphone consent and output arming, both forgotten on restart.
 - [ ] Foreign-link policing: links into Mixyard's inputs or from its outputs to
       real sinks that Mixyard did not create are removed. The old contract in
