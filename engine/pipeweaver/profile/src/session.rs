@@ -8,12 +8,15 @@ impl Profile {
     pub fn forget_session_choices(&mut self) {
         for dev in &mut self.devices.sources.physical_devices {
             dev.attached_devices.clear();
+            dev.attached_port_maps.clear();
         }
         for dev in &mut self.devices.targets.physical_devices {
             dev.attached_devices.clear();
+            dev.attached_port_maps.clear();
         }
         for dev in &mut self.devices.targets.virtual_devices {
             dev.attached_devices.clear();
+            dev.attached_port_maps.clear();
         }
         for mapping in self.application_mapping.values_mut() {
             mapping.clear();
