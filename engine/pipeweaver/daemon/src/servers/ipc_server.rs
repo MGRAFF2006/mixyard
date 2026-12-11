@@ -180,7 +180,11 @@ async fn handle_connection(
                     return;
                 }
             }
-            Some(msg) = socket.read() => {
+            msg = socket.read() => {
+                // Mixyard: end the connection when the client hangs up.
+                let Some(msg) = msg else {
+                    break;
+                };
                 match msg {
                     Ok(msg) => match handle_packet(msg, &usb_tx).await {
                         Ok(response) => {

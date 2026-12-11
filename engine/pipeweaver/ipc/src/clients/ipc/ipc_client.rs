@@ -9,13 +9,13 @@ impl Client for IPCClient {
         self.socket
             .send(request.clone())
             .await
-            .context("Failed to send a command to the GoXLR daemon process")?;
+            .context("Failed to send a command to the Mixyard daemon")?;
 
         self.socket
             .read()
             .await
-            .context("Failed to retrieve the command result from the GoXLR daemon process")?
-            .context("Failed to parse the command result from the GoXLR daemon process")
+            .context("Failed to retrieve the command result from the Mixyard daemon")?
+            .context("Failed to parse the command result from the Mixyard daemon")
     }
 
     async fn get_status(&mut self) -> Result<DaemonStatus> {
