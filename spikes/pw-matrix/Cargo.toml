@@ -1,0 +1,18 @@
+[package]
+name = "pw-matrix-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+# Standalone: not a member of the Mixyard workspace.
+[workspace]
+
+[dependencies]
+mixyard = { path = "../..", default-features = false }
+# Same bindings Pipeweaver b9c1559 locks (pw_filter module only exists in this fork).
+pipewire = { git = "https://github.com/FrostyCoolSlug/pipewire-rs.git", rev = "4d2195fb6677cf0f106b0f32fd1284c27d2c6a4c", features = ["v0_3_45"] }
+rtrb = "0.3"
+
+[profile.release]
+debug = 1
