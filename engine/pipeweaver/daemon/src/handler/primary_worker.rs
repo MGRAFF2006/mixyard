@@ -291,6 +291,16 @@ impl PrimaryWorker {
                 }
                 match rx.await {
                     Ok(command_response) => {
+                        // Mixyard: take the session's new state before acknowledging a change, so
+                        // an engine restart right after it continues from that state. If the
+                        // engine is already gone, the change cannot be kept: say so.
+                        let changed = !matches!(command_response, PWCommandResponse::Err(_));
+                        if changed && !self.update_status(pw_tx, false).await {
+                            let message = "The audio engine stopped before the change could be kept; \
+                                           it restarts from the previous state";
+                            let _ = response.send(PWCommandResponse::Err(String::from(message)));
+                            return MessageResult::None;
+                        }
                         let _ = response.send(command_response);
                         update = true;
                     }
@@ -309,19 +319,20 @@ impl PrimaryWorker {
         MessageResult::None
     }
 
-    async fn update_status(&mut self, pw_tx: &Manage, initial: bool) {
+    /// Refreshes `last_status` from the PipeWire manager; false if it could not be reached.
+    async fn update_status(&mut self, pw_tx: &Manage, initial: bool) -> bool {
         let mut status = DaemonStatus::default();
 
         let (cmd_tx, cmd_rx) = oneshot::channel();
 
         if pw_tx.send(GetAudioConfiguration(cmd_tx)).await.is_err() {
             warn!("Unable to Send GetConfig Request");
-            return;
+            return false;
         }
 
         let Ok(config) = cmd_rx.await else {
             error!("Unable to Obtain Audio Configuration from Pipewire Manager");
-            return;
+            return false;
         };
 
         status.audio = config;
@@ -345,6 +356,7 @@ impl PrimaryWorker {
         }
 
         self.last_status = Some(status);
+        true
     }
 
     fn load_profile(&self, path: &PathBuf) -> Result<Profile> {

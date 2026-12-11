@@ -34,8 +34,8 @@ pub async fn handle_packet(request: DaemonRequest, sender: &Messenger) -> Respon
                 .map_err(|e| anyhow!(e.to_string()))
                 .context("Failed to send message to device manager")?;
 
-            rx.await.context("Error from device manager")?;
-            Ok(DaemonResponse::Ok)
+            // Mixyard: pass the worker's reply on (it refuses settings that have no effect).
+            rx.await.context("Error from device manager")
         }
         DaemonRequest::Pipewire(command) => {
             let (tx, rx) = oneshot::channel();
