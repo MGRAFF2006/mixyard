@@ -1,11 +1,12 @@
 [package]
-name = "pipeweaver-client"
+name = "mixyard-client"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+publish.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
@@ -19,7 +20,7 @@ ulid = { workspace = true }
 ### Project Paths
 directories = { workspace = true }
 
-pipeweaver-shared = { path = "../shared", features = ["clap", "strum"] }
-pipeweaver-ipc = { path = "../ipc" }
+pipeweaver-shared = { package = "mixyard-engine-shared", path = "../shared", features = ["clap", "strum"] }
+pipeweaver-ipc = { package = "mixyard-engine-ipc", path = "../ipc" }
 
 [build-dependencies]

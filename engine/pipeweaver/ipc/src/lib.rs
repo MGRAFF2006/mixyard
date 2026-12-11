@@ -2,21 +2,21 @@
 #[cfg(all(feature = "sync", feature = "async"))]
 compile_error!(
     "features `sync` and `async` are mutually exclusive. If you want `sync`, disable default features: \
-     pipeweaver-ipc = { features = [\"sync\"], default-features = false }"
+     pipeweaver-ipc = { package = \"mixyard-engine-ipc\", features = [\"sync\"], default-features = false }"
 );
 
 // But not both at the same time
 #[cfg(not(any(feature = "sync", feature = "async")))]
 compile_error!(
     "one of `sync` or `async` must be enabled -- there's no sensible default runtime style. \
-     e.g. pipeweaver-ipc = { features = [\"ipc\", \"async\", \"ipc-tokio\"], default-features = false }"
+     e.g. pipeweaver-ipc = { package = \"mixyard-engine-ipc\", features = [\"ipc\", \"async\", \"ipc-tokio\"], default-features = false }"
 );
 
 // Can't use the sync ipc client on the async runtime
 #[cfg(all(feature = "ipc", feature = "async", not(feature = "ipc-tokio")))]
 compile_error!(
     "the `ipc` feature needs `ipc-tokio` as well when `async` is enabled (interprocess needs its tokio \
-     backend to be non-blocking): pipeweaver-ipc = { features = [\"async\", \"ipc\", \"ipc-tokio\"], default-features = false }"
+     backend to be non-blocking): pipeweaver-ipc = { package = \"mixyard-engine-ipc\", features = [\"async\", \"ipc\", \"ipc-tokio\"], default-features = false }"
 );
 
 // Small macro that basically inverses the above, so we don't attempt to compile anything if we're

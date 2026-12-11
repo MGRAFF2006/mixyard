@@ -1,11 +1,12 @@
 [package]
-name = "pipeweaver-ipc"
+name = "mixyard-engine-ipc"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+publish.workspace = true
 
 [features]
 default = ["async", "ipc", "ipc-tokio"]
@@ -28,8 +29,8 @@ ipc-tokio = ["ipc", "async", "interprocess/tokio", "dep:tokio-util", "dep:tokio-
 
 [dependencies]
 # Local Dependencies
-pipeweaver-shared = { path = "../shared" }
-pipeweaver-profile = { path = "../profile" }
+pipeweaver-shared = { package = "mixyard-engine-shared", path = "../shared" }
+pipeweaver-profile = { package = "mixyard-engine-profile", path = "../profile" }
 
 ### Inherited Dependencies ###
 serde_json = { workspace = true }

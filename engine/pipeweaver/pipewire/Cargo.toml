@@ -1,11 +1,12 @@
 [package]
-name = "pipeweaver-pipewire"
+name = "mixyard-engine-pipewire"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+publish.workspace = true
 
 [dependencies]
 ### Inhertied Dependencies ###
@@ -14,9 +15,9 @@ ulid = { workspace = true }
 log = { workspace = true }
 
 # We need the shared structure so we can handle filter values
-pipeweaver-shared = { path = "../shared" }
+pipeweaver-shared = { package = "mixyard-engine-shared", path = "../shared" }
 
-pipewire = { git = "https://github.com/FrostyCoolSlug/pipewire-rs.git", features = ["v0_3_45"] }
+pipewire = { git = "https://github.com/FrostyCoolSlug/pipewire-rs.git", rev = "4d2195fb6677cf0f106b0f32fd1284c27d2c6a4c", features = ["v0_3_45"] }
 oneshot = { version = "0.2", features = ["std", "async"] }
 
 enum-map = { workspace = true }

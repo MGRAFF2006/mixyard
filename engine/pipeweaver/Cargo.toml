@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 
+# Mixyard: the Qt wrapper in app/ is not built (browser UI only), so it is not a member.
 members = [
     "client",
     "daemon",
@@ -8,7 +9,6 @@ members = [
     "pipewire",
     "profile",
     "shared",
-    "app",
 ]
 default-members = [
     "client",
@@ -20,14 +20,16 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.1.9"
+# Mixyard fork of Pipeweaver 0.1.9 (b9c1559); see engine/README.md.
+version = "0.1.0"
 edition = "2024"
 
-authors = ["Craig McLure <craig@mclure.net>"]
+authors = ["The Mixyard contributors"]
 license = "MIT"
+publish = false
 
-homepage = "https://pipeweaver.github.io/"
-repository = "https://github.com/pipeweaver/pipeweaver"
+homepage = "https://github.com/MGRAFF2006/mixyard"
+repository = "https://github.com/MGRAFF2006/mixyard"
 
 [workspace.dependencies]
 ### Logging ###
