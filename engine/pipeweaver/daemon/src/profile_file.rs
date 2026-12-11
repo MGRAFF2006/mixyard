@@ -415,7 +415,7 @@ mod tests {
         fs::write(&target, b"{ not json").unwrap();
         std::os::unix::fs::symlink("mixyard-profile.tmp", &path).unwrap();
 
-        let profile = read_profile(&path).unwrap();
+        let (profile, _) = read_profile(&path).unwrap();
         write_profile(&path, &profile).unwrap();
 
         let kept: Vec<_> = fs::read_dir(&dir)

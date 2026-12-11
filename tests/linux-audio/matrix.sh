@@ -118,13 +118,14 @@ m_stop_players() {
 }
 
 # m_send_mute: Alpha is the only send in Solo; mute it mid-capture. The
-# recorder is linked before the 1 s wait, so the tone must be at full level
-# for 800 ms before the fade: a fade well before the command fails.
+# recorder is linked before the 1.5 s wait, so the tone must be at full level
+# for 800 ms before the fade: a fade well before the command fails. The rest
+# of the wait covers the capture's start (a quantum or more of silence).
 m_send_mute() {
   cli mix set-send-mute Alpha Solo false
   sleep 0.5
   record_start mixyard_solo "$CASE_OUT/send-mute.wav" --monitor
-  sleep 1
+  sleep 1.5
   cli mix set-send-mute Alpha Solo true
   record_stop "$CAPTURE_FRAMES"
   pwh_ok "click-send-mute" click --captured "$CASE_OUT/send-mute.wav" --freq "$M_FREQ_alpha" \
@@ -135,7 +136,7 @@ m_send_mute() {
 # then add it back.
 m_send_remove() {
   record_start mixyard_solo "$CASE_OUT/send-remove.wav" --monitor
-  sleep 1
+  sleep 1.5
   cli mix remove-send Alpha Solo
   record_stop "$CAPTURE_FRAMES"
   cli mix add-send Alpha Solo 0
