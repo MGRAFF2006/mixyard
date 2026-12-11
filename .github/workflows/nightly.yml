@@ -9,7 +9,9 @@ name: Nightly
 permissions:
   contents: read
 concurrency:
-  group: nightly-${{ github.ref }}-${{ github.event_name }}
+  # github.workflow is the caller's name under workflow_call, so the release
+  # gate never shares a group with a standalone nightly dispatch on the same ref.
+  group: nightly-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: false
 env:
   CARGO_TERM_COLOR: always
