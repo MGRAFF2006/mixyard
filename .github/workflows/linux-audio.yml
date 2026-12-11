@@ -26,8 +26,6 @@ env:
   RUST_TOOLCHAIN: 1.97.1
   NODE_VERSION: 24.13.1
   CAPTURE_SECONDS: ${{ github.event_name == 'schedule' && '20' || '3' }}
-  # Nightly: a dropout fails the run instead of being retried (tests/linux-audio/lib.sh).
-  MIXYARD_AUDIO_STRICT: ${{ github.event_name == 'schedule' && '1' || '0' }}
 jobs:
   checks:
     name: Engine fmt, clippy and unit tests
@@ -123,9 +121,9 @@ jobs:
     - run: tests/linux-audio/install-deps.sh
     - name: Audio acceptance suite
       run: tests/linux-audio/run.sh --bin engine/pipeweaver/target/release --out linux-audio-out --seconds "$CAPTURE_SECONDS"
-    # Captures are kept on failure and after a dropout retry (RETRIED marker).
+    # Captures are kept on failure.
     - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-      if: failure() || hashFiles('linux-audio-out/RETRIED') != ''
+      if: failure()
       with:
         name: linux-audio-pipewire-1-0
         # The test tones are regenerated on every run; leave them out (captures stay).
@@ -158,11 +156,11 @@ jobs:
         docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -w /src \
           -v "$GITHUB_WORKSPACE/linux-audio-out:/src/linux-audio-out" \
           -v "$summary_dir:$summary_dir" \
-          -e GITHUB_ACTIONS -e GITHUB_STEP_SUMMARY -e MIXYARD_AUDIO_STRICT -e CAPTURE_SECONDS \
+          -e GITHUB_ACTIONS -e GITHUB_STEP_SUMMARY -e CAPTURE_SECONDS \
           debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 bash -c 'tests/linux-audio/install-deps.sh &&
             tests/linux-audio/run.sh --bin engine/pipeweaver/target/release --out linux-audio-out --seconds "$CAPTURE_SECONDS"'
     - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-      if: failure() || hashFiles('linux-audio-out/RETRIED') != ''
+      if: failure()
       with:
         name: linux-audio-pipewire-1-4
         path: |
