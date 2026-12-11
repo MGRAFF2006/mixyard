@@ -28,29 +28,49 @@ check() {
 # evidence stays); the retry is reported as a warning and leaves a RETRIED
 # marker so CI keeps the captures. Anything else (a wrong gain, a tone that
 # should be absent, a failed capture or probe) fails at once.
+# With MIXYARD_AUDIO_STRICT=1 (the nightly run) a dropout fails at once, so
+# their rate stays visible. In CI every retry is also listed in the job summary.
 RETRIES=0
 ATTEMPT=""
 LEVELS_JSON=()
 retry_once() {
-  local desc=$1
+  local desc=$1 why
   shift
   ATTEMPT=""
   LEVELS_JSON=()
   if "$@"; then note "ok: $desc"; return 0; fi
-  only_dropouts "${LEVELS_JSON[@]}" || fail "$desc"
+  why=$(only_dropouts "${LEVELS_JSON[@]}") || fail "$desc"
+  if [ "${MIXYARD_AUDIO_STRICT:-0}" = 1 ]; then
+    summary "- **Failed on a dropout (strict run, no retry):** $desc. $why"
+    fail "$desc (dropout; strict run, no retry): $why"
+  fi
   RETRIES=$((RETRIES + 1))
-  echo "$desc" >> "$CASE_OUT/RETRIED"
-  note "WARN: $desc failed with a dropout; retrying once"
+  echo "$desc: $why" >> "$CASE_OUT/RETRIED"
+  note "WARN: $desc failed with a dropout ($why); retrying once"
   if [ -n "${GITHUB_ACTIONS:-}" ]; then
     echo "::warning title=Linux audio retry::$desc failed with a dropout and was retried"
   fi
   ATTEMPT=.retry
   LEVELS_JSON=()
-  if "$@"; then note "ok: $desc (on retry)"; else fail "$desc (also on retry)"; fi
+  if "$@"; then
+    note "ok: $desc (on retry)"
+    summary "- **Retried once after a dropout, then passed:** $desc. First attempt: $why"
+  else
+    summary "- **Failed after a dropout retry:** $desc. First attempt: $why"
+    fail "$desc (also on retry)"
+  fi
+}
+
+# summary LINE: appended to the GitHub job summary when there is one.
+summary() {
+  [ -n "${GITHUB_STEP_SUMMARY:-}" ] || return 0
+  [ -s "$GITHUB_STEP_SUMMARY" ] || echo "### Linux audio: dropouts" >> "$GITHUB_STEP_SUMMARY"
+  echo "$1" >> "$GITHUB_STEP_SUMMARY"
 }
 
 # only_dropouts FILE...: at least one of these levels results failed, and every
-# failed one is a dropout. A missing or unreadable result counts as a probe error.
+# failed one is a dropout; prints what the failed results measured. A missing
+# or unreadable result counts as a probe error.
 only_dropouts() {
   [ $# -gt 0 ] || return 1
   python3 - "$@" << 'EOF_PY'
@@ -64,7 +84,9 @@ for path in sys.argv[1:]:
         sys.exit(1)
     if result.get("ok") is not True:
         failed.append(result)
-sys.exit(0 if failed and all(r.get("dropout") is True for r in failed) else 1)
+if not failed or not all(r.get("dropout") is True for r in failed):
+    sys.exit(1)
+print("; ".join(str(r.get("error", "no error text")) for r in failed))
 EOF_PY
 }
 

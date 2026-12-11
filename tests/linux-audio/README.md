@@ -24,9 +24,11 @@ tone that should be absent, and sound where silence is expected.
 
 The engine's audio callback is not real-time safe yet, so a capture can
 contain a dropout: a short dip below the expected level in a minority of
-seconds (`levels` reports `"dropout": true`). Only such a failure is retried,
-once; the retry is logged as a warning (a GitHub annotation in CI), and the
-run keeps its captures. A wrong level, a tone that should be absent, or a
+seconds (`levels` reports `"dropout": true`). On pull requests only such a
+failure is retried, once; the retry is logged as a warning (a GitHub
+annotation, and a line in the job summary with what was measured), and the
+run keeps its captures. The nightly run sets `MIXYARD_AUDIO_STRICT=1`, so a
+dropout fails it. A wrong level, a tone that should be absent, or a
 failed capture or probe fails at once, as does a second failure. Mute checks
 expect exact zeros and are not retried.
 
