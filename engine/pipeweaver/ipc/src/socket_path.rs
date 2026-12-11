@@ -7,8 +7,10 @@
 //!
 //! The runtime directory itself is checked before use, by the daemon and the client alike: it
 //! must be a real directory (not a symlink), owned by the current user, with no group or other
-//! permissions. Otherwise another user could replace path components between the daemon's
-//! checks and its bind, or plant a socket for the client to talk to.
+//! permissions, and its path must contain no symlinks and no directory that another user could
+//! rename entries in (owned by someone other than root or the user, or writable by others
+//! without the sticky bit). Otherwise another user could replace path components between the
+//! daemon's checks and its bind, or plant a socket for the client to talk to.
 
 use anyhow::{Context, Result, bail};
 use std::ffi::OsString;
@@ -35,7 +37,8 @@ fn current_euid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-/// Fail unless `dir` is a real directory owned by `uid` with no group or other permissions.
+/// Fail unless `dir` is a real directory owned by `uid` with no group or other permissions,
+/// reached through a path that no other user can change.
 pub fn check_private_dir(dir: &Path, uid: u32) -> Result<()> {
     let meta = std::fs::symlink_metadata(dir)
         .with_context(|| format!("Cannot inspect runtime directory {}", dir.display()))?;
@@ -58,6 +61,36 @@ pub fn check_private_dir(dir: &Path, uid: u32) -> Result<()> {
             dir.display(),
             meta.mode() & 0o777
         );
+    }
+
+    let canonical = std::fs::canonicalize(dir)
+        .with_context(|| format!("Cannot resolve runtime directory {}", dir.display()))?;
+    if canonical != dir {
+        bail!(
+            "Runtime directory {} is reached through a symlink or relative path ({})",
+            dir.display(),
+            canonical.display()
+        );
+    }
+    for ancestor in canonical.ancestors().skip(1) {
+        let meta = std::fs::symlink_metadata(ancestor)
+            .with_context(|| format!("Cannot inspect {}", ancestor.display()))?;
+        if meta.uid() != 0 && meta.uid() != uid {
+            bail!(
+                "Runtime directory {} lies below {}, which belongs to another user",
+                dir.display(),
+                ancestor.display()
+            );
+        }
+        let writable_by_others = meta.mode() & 0o022 != 0;
+        let sticky = meta.mode() & 0o1000 != 0;
+        if writable_by_others && !sticky {
+            bail!(
+                "Runtime directory {} lies below {}, which other users can change",
+                dir.display(),
+                ancestor.display()
+            );
+        }
     }
     Ok(())
 }
@@ -102,7 +135,9 @@ mod tests {
     fn runtime_dir_must_be_private_to_this_user() {
         use std::os::unix::fs::{PermissionsExt, symlink};
 
-        let base = std::env::temp_dir().join(format!("mixyard-ipc-test-{}", std::process::id()));
+        let base = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("mixyard-ipc-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir(&base).unwrap();
         let uid = current_euid();
@@ -124,6 +159,22 @@ mod tests {
         let link = base.join("link");
         symlink(&dir, &link).unwrap();
         assert!(check_private_dir(&link, uid).is_err());
+
+        // A private directory below one that others can write (without the sticky bit) can be
+        // swapped out; below a sticky directory such as /tmp it cannot.
+        let open_parent = base.join("open");
+        std::fs::create_dir(&open_parent).unwrap();
+        let leaf = open_parent.join("run");
+        std::fs::create_dir(&leaf).unwrap();
+        std::fs::set_permissions(&leaf, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&open_parent, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(check_private_dir(&leaf, uid).is_err());
+        std::fs::set_permissions(&open_parent, std::fs::Permissions::from_mode(0o1777)).unwrap();
+        assert!(check_private_dir(&leaf, uid).is_ok());
+        // A symlink further up the path is refused too.
+        let link_parent = base.join("link-parent");
+        symlink(&open_parent, &link_parent).unwrap();
+        assert!(check_private_dir(&link_parent.join("run"), uid).is_err());
 
         // A file or a missing path is not a runtime directory.
         let file = base.join("file");
