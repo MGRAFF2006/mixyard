@@ -43,7 +43,8 @@ function remember(value: unknown) {
 defineExpose({ navigate: (page: Page) => workspace.value?.navigate(page), hasUnsavedDrafts: (id?: string) => id ? (retained.get(id)?.hasUnsavedDrafts() ?? false) : [...retained.values()].some(view => view.hasUnsavedDrafts()) })
 </script>
 <template>
-  <section class="device-target" aria-label="Management target">
+  <!-- A plain browser console manages only its own service; device/remote detail is for hosts that supply targets. -->
+  <section v-if="props.targets?.length" class="device-target" aria-label="Management target">
     <label for="management-target">Manage device</label>
     <select id="management-target" :value="selected" @change="choose"><option v-for="target in targets" :key="target.id" :value="target.id">{{ target.displayName }}{{ target.retired ? ' · removed; draft retained for export' : '' }}</option></select>
     <strong>{{ current.api.connected ? 'Connected' : 'Disconnected / authority unconfirmed' }}</strong>

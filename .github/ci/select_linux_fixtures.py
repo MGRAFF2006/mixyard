@@ -40,6 +40,39 @@ def changed_paths(repo, event_name, event):
         return None
 
 
+TEMPLATE_DIRECTORIES = ('.github/ISSUE_TEMPLATE', '.github/PULL_REQUEST_TEMPLATE')
+
+
+def inert(path):
+    """Documentation and GitHub community files that no lane builds, tests or reads."""
+    directory, _, name = path.rpartition('/')
+    if directory in ('', '.github', 'docs') or directory.startswith('docs/'):
+        return name.endswith('.md')
+    return directory in TEMPLATE_DIRECTORIES or directory.startswith(
+        tuple(d + '/' for d in TEMPLATE_DIRECTORIES))
+
+
+# Unknown names under tests/. A pattern matching one of these (tests/**, tests/*,
+# tests/*.rs, ...) claims every test path, so it cannot vouch for a specific one.
+# This probe only decides when an unknown tests/ path falls back to all lanes.
+# It is a heuristic and not the safety mechanism: skipping a lane is safe only
+# because every lane's own patterns cover each tests/ file it uses (see
+# test_select_linux_fixtures.TestMapping).
+UNMAPPED_TEST_PROBES = ('tests/zz-unmapped-probe.rs', 'tests/zz-unmapped-probe/mod.rs')
+
+
+def mapped_test(path, config):
+    """True when some lane names this tests/ path with a pattern narrower than a catch-all.
+
+    Lanes that format, lint or run every test target carry tests/** and are
+    therefore selected by any tests/ path; lanes using a subset name theirs.
+    A path only catch-alls reach (a new test target or support file) runs all lanes.
+    """
+    return any(fnmatch.fnmatchcase(path, pattern)
+               and not any(fnmatch.fnmatchcase(probe, pattern) for probe in UNMAPPED_TEST_PROBES)
+               for patterns in config.values() for pattern in patterns)
+
+
 def select(paths, config):
     if paths is None or not paths:
         return set(config)
@@ -49,7 +82,11 @@ def select(paths, config):
         # fnmatch's broader '*' matching is deliberately conservative here.
         matches = {lane for lane, patterns in config.items()
                    if any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)}
-        if (path.startswith(('.github/', 'src/', 'tests/', 'examples/', 'scripts/'))
+        # A docs-only path selects nothing; one a lane maps still selects that lane.
+        if not matches and inert(path):
+            continue
+        if (path.startswith(('.github/', 'src/', 'examples/', 'scripts/'))
+                or (path.startswith('tests/') and not mapped_test(path, config))
                 or '/' not in path
                 or Path(path).suffix in ('.toml', '.lock', '.yaml', '.yml')
                 or Path(path).name in ('package.json', 'tsconfig.json')

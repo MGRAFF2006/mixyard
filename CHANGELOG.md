@@ -49,6 +49,13 @@ branch provides today.
   IPC commands `apply` and `mute` now return `unsupported-command`
   ([runtime](docs/runtime.md)).
 
+### Changed
+
+- **Desktop runtime diagnostics** show the runtime's own status at connect
+  (backend, reason, applied and desired revisions, endpoint counts) and accept
+  the Linux preview's PipeWire session status while still rejecting
+  contradictory reports. The panel stays read-only.
+
 ### Known limitations
 
 - **Live native audio routing does not work yet.** No source is captured and no

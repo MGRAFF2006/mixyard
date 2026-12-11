@@ -11,16 +11,22 @@ export const nativeInvoke: Invoke = async <T>(command: string, args?: Record<str
   return bridge.invoke<T>(command, args)
 }
 
+// The native shell's OS: a pipewire-session backend is only valid on Linux.
+let shellPlatform: string | undefined
 export async function shellStatus(): Promise<ShellStatus | null> {
   if (!inDesktopShell) return null
   const status = await nativeInvoke<ShellStatus>('shell_status')
   if (status.schemaVersion !== 1 || typeof status.trayCreated !== 'boolean' || typeof status.platform !== 'string') throw new Error('Unsupported shell status.')
-  status.runtime = readConnection(status.runtime)
+  shellPlatform = status.platform
+  status.runtime = readConnection(status.runtime, status.platform)
   if (status.connected !== (status.runtime.phase === 'connected')) throw new Error('Inconsistent runtime connection state.')
   return status
 }
 export async function runtimeAction(action: 'connect_runtime' | 'disconnect_runtime', instance?: string): Promise<ConnectionStatus> {
-  return readConnection(await nativeInvoke(action, action === 'connect_runtime' ? { instance } : {}))
+  // Learn the platform first so a session backend is never accepted unchecked.
+  const platform = shellPlatform ?? (await nativeInvoke<ShellStatus>('shell_status')).platform
+  if (typeof platform !== 'string') throw new Error('Unsupported shell status.')
+  return readConnection(await nativeInvoke(action, action === 'connect_runtime' ? { instance } : {}), platform)
 }
 export async function shellAction(action: 'hide_mixer' | 'quit_ui' | 'set_compact', compact?: boolean): Promise<void> {
   await nativeInvoke(action, action === 'set_compact' ? { compact } : undefined)

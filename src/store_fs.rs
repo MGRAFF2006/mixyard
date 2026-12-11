@@ -33,6 +33,12 @@ impl std::fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
+/// Quote a path for a copy-pasteable POSIX shell hint.
+#[cfg(unix)]
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 pub(crate) fn check_directory(directory: &Path, names: &[&str]) -> Result<bool, Error> {
     check_ancestors(directory)?;
     let meta = match fs::symlink_metadata(directory) {
@@ -46,8 +52,17 @@ pub(crate) fn check_directory(directory: &Path, names: &[&str]) -> Result<bool, 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o077 != 0 {
-            return Err(unsafe_path(directory));
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(Error::new(
+                "unsafe-store-path",
+                format!(
+                    "{path}: store directory is accessible by other users (mode {mode:o}). Make it private with `chmod 700 {quoted}`",
+                    path = directory.display(),
+                    quoted = shell_quote(&directory.display().to_string()),
+                ),
+                4,
+            ));
         }
     }
     for entry in
@@ -57,7 +72,11 @@ pub(crate) fn check_directory(directory: &Path, names: &[&str]) -> Result<bool, 
         if !names.iter().any(|name| entry.file_name() == *name) {
             return Err(Error::new(
                 "foreign-store-path",
-                "Store directory contains unrelated files; use a dedicated empty directory",
+                format!(
+                    "{}: store directory contains unrelated entry {:?}; use a dedicated empty directory",
+                    directory.display(),
+                    entry.file_name()
+                ),
                 4,
             ));
         }

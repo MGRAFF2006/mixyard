@@ -415,7 +415,7 @@ impl ReadOnlyClient {
     /// No runtime is started, no status connection is opened, and no thread is spawned.
     pub fn connect(instance: &str) -> io::Result<Self> {
         let started = Instant::now();
-        let mut stream = transport::connect(&endpoint(instance)?)?;
+        let mut stream = super::connect_instance(instance)?;
         let request_id = format!("readonly-{}", std::process::id());
         let request = frame(&json!({
             "ipcVersion": IPC_VERSION, "requestId": request_id, "command": "events"
