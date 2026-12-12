@@ -98,11 +98,13 @@ pub enum APICommand {
     RemovePhysicalNode(Ulid, usize),
 
     /// Mixyard: microphone consent for a real input, for this engine session.
-    /// Node id, the `serial` its status shows, granted. Granting fails when the serial no longer
-    /// matches (the device changed); revoking always unlinks it.
-    SetMicConsent(u32, u32, bool),
+    /// Node id, then the `serial` and `name` its status shows, then granted. Granting fails
+    /// when the serial or the node name no longer matches (the device changed, or PipeWire
+    /// restarted and gave the id and serial to another device). Revoking checks neither: it
+    /// unlinks whichever device the node id names now.
+    SetMicConsent(u32, u32, String, bool),
     /// Mixyard: arm or disarm a real output, like `SetMicConsent`.
-    SetOutputArmed(u32, u32, bool),
+    SetOutputArmed(u32, u32, String, bool),
 
     // Used for Application Routing
     SetApplicationRoute(AppDefinition, Ulid),

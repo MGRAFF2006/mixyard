@@ -61,7 +61,9 @@ What differs from upstream at runtime:
   soon as the daemon handles them (one command at a time: a grant or arm
   that PipeWire leaves hanging delays them by up to 5 s for a new capture
   bridge plus 5 s per link). A link to the device that fails withdraws its
-  grant again. The
+  grant again. A grant names the device by node id, serial and `node.name`
+  as the status lists them, and the daemon refuses it when the device's
+  serial or name has changed since (#167). The
   status lists `consented`, `armed` and `serial` per device and, in
   `attachments`, why each attached device is or is not linked (`Active`,
   `NeedsConsent`, `Disarmed`, `Missing`, `Unusable`). Links that other

@@ -150,6 +150,19 @@ c_race() {
 }
 
 c_new_serial() { [ "$(pw_serial ci_hw_source)" != "$1" ]; }
+# c_grant_as KIND COMMAND DEVICE NAME OUT: send COMMAND (SetMicConsent or SetOutputArmed) with
+# the node id and serial the daemon's status lists for DEVICE, but the node name NAME (#167);
+# the daemon's answer goes to OUT. Only the name can differ from what the daemon lists.
+c_grant_as() {
+  local listed
+  listed=$(status_json | python3 -c '
+import json, sys
+kind, name = sys.argv[1:3]
+d = [d for d in json.load(sys.stdin)["audio"]["devices"][kind] if d["name"] == name][0]
+print("%d,%d" % (d["node_id"], d["serial"]))' "$1" "$3") || return 1
+  curl -s -X POST -H 'Content-Type: application/json' \
+    --data "{\"Pipewire\":{\"$2\":[$listed,\"$4\",true]}}" "$API/api/command" > "$5"
+}
 c_both_linked() {
   pwh links --to ci_hw_sink --from-owned --min-count 2 > /dev/null &&
     pwh links --from ci_hw_source --min-count 2 > /dev/null
@@ -266,10 +279,19 @@ consent_cases() {
   check "after the device changed, Ctap is exact silence" c_silent mixyard_ctap c-changed
   check "status: the attachment needs consent again" c_attachment Cmic 0 NeedsConsent
   curl -s -X POST -H 'Content-Type: application/json' \
-    --data "{\"Pipewire\":{\"SetMicConsent\":[$(pw_id ci_hw_source),$old_serial,true]}}" \
+    --data "{\"Pipewire\":{\"SetMicConsent\":[$(pw_id ci_hw_source),$old_serial,\"ci_hw_source\",true]}}" \
     "$API/api/command" > "$CASE_OUT/c-stale-grant.json"
   check "granting with the old device's serial is refused" grep -q 'changed since it was listed' "$CASE_OUT/c-stale-grant.json"
   check "and links nothing" pwh_ok c-stale links --from ci_hw_source --expect-count 0
+  # #167: after a PipeWire restart ids and serials start over, so a client that missed it can
+  # hold the right id and serial for another device. The node name it saw must match too; the
+  # name sent is another device the daemon lists.
+  c_grant_as Source SetMicConsent ci_hw_source ci_hw_sink "$CASE_OUT/c-wrong-name-grant.json" \
+    || fail "the daemon does not list ci_hw_source"
+  check "granting with the right serial but another device's name is refused" \
+    grep -q 'changed since it was listed' "$CASE_OUT/c-wrong-name-grant.json"
+  check "and links nothing either" pwh_ok c-wrong-name links --from ci_hw_source --expect-count 0
+  check "status: ci_hw_source still has no consent" c_device_flag Source ci_hw_source consented false
   cli consent grant ci_hw_source
   sleep 0.5
   check "consent for the new device captures it" c_mic_copy c-new-device
@@ -313,6 +335,13 @@ consent_cases() {
     pwh_ok a-disarmed links --to ci_hw_sink --expect-count 0
   check "attached but disarmed: ci_hw_sink gets exact silence" c_silent ci_hw_sink a-disarmed
   check "status: the attachment is disarmed" c_attachment Cspk 0 Disarmed
+  # #167, as for consent: arming with ci_hw_sink's id and serial but another device's name.
+  c_grant_as Target SetOutputArmed ci_hw_sink ci_hw_source "$CASE_OUT/a-wrong-name-arm.json" \
+    || fail "the daemon does not list ci_hw_sink"
+  check "arming with the right serial but another device's name is refused" \
+    grep -q 'changed since it was listed' "$CASE_OUT/a-wrong-name-arm.json"
+  check "and links nothing into ci_hw_sink" pwh_ok a-wrong-name links --to ci_hw_sink --expect-count 0
+  check "status: ci_hw_sink is still disarmed" c_device_flag Target ci_hw_sink armed false
   cli arm ci_hw_sink
   sleep 0.5
   check "arming links Cspk into ci_hw_sink" pwh_ok a-armed links --to ci_hw_sink --from-owned --min-count 2

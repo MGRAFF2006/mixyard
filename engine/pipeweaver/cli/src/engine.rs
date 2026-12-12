@@ -639,9 +639,9 @@ fn device_command(
     let status = engine.status().map_err(transport)?;
     let (node_id, serial, name) = find_device(&status, side, device)?;
     let command = if side == DeviceType::Source {
-        APICommand::SetMicConsent(node_id, serial, on)
+        APICommand::SetMicConsent(node_id, serial, name.clone(), on)
     } else {
-        APICommand::SetOutputArmed(node_id, serial, on)
+        APICommand::SetOutputArmed(node_id, serial, name.clone(), on)
     };
     if let Err(message) = engine.run(command).map_err(transport)? {
         return Err(rejected(message));
