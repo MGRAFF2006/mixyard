@@ -3,7 +3,7 @@ use pipeweaver_pipewire::FilterHandler;
 use pipeweaver_shared::{FilterProperty, FilterValue};
 use rt_ring::{Consumer, Producer};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 // This should never get filled up, but needs to be larger than our maximum configurable quantum
 // (4096 frames), otherwise we cannot populate fast enough for the read rate.
@@ -11,10 +11,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 // for PipeWire's largest quantum (8192 frames) on both sides, with room to spare.
 pub const BRIDGE_BUFFER_SIZE: usize = 65536;
 
-// Mixyard: the two sides follow different drivers (the device's and Mixyard's), so their cycles
-// can differ in length and drift against each other. The capture side records the length of its
-// last cycle here, for the playback side to size its reserve.
-pub type BridgeCycle = Arc<AtomicUsize>;
+// Mixyard: state the two sides share. They follow different drivers (the device's and
+// Mixyard's), so their cycles can differ in length, drift against each other and run on
+// different threads.
+#[derive(Default)]
+pub struct BridgeState {
+    // The length of the capture side's last cycle, for the playback side to size its reserve.
+    // Stored before that cycle's samples are pushed.
+    cycle: AtomicUsize,
+    // Set when the capture side skipped a cycle because a ring had no room: what the rings hold
+    // is then older than the skipped audio.
+    stale: AtomicBool,
+}
+
+pub type BridgeCycle = Arc<BridgeState>;
 
 // Capture Side, should be linked to the physical device
 pub struct BridgeCaptureFilter {
@@ -48,13 +58,24 @@ impl FilterHandler for BridgeCaptureFilter {
         if frames == 0 {
             return;
         }
+        // A full ring would overwrite its oldest samples. Never let it: the playback side may be
+        // reading another channel's ring at that moment, and the channels would end up skewed.
+        // Skip the cycle on every channel instead (nothing is reading in time anyway).
+        if self
+            .producers
+            .iter()
+            .any(|producer| producer.capacity() - producer.available() <= frames)
+        {
+            self.cycle.stale.store(true, Ordering::Relaxed);
+            return;
+        }
+        self.cycle.cycle.store(frames, Ordering::Release);
         for (producer, input) in self.producers.iter().zip(&inputs) {
             producer.push_slice(input);
             for _ in input.len()..frames {
                 producer.push(0.0);
             }
         }
-        self.cycle.store(frames, Ordering::Relaxed);
     }
 }
 
@@ -99,7 +120,7 @@ impl FilterHandler for BridgePlaybackFilter {
             self.playing = false;
             return;
         }
-        let held = self
+        let mut held = self
             .consumers
             .iter()
             .take(outputs.len())
@@ -109,18 +130,33 @@ impl FilterHandler for BridgePlaybackFilter {
 
         // The reserve is one capture cycle plus one playback cycle: enough that each cycle here
         // finds its samples however the two sides' cycles fall against each other.
-        let capture = match self.cycle.load(Ordering::Relaxed) {
+        // Read after `held`: a cycle's length is stored before its samples are pushed.
+        let capture = match self.cycle.cycle.load(Ordering::Acquire) {
             0 => frames,
             capture => capture,
         };
         let reserve = capture + frames;
-        if !self.playing && held < reserve {
-            for output in outputs.iter_mut() {
-                output.fill(0.0);
+        if !self.playing {
+            if self.cycle.stale.swap(false, Ordering::Relaxed) {
+                // The rings hold audio from before a gap: drop it and wait for live samples.
+                for consumer in self.consumers.iter().take(outputs.len()) {
+                    discard(consumer, &mut self.discard, held);
+                }
+                silence(&mut outputs);
+                return;
             }
-            return;
+            if held < reserve {
+                silence(&mut outputs);
+                return;
+            }
+            // Start from the reserve itself, so that both orders of the two sides stay within
+            // the bounds below.
+            for consumer in self.consumers.iter().take(outputs.len()) {
+                discard(consumer, &mut self.discard, held - reserve);
+            }
+            held = reserve;
+            self.playing = true;
         }
-        self.playing = true;
         // Twice the reserve is more than the two sides' cycles leave by themselves. More is what
         // the capture side pushed before these outputs were linked, or what a faster capture
         // clock piled up; it is dropped down to the reserve rather than kept as latency.
@@ -142,6 +178,12 @@ impl FilterHandler for BridgePlaybackFilter {
             output[played..].fill(0.0);
             discard(consumer, &mut self.discard, ready - fits);
         }
+    }
+}
+
+fn silence(outputs: &mut [&mut [f32]]) {
+    for output in outputs.iter_mut() {
+        output.fill(0.0);
     }
 }
 
@@ -272,7 +314,9 @@ mod tests {
         (played_left, played_right)
     }
 
-    fn assert_continuous(events: &str, capture: usize, playback: usize) {
+    /// Asserts that, once playback starts, both channels play every sample once, and returns the
+    /// first sample played.
+    fn assert_continuous(events: &str, capture: usize, playback: usize) -> f32 {
         let (left, right) = run(events, capture, playback);
         assert_eq!(left, right, "{events}");
         let start = left.iter().position(|s| *s != 0.0).expect("nothing played");
@@ -280,6 +324,7 @@ mod tests {
         for (i, sample) in left[start..].iter().enumerate() {
             assert_eq!(*sample, first + i as f32, "{events}: gap or skip at {i}");
         }
+        first
     }
 
     #[test]
@@ -290,6 +335,8 @@ mod tests {
             "pcpcpccpcpcpcppcpcpccpcpcp",
             "ccpcpcpcpccpcpcppcpc",
             "cccccpcpcpcppcpccpcp",
+            // A backlog at the start, then playback-first cycles, then capture-first ones.
+            "ccccpcpcpccpcpcp",
         ] {
             assert_continuous(events, 4, 4);
         }
@@ -301,5 +348,27 @@ mod tests {
         // with the cycles falling differently against each other.
         assert_continuous("cppppcppppcpppcpppppcppppcpppp", 8, 2);
         assert_continuous("ccccpccccpcccpcccccpccccpccccp", 2, 8);
+    }
+
+    #[test]
+    fn a_full_ring_skips_cycles_and_plays_only_what_came_after() {
+        // The rings (64 samples) fill while no output is linked: the eighth cycle of 8 frames
+        // (57..=64) finds no room and is skipped rather than overwriting the oldest samples.
+        let first = assert_continuous("ccccccccpcpcpcpcpcp", 8, 8);
+        assert_eq!(
+            first, 65.0,
+            "audio from before the skipped cycle was played"
+        );
+
+        let (producers, consumers) = rings();
+        let mut capture = BridgeCaptureFilter::new(producers, BridgeCycle::default());
+        for _ in 0..10 {
+            let mut left = [1.0; 8];
+            let mut right = [1.0; 8];
+            capture.process_samples(vec![&mut left, &mut right], vec![]);
+        }
+        for consumer in &consumers {
+            assert_eq!(consumer.overwrite_count(), 0);
+        }
     }
 }
