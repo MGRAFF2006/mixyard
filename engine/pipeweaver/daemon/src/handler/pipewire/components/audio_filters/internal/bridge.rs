@@ -5,7 +5,9 @@ use rt_ring::{Consumer, Producer};
 
 // This should never get filled up, but needs to be larger than our maximum configurable quantum
 // (4096 frames), otherwise we cannot populate fast enough for the read rate.
-pub const BRIDGE_BUFFER_SIZE: usize = 8192;
+// Mixyard: the playback side holds up to three cycles, so three of the largest quantum PipeWire
+// allows (8192 frames) must fit with room to spare.
+pub const BRIDGE_BUFFER_SIZE: usize = 32768;
 
 // Mixyard: every channel's ring takes and gives the same number of samples each cycle, so the
 // channels stay aligned. A port that is not linked yet hands over an empty buffer; without this,
@@ -54,13 +56,16 @@ pub struct BridgePlaybackFilter {
     consumers: Vec<Consumer>, // one per channel
     // Mixyard: where samples for a port that is not linked yet are popped and dropped.
     discard: Vec<f32>,
+    // Mixyard: false until two cycles are held, and again after running short or unlinked.
+    playing: bool,
 }
 
 impl BridgePlaybackFilter {
     pub fn new(consumers: Vec<Consumer>) -> Self {
         Self {
             consumers,
-            discard: vec![0.0; BRIDGE_BUFFER_SIZE],
+            discard: vec![0.0; 8192],
+            playing: false,
         }
     }
 }
@@ -82,6 +87,7 @@ impl FilterHandler for BridgePlaybackFilter {
         // silence after its samples instead of what the buffer held before.
         let frames = outputs.iter().map(|output| output.len()).max().unwrap_or(0);
         if frames == 0 {
+            self.playing = false;
             return;
         }
         let held = self
@@ -91,11 +97,28 @@ impl FilterHandler for BridgePlaybackFilter {
             .map(|consumer| consumer.available())
             .min()
             .unwrap_or(0);
-        // Keep at most one cycle in reserve. What the capture side pushed before these outputs
-        // were linked would otherwise stay as latency, up to the ring's length, and a ring kept
-        // nearly full skips ahead whenever the writer laps the reader.
-        let backlog = held.saturating_sub(2 * frames);
+        // Start only with two cycles held, so the next cycle has its samples whether PipeWire runs
+        // this side before or after the capture side; that order can change while both run.
+        if !self.playing && held < 2 * frames {
+            for output in outputs.iter_mut() {
+                output.fill(0.0);
+            }
+            return;
+        }
+        self.playing = true;
+        // Hold at most three cycles: the reserve, plus the cycle that arrives early when the
+        // order changes. More is what the capture side pushed before these outputs were linked;
+        // it is dropped down to two cycles rather than kept as latency.
+        let backlog = if held > 3 * frames {
+            held - 2 * frames
+        } else {
+            0
+        };
         let ready = (held - backlog).min(frames);
+        if ready < frames {
+            // Ran short: build the reserve again before playing on.
+            self.playing = false;
+        }
         for (consumer, output) in self.consumers.iter().zip(outputs.iter_mut()) {
             discard(consumer, &mut self.discard, backlog);
             let fits = ready.min(output.len());
@@ -180,21 +203,81 @@ mod tests {
         let mut left = [0.0; 4];
         let mut right = [0.0; 4];
         playback.process_samples(vec![], vec![&mut left, &mut right]);
-        // One cycle stays in reserve: 25..=28 now, 29..=32 next.
+        // Dropped down to two cycles: 25..=28 now, 29..=32 next.
         assert_eq!(left, [25.0, 26.0, 27.0, 28.0]);
         assert_eq!(right, [25.0, 26.0, 27.0, 28.0]);
     }
 
     #[test]
-    fn a_short_ring_plays_silence_and_both_channels_take_the_same() {
+    fn a_short_ring_plays_silence_after_its_samples_on_both_channels() {
         let (producers, consumers) = rings();
-        producers[0].push_slice(&[1.0, 2.0, 3.0, 4.0]);
-        producers[1].push_slice(&[1.0, 2.0]);
+        producers[0].push_slice(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]);
+        producers[1].push_slice(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
         let mut playback = BridgePlaybackFilter::new(consumers);
-        let mut left = [9.0; 4];
-        let mut right = [9.0; 4];
+        let mut left = [0.0; 4];
+        let mut right = [0.0; 4];
         playback.process_samples(vec![], vec![&mut left, &mut right]);
-        assert_eq!(left, [1.0, 2.0, 0.0, 0.0]);
-        assert_eq!(right, [1.0, 2.0, 0.0, 0.0]);
+        assert_eq!(left, [1.0, 2.0, 3.0, 4.0]);
+
+        let mut left = [99.0; 6];
+        let mut right = [99.0; 6];
+        playback.process_samples(vec![], vec![&mut left, &mut right]);
+        assert_eq!(left, [5.0, 6.0, 7.0, 8.0, 0.0, 0.0]);
+        assert_eq!(right, [5.0, 6.0, 7.0, 8.0, 0.0, 0.0]);
+    }
+
+    /// Runs cycles of four frames: `c` runs the capture side first, `p` the playback side first,
+    /// `-` the capture side alone (outputs not linked yet). Returns what each channel played.
+    fn run(order: &str) -> (Vec<f32>, Vec<f32>) {
+        let (producers, consumers) = rings();
+        let mut capture = BridgeCaptureFilter::new(producers);
+        let mut playback = BridgePlaybackFilter::new(consumers);
+        let mut next = 0.0;
+        let (mut played_left, mut played_right) = (vec![], vec![]);
+        for step in order.chars() {
+            let mut left = [0.0; 4];
+            for sample in &mut left {
+                next += 1.0;
+                *sample = next;
+            }
+            let mut right = left;
+            let mut out_left = [0.0; 4];
+            let mut out_right = [0.0; 4];
+            match step {
+                '-' => capture.process_samples(vec![&mut left, &mut right], vec![]),
+                'c' => {
+                    capture.process_samples(vec![&mut left, &mut right], vec![]);
+                    playback.process_samples(vec![], vec![&mut out_left, &mut out_right]);
+                }
+                _ => {
+                    playback.process_samples(vec![], vec![&mut out_left, &mut out_right]);
+                    capture.process_samples(vec![&mut left, &mut right], vec![]);
+                }
+            }
+            if step != '-' {
+                played_left.extend(out_left);
+                played_right.extend(out_right);
+            }
+        }
+        (played_left, played_right)
+    }
+
+    #[test]
+    fn a_change_of_order_neither_drops_nor_repeats_a_sample() {
+        for order in [
+            "ccccppppcpcpcc",
+            "pppccccpppcpcp",
+            "--ppppcccppcc",
+            "--cccpppcc",
+            "----ppcpcp",
+        ] {
+            let (left, right) = run(order);
+            assert_eq!(left, right, "{order}");
+            let start = left.iter().position(|s| *s != 0.0).expect("nothing played");
+            let first = left[start];
+            for (i, sample) in left[start..].iter().enumerate() {
+                assert_eq!(*sample, first + i as f32, "{order}: gap or skip at {i}");
+            }
+        }
     }
 }
