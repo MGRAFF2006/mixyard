@@ -103,7 +103,9 @@ shipped_assets() {
 recorded_assets() {
   awk '/^## Files the daemon ships/ { on = 1; next } /^## / { on = 0 }
     on && /^\| `/ {
-      split($0, cell, "`"); n = split($0, col, "|")
+      # An escaped \| is part of a cell, not a column boundary.
+      row = $0; gsub(/\\[|]/, "\001", row)
+      split($0, cell, "`"); n = split(row, col, "|")
       origin = col[3]; license = col[4]; gsub(/^[ \t]+|[ \t]+$/, "", origin); gsub(/^[ \t]+|[ \t]+$/, "", license)
       if (n != 5 || origin == "" || license == "") {
         print "license-inventory: THIRD_PARTY_NOTICES.md row without an origin or a license: " cell[2] > "/dev/stderr"
