@@ -16,7 +16,7 @@ use super::PortLocation;
 
 /// A node of the graph as its registry global describes it.
 pub(crate) struct GraphNode {
-    client: Option<u32>,
+    pub(super) client: Option<u32>,
     media_class: Option<String>,
     name: Option<String>,
 }
@@ -26,8 +26,9 @@ pub(crate) struct ForeignLinkState {
     /// Something in the graph changed since the last check.
     dirty: bool,
     report: ForeignLinkReport,
-    /// Links removed whose removal PipeWire has not confirmed yet.
-    destroyed: HashSet<u32>,
+    /// Links removed whose removal PipeWire has not confirmed yet: foreign links that closed a
+    /// loop, and Mixyard's own links that joined the wrong ends (`endpoints.rs`).
+    pub(super) destroyed: HashSet<u32>,
 }
 
 impl Store {
@@ -49,6 +50,7 @@ impl Store {
     /// Something with this id went away.
     pub(crate) fn graph_object_remove(&mut self, id: u32) {
         self.graph_nodes.remove(&id);
+        self.own_link_global_remove(id);
         self.foreign.destroyed.remove(&id);
         self.foreign.dirty = true;
     }
@@ -58,7 +60,7 @@ impl Store {
     }
 
     /// The PipeWire clients that are this process: the ones that own a node Mixyard created.
-    fn own_clients(&self) -> HashSet<u32> {
+    pub(super) fn own_clients(&self) -> HashSet<u32> {
         let ours = (self.managed_nodes.values().filter_map(|node| node.pw_id))
             .chain(self.managed_filters.values().filter_map(|f| f.pw_id))
             .chain(self.matrix.as_ref().and_then(|m| m.pw_id));
@@ -151,6 +153,10 @@ impl Store {
             return;
         }
         self.foreign.dirty = false;
+
+        // Mixyard's own links first, so one destroyed for joining the wrong ends (#163) does not
+        // count for the loop rule either.
+        self.own_links_check(&own, registry);
 
         let roles = self.graph_roles(&own);
         let mut links = self.graph_links(&own);

@@ -58,7 +58,10 @@ jobs:
     - name: Formatting
       run: cargo fmt --all -- --check
     - name: Clippy (warnings are errors)
-      run: cargo clippy --locked --all-targets -- -D warnings
+      run: |
+        cargo clippy --locked --all-targets -- -D warnings
+        # The harness's fault hooks (built into the binaries the audio lanes test, never released).
+        cargo clippy --locked -p mixyard-engine-pipewire --features fault-injection --all-targets -- -D warnings
     - name: Unit tests
       run: cargo test --locked
     - name: LV2 host and Qt wrapper are not built
@@ -117,7 +120,9 @@ jobs:
     - &build
       name: Build daemon and client
       working-directory: engine/pipeweaver
-      run: cargo build --locked --release
+      # With the harness's fault hooks (case 15); they act only under MIXYARD_FAULT_* variables,
+      # which only run.sh sets. Release builds leave the feature out.
+      run: cargo build --locked --release --features mixyard-daemon/fault-injection
     - run: tests/linux-audio/install-deps.sh
     - name: Audio acceptance suite
       run: tests/linux-audio/run.sh --bin engine/pipeweaver/target/release --out linux-audio-out --seconds "$CAPTURE_SECONDS"

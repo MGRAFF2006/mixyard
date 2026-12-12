@@ -63,10 +63,8 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       carries the serial its grant was checked against, checked when the link
       is requested and again when PipeWire confirms it (by then PipeWire has
       announced any device that took over a reused id), and a mismatch drops
-      the link. PipeWire 1.0 resolves a link request by global port id, so a
-      port id another device takes over within that one request can still
-      reach it, and a dropped link may carry a few milliseconds of audio first
-      (#163). A link to a real device that fails, also when a dropped one is
+      the link; a link that lands on another device anyway is destroyed (next
+      item). A link to a real device that fails, also when a dropped one is
       made again, withdraws the device's grant, so the status never calls an
       unlinked device active. Revoking or disarming unlinks as soon as the
       daemon handles the command. It handles one command at a time, so a
@@ -78,8 +76,23 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       a virtual output relinks its devices (#153, item 2). Consent and arming
       govern the links Mixyard makes; a link another program makes to a real
       device is a foreign link (next item).
-- [ ] Links to real devices are verified against the actual endpoints (#163);
-      release blocker for the 0.1 preview.
+- [x] Links to real devices are verified against their actual endpoints
+      (#163). PipeWire resolves a link request's port ids only when it handles
+      it (1.0 by global id on any node), so a port id another device took over
+      meanwhile sends the link there. Mixyard keeps the registry's globals of
+      its own links and checks each one's output and input node and port, as
+      PipeWire reports them, against the port link it asked for: an end at a
+      real device must be the requested node and port, on the node that still
+      has the serial the grant was checked against. A link of Mixyard's that
+      touches a node outside Mixyard and is not such a link is destroyed as
+      soon as Mixyard's PipeWire thread handles its registry global, before
+      Mixyard learns which request it answers; one that matched another
+      pending request then is checked against its own on the next
+      foreign-link pass (50 ms). A group still being created then fails like
+      any failed link, which withdraws the device's grant. Suite case 15 makes such a link land on a
+      sink that was never armed (a test-only hook, built only into the
+      harness's binaries) and requires it gone, with that sink hearing at most
+      50 ms of sound, for a physical and a virtual output.
 - [x] Foreign links (links another PipeWire client made that touch a
       Mixyard node). A foreign link that closes a feedback loop is removed:
       one whose input node reaches its output node again through the graph's

@@ -399,6 +399,13 @@ pub fn run_pw_main_loop(
     callback_tx: mpsc::Sender<PipewireReceiver>,
 ) -> PipewireStop {
     debug!("Initialising Pipewire..");
+    #[cfg(feature = "fault-injection")]
+    if let Ok(spec) = std::env::var(crate::store::fault::LINK_LANDS_ON) {
+        warn!(
+            "Fault injection enabled: {}={spec}",
+            crate::store::fault::LINK_LANDS_ON
+        );
+    }
 
     let Ok(mainloop) = MainLoopRc::new(None) else {
         start_tx

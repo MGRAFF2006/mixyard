@@ -8,6 +8,10 @@ repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
 
+[features]
+# Test only: the Linux audio harness's fault hooks (`src/store/fault.rs`). Never in a release.
+fault-injection = []
+
 [dependencies]
 ### Inhertied Dependencies ###
 anyhow = { workspace = true }

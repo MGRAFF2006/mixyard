@@ -501,6 +501,20 @@ def cmd_silence(args):
     return out(res, frames >= args.min_frames and nonzero == 0 and res["non_finite"] == 0)
 
 
+def cmd_sound_frames(args):
+    """At most --max-frames frames with a non-zero sample (e.g. what a stray link carried before
+    it was destroyed), and at least --min-frames frames captured (an empty file never passes)."""
+    _, ch, samp = read_wav(args.captured)
+    frames = frames_of(samp, ch)
+    sound = [i for i, frame in enumerate(frames) if not silent(frame)]
+    res = {"check": "sound-frames", "captured": args.captured, "frames": len(frames),
+           "sound_frames": len(sound), "max_frames": args.max_frames,
+           "first_sound_frame": sound[0] if sound else None,
+           "last_sound_frame": sound[-1] if sound else None, "non_finite": non_finite(samp)}
+    return out(res, len(frames) >= args.min_frames and len(sound) <= args.max_frames
+               and res["non_finite"] == 0)
+
+
 def cmd_stats(args):
     rate, ch, samp = read_wav(args.captured)
     finite = [abs(v) for v in samp if math.isfinite(v)]
@@ -1398,6 +1412,12 @@ def main():
     p.add_argument("--min-frames", type=int, default=48000)
     p.add_argument("--from-frame", type=int, default=0, help="ignore captured frames before this one")
     p.set_defaults(fn=cmd_silence)
+
+    p = sub.add_parser("sound-frames", help="at most --max-frames frames with sound")
+    p.add_argument("--captured", required=True)
+    p.add_argument("--max-frames", type=int, required=True)
+    p.add_argument("--min-frames", type=int, default=48000)
+    p.set_defaults(fn=cmd_sound_frames)
 
     p = sub.add_parser("lag", help="channel 1 is an exact copy of channel 0 at lag 0")
     p.add_argument("--captured", required=True)

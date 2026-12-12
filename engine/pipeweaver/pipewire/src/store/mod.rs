@@ -20,6 +20,9 @@
 //! surface re-exported below.
 
 mod defaults;
+mod endpoints;
+#[cfg(feature = "fault-injection")]
+pub(crate) mod fault;
 mod filters;
 mod foreign;
 mod links;
@@ -84,6 +87,8 @@ pub(crate) struct Store {
     // Mixyard: every node global, and the state of the foreign-link rules.
     graph_nodes: HashMap<u32, foreign::GraphNode>,
     foreign: foreign::ForeignLinkState,
+    // Mixyard: the ends the registry reports for each link Mixyard made (see `endpoints`).
+    own_link_globals: HashMap<u32, crate::endpoints::ActualEnds>,
 
     // Usable Nodes are unmanaged device / client nodes with a stereo setup
     usable_client_nodes: Vec<u32>,
@@ -130,6 +135,7 @@ impl Store {
 
             graph_nodes: HashMap::new(),
             foreign: Default::default(),
+            own_link_globals: HashMap::new(),
 
             pending_link_syncs: vec![],
             pending_device_syncs: HashMap::new(),

@@ -17,6 +17,8 @@ default-run = "mixyard-daemon"
 # LV2 hosting is off in Mixyard until its real-time path is reviewed.
 default = []
 lv2 = ["lilv-sys"]
+# Test only: the Linux audio harness's fault hooks. Never in a release.
+fault-injection = ["pipeweaver-pipewire/fault-injection"]
 
 [dependencies]
 ### Inherited Dependencies ###
