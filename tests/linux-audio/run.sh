@@ -8,7 +8,7 @@
 #   --rate HZ      graph rate (default 48000)
 #   --matrix-only  only the mix matrix cases (3-8), e.g. at a second graph rate
 #
-# Order: 1, 2, 3-8 (matrix.sh), 12-14 (consent.sh), 9, 10, 11.
+# Order: 1, 2, 3-8 (matrix.sh), 12-15 (consent.sh), 9, 10, 11.
 #
 # Runs in a private PipeWire session with fake hardware (session.sh), never in
 # the caller's audio session. The oracles are independent of the daemon: tone
@@ -38,6 +38,10 @@ mkdir -p "$CASE_OUT"
 CASE_OUT=$(cd "$CASE_OUT" && pwd)
 
 export MIXYARD_PW_RATE=$RATE
+# Case 15: a daemon built with the fault-injection feature asks PipeWire for ci_hw_victim's ports
+# whenever it links ci_hw_decoy (engine/pipeweaver/pipewire/src/store/fault.rs). No other case
+# uses either device.
+export MIXYARD_FAULT_LINK_LANDS_ON=ci_hw_decoy:ci_hw_victim
 source "$MIXYARD_HARNESS/session.sh"
 source "$MIXYARD_HARNESS/lib.sh"
 source "$MIXYARD_HARNESS/matrix.sh"

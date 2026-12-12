@@ -121,7 +121,7 @@ impl PipewireRegistry {
                     }
 
                     ObjectType::Port => handle_port(id, global, &mut store),
-                    ObjectType::Link => handle_link(id, global, &mut store),
+                    ObjectType::Link => handle_link(id, global, &registry, &mut store),
                     ObjectType::Factory => handle_factory(id, global, &mut store),
 
                     ObjectType::Client => {

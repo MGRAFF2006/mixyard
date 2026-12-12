@@ -162,6 +162,10 @@ pub struct ManagedLinkMap {
     /// Internal Port Index Mapping
     pub(crate) source_port: (u32, PortRef),
     pub(crate) destination_port: (u32, PortRef),
+
+    /// Test only (`store/fault.rs`): the input node and port PipeWire is asked for instead.
+    #[cfg(feature = "fault-injection")]
+    pub(crate) misdirect: Option<(u32, u32)>,
 }
 
 /// How a link names a port of its node. PipeWire's link factory first tries a

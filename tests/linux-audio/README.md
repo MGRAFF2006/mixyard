@@ -25,6 +25,7 @@ graph:
 | 12. Microphone consent | (Runs after case 8.) An attached microphone without consent is not linked, has no capture bridge, and its strip's mix is exact zeros; with consent the mix is an exact copy of the microphone's index-coded signal; a revoke unlinks it within 1 s and the mix is exact zeros from 1 s after the command; a microphone that comes back (same name, new node) has no consent, and a grant naming the old node's serial is refused; a drop of the bridge's link to a strip and a detach of that strip handled before the queued recovery (#153) leave the strip unlinked and silent, while the other strip keeps the microphone; a drop and a revoke where the bridge goes with its last strip leave nothing linked from the microphone, the mix silent and no panic in the daemon log | `pw-dump`, monitor capture (`silence`, `compare`), daemon status |
 | 13. Output arming | An attached output that is not armed gets no link and exact zeros; armed, it plays its mix at the send level; a disarm unlinks it within 1 s with exact zeros from 1 s after the command; a drop and a disarm handled before the queued recovery leave it unlinked and silent; an output that comes back is disarmed; an engine reset forgets consent and arming | `pw-dump`, monitor capture (`levels`, `silence`), daemon status |
 | 14. Foreign links | A foreign link from Mon's monitor into Alpha (a loop through the matrix) is removed within 1 s and reported as removed; a foreign link from the microphone into Bravo stays and is reported; application streams are not reported; a removed foreign link is no longer reported | `pw-dump`, daemon status |
+| 15. Link endpoints | (Test-only hook, see Run it.) Arming a sink makes Mixyard's link land on another sink that was never armed, as PipeWire 1.0 does when the armed sink's port id passed to another device before it handled the request (#163): for a physical and a virtual output, the daemon logs that it destroyed the link that joined the other sink, the other sink has no link within 1 s and hears at most 50 ms of sound (exact zeros afterwards), and the armed sink ends disarmed and unlinked | daemon log, `pw-dump`, monitor capture (`pwh.py sound-frames`, `silence`), daemon status |
 
 Expected levels come from the dB values the test sets, not from the daemon.
 Cases 3–8 also run on their own at 44.1 kHz (`--rate 44100 --matrix-only`).
@@ -78,10 +79,18 @@ The session refuses to start outside CI or a container, so it cannot touch
 your own audio. In a throwaway container or VM:
 
 ```sh
-cargo build --locked --release --manifest-path engine/pipeweaver/Cargo.toml
+cargo build --locked --release --manifest-path engine/pipeweaver/Cargo.toml \
+  --features mixyard-daemon/fault-injection
 tests/linux-audio/install-deps.sh
 tests/linux-audio/run.sh --bin engine/pipeweaver/target/release --out linux-audio-out
 ```
+
+The `fault-injection` feature builds in a test-only hook that case 15 needs:
+with `MIXYARD_FAULT_LINK_LANDS_ON=<decoy>:<victim>` (run.sh sets it), every
+link Mixyard asks for into the device `<decoy>` is requested from PipeWire
+with `<victim>`'s ports (`engine/pipeweaver/pipewire/src/store/fault.rs`).
+CI's audio lanes build with it; release builds never do. Without it, case 15
+fails at its first check.
 
 `MIXYARD_HARNESS_ALLOW_HOST=1` overrides the container check on a disposable
 machine. Logs, captures, `pw-dump` snapshots and each check's JSON land in
@@ -97,7 +106,7 @@ machine. Logs, captures, `pw-dump` snapshots and each check's JSON land in
   1 (fail) or 2 (error).
 - `lib.sh`: shell helpers for playing, recording and checks.
 - `matrix.sh`: the mix matrix cases (3–8).
-- `consent.sh`: microphone consent, output arming and foreign links (12–14),
-  run after case 8.
+- `consent.sh`: microphone consent, output arming, foreign links and link
+  endpoints (12–15), run after case 8.
 - `run.sh`: the cases above; `--rate HZ` sets the graph rate and
   `--matrix-only` runs cases 3–8 alone.

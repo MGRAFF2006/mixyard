@@ -1,5 +1,6 @@
 pub extern crate oneshot;
 mod default_device;
+mod endpoints;
 mod foreign;
 mod manager;
 mod registry;
