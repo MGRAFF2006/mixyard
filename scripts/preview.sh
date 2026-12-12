@@ -20,13 +20,14 @@ die() {
   exit 1
 }
 
-# plain_chars NAME PATH: refuse, before anything changes, a path with control
-# characters (newlines among them) or invalid UTF-8, which command output and unit
-# files cannot carry exactly.
+# plain_chars NAME PATH: refuse, before anything changes, a path with anything but
+# printable ASCII. Control characters (newlines among them) do not survive command
+# output, and systemd's rules for other bytes in unit files are its own.
 plain_chars() {
   local LC_ALL=C
-  [[ $2 == *[[:cntrl:]]* ]] && die "$1 contains a control character; this script supports only plain paths"
-  iconv -f UTF-8 -t UTF-8 <<< "$2" > /dev/null 2>&1 || die "$1 is not valid UTF-8; this script supports only plain paths"
+  [[ $2 == *[![:print:]]* ]] &&
+    die "$1 has characters other than printable ASCII; this script supports only such paths"
+  return 0
 }
 # plain_path NAME PATH: plain_chars, and no "." or ".." components, whose meaning
 # through symbolic links differs from their spelling, and not /.
@@ -250,9 +251,16 @@ refuse_if_running() {
 UNIT_FILE=$CONFIG_HOME/systemd/user/$UNIT_NAME
 
 # loaded_unit: the file systemd loads mixyard-daemon.service from (empty if none).
+# A path the script cannot use as is (systemctl prints "[unprintable]" for some) fails.
 loaded_unit() {
-  systemctl --user show -p FragmentPath --value "$UNIT_NAME" ||
+  local path LC_ALL=C
+  path=$(systemctl --user show -p FragmentPath --value "$UNIT_NAME") ||
     die "cannot ask systemd about $UNIT_NAME"
+  [ -n "$path" ] || return 0
+  if [[ $path != /* || $path == *[![:print:]]* ]] || [ ! -f "$path" ]; then
+    die "systemd loads $UNIT_NAME from a path this script cannot use ($path); remove that unit yourself"
+  fi
+  printf '%s\n' "$path"
 }
 
 # check_unit_ours PATH: refuse to touch a unit this script did not write.
@@ -365,8 +373,7 @@ EOF
   chmod 0644 "$tmp"
   mv -f -- "$tmp" "$unit"
   systemctl --user daemon-reload
-  loaded=$(loaded_unit)
-  if [ "$loaded" != "$unit" ]; then
+  if ! loaded=$(loaded_unit) || [ "$loaded" != "$unit" ]; then
     rm -f -- "$unit"
     systemctl --user daemon-reload
     die "systemd's user manager does not load units from ${unit%/*} (is XDG_CONFIG_HOME different in your session?); use 'scripts/preview.sh run' instead"
@@ -458,6 +465,11 @@ cmd_uninstall() {
     for path in "${dirs[@]}"; do
       if [ "$path" = "$STORE" ]; then
         purge_store
+        continue
+      fi
+      # The daemon refuses a runtime directory reached through a symbolic link.
+      if [ "$path" = "${XDG_RUNTIME_DIR:-}/mixyard-daemon" ] && symlink_in_path "$path"; then
+        say "Skipped $path: a symbolic link is in its path, so Mixyard does not use it"
         continue
       fi
       if [ -e "$path" ] || [ -L "$path" ]; then
