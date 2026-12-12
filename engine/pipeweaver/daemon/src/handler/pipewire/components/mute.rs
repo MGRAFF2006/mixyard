@@ -51,8 +51,8 @@ pub(crate) trait MuteManager {
     /// Mute or release the devices whose effective mute changed since
     /// `before` ([`Self::synced_device_mutes`]); see [`device_mute_action`].
     /// Mixyard mutes a device only while the desktop has it unmuted, and
-    /// unmutes only a device it muted itself (or that was muted when it joined
-    /// a silent source), so a mute set from the desktop survives. A device no synced source uses any more keeps the mute it
+    /// unmutes only a device it muted itself, so a mute set from the desktop
+    /// survives. A device no synced source uses any more keeps the mute it
     /// has (muted is the safe side).
     async fn sync_device_mutes(&mut self, before: &HashMap<u32, bool>) -> Result<()>;
     /// One device's entry of [`Self::synced_device_mutes`]: `None` while no
@@ -67,8 +67,8 @@ pub(crate) trait MuteManager {
     /// [`Self::end_device_mute_batch`], which reconciles each device once,
     /// from its state before the batch: while a profile loads or a device
     /// joins several strips, a device must not be judged half-attached (a
-    /// silent strip replayed first would claim a desktop mute that an
-    /// audible strip replayed next then releases).
+    /// silent strip replayed first would mute it for an audible strip
+    /// replayed next to unmute again).
     fn begin_device_mute_batch(&mut self);
     fn end_device_mute_batch(&mut self);
     /// The desktop changed a device's mute: an unmute ends Mixyard's

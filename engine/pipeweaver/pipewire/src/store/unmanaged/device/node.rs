@@ -299,11 +299,22 @@ impl Store {
     /// (a report this thread has already handled, so newer than anything the
     /// daemon has seen). A muted report while an unmute Mixyard sent is not
     /// reported yet does not count: the device is Mixyard's to mute again.
-    /// Whether the mute was sent.
+    /// Whether the mute was sent. A node without a PipeWire device (a software
+    /// microphone) is never muted: PipeWire reports no route mute for it, so
+    /// a mute set from the desktop is invisible here and Mixyard could not
+    /// tell its own mute from the desktop's.
     pub fn unmanaged_node_mute_if_unmuted(&mut self, id: u32) -> anyhow::Result<bool> {
         let Some(node) = self.unmanaged_device_nodes.get(&id) else {
             bail!("Node not found")
         };
+        if !node
+            .parent_id
+            .is_some_and(|pid| self.unmanaged_devices.contains_key(&pid))
+        {
+            bail!(
+                "device node {id} has no PipeWire device, so its desktop mute is unknown; not muting it"
+            );
+        }
         if muted_outside(
             node.muted,
             self.pending_unmutes.get(&id).map(Instant::elapsed),

@@ -205,9 +205,9 @@ filters are part of Pipeweaver's real-time work, outside this change.
   within 5 s, the device is muted anyway, since every source it feeds is
   silent in every mix. Mixyard unmutes only a microphone whose mute it owns:
   one it muted itself while the daemon runs. The record survives engine
-  resets (for the same node id and name), not a daemon restart: after one, a
-  microphone Mixyard had muted stays muted until it is unmuted from the
-  desktop. Unmuting it from the desktop ends the claim. A mute set from the
+  resets (for the same node id and name), not a daemon restart or a
+  replug: after either, a microphone Mixyard had muted stays muted until it
+  is unmuted from the desktop. Unmuting it from the desktop ends the claim. A mute set from the
   desktop stays through attaching the microphone to any strip, engine resets
   and its sources becoming audible. A live microphone newly attached to a
   silent synced source is muted at once. One no synced source uses any more
@@ -218,7 +218,10 @@ filters are part of Pipeweaver's real-time work, outside this change.
   desktop's. PipeWire's reports carry no sender: for 2 s after a
   change Mixyard reads a report of its own last value as its echo, so a
   desktop change of that same value in that window, or one that crosses a
-  Mixyard mute in flight, can still be taken for Mixyard's.
+  Mixyard mute in flight, can still be taken for Mixyard's. A software
+  microphone (a capture node without a PipeWire device) is never muted:
+  PipeWire reports no desktop mute for it, so Mixyard could not tell its own
+  mute from the desktop's. The matrix alone keeps it silent in the mixes.
 - **Mix management in the UI is minimal.** The first matrix UI shows sends and
   lets each target choose its mix. Creating, renaming and deleting mixes from
   the UI, and sends on faders, follow in a separate PR; the CLI and the API
