@@ -7,7 +7,11 @@ Updated 2026-12-12.
 Live audio routing works on Linux through the engine in
 [`engine/pipeweaver`](../engine/README.md), a fork of Pipeweaver, built from
 source. It is tested headlessly on PipeWire 1.0 and 1.4 on every pull request;
-nothing has been released. Windows and macOS have no audio backend
+nothing has been released. A preview runs from source as a systemd user
+service with [`scripts/preview.sh`](../scripts/preview.sh) and the
+[install guide](install-linux.md); it has not been tried on a physical desktop
+or with real hardware. The third-party license inventory is complete, so a
+tagged release is no longer blocked on licensing. Windows and macOS have no audio backend
 ([#51](https://github.com/MGRAFF2006/mixyard/issues/51)). Open work for the
 Linux 0.1 preview is in the [roadmap](ROADMAP.md) (#132).
 
