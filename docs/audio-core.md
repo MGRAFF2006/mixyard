@@ -1,9 +1,10 @@
 # Synchronous PCM core
 
 `mixyard::audio::Processor` (Float32) and `Processor64` (Float64) process supplied
-samples through the same `TypedProcessor<S>` implementation. The existing CLI,
-runtime, web/desktop clients and native probes do not invoke it yet. This is an
-offline core implementation, not native device delivery or audio qualification.
+samples through the same `TypedProcessor<S>` implementation. The engine's mix
+matrix (`engine/pipeweaver/matrix`) renders every mix with `Processor`; the
+tests here are offline and are not native device delivery or audio
+qualification.
 
 `Processor::compile(&Config, &Inventory, sample_rate_hz, Limits)` calls the
 authoritative schema-2 `mixyard::plan` first. It consumes that plan's exact source
@@ -195,17 +196,15 @@ its oracle. Neither proves that an external consumer received virtual microphone
 PCM, native producer-crash silence, independent device-clock stability, end-to-end
 latency, dropout freedom or the quality/endurance release gates.
 
-## Native integration next
+## Native integration
 
-No native adapter or held PR16 is modified. Linux's adapter still models a
-separate PipeWire graph. The Windows ingress artifact has a fixed 48-kHz stereo
-Float32 packet contract with bounded frames and generation/epoch/revision/
-sequence checks; queue acceptance is not a sample-effective delivery ACK. The
-macOS transport artifact likewise needs its own qualified endpoint binding and
-producer lifetime. None is connected to this processor by this change.
+On Linux, the engine's mix matrix (`engine/pipeweaver/matrix`) is the integration:
+the daemon's PipeWire filter feeds it, and it renders through this processor. The old Linux adapter and its
+separate graph are gone. Windows and macOS have no engine yet
+([#51](https://github.com/MGRAFF2006/mixyard/issues/51)).
 
-The next integration must bind exact selected native capture identities, negotiate
-formats, align capture timelines and preflight independent output queues/clocks
+A Windows or macOS integration must bind exact selected native capture
+identities, negotiate formats, align capture timelines and preflight independent output queues/clocks
 off callback. It can then supply these blocks and serialize each selected output
 into its adapter's bounded transport with current generation/revision/freshness
 metadata, zeroing on loss rather than replaying. Rate/layout/clock changes must

@@ -24,10 +24,9 @@ interleaved `f64` only. There is no hidden resampling, Float32 intermediate,
 channel reordering, limiter or normalization. A format match does not prove a
 common clock; the host must already align the timeline.
 
-For the runtime worker contract, map `worker::Binding` generation/revision plus
-the graph attachment into `live::Binding` at a host boundary. Cache a matching
-`dsp::Format` from the exact worker rate and ordered channels on the control
-thread. Only a worker descriptor explicitly admitting Float64 maps directly to
+A host maps its own stream generation/revision plus the graph attachment into
+`live::Binding` at its boundary. Cache a matching `dsp::Format` from the exact
+stream rate and ordered channels on the control thread. Only a worker descriptor explicitly admitting Float64 maps directly to
 this API. A Float32 or integer source needs an explicitly selected DSP conversion
 path; this module never infers or performs it. Convert for a limited final sink
 only on that destination's path, retaining sibling precision and channels.

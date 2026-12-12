@@ -124,10 +124,16 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       socket. The profile store's draft is the one desired state; changes
       made in the web UI show as differences until the next `apply`. Suite
       case 16 checks that `mixyard set` changes the measured level.
-- [ ] Retire the old Linux adapter (`adapters/linux`), the engine C ABI
+- [x] Retire the old Linux adapter (`adapters/linux`), the engine C ABI
       (`adapters/engine`), the duplicate web service (`mixyard-web` and
-      `apps/web`), and the leftover Windows/macOS inventory code in the runtime
-      (its helper sources were removed in #148).
+      `apps/web`), and the runtime with its leftover Windows/macOS inventory
+      code. The Tauri desktop prototype (`apps/desktop`) went with them: it
+      only attached to that runtime, and the desktop app comes back on the
+      fork (Toward 1.0).
+- [ ] Complete the third-party license inventory before any binary is
+      published ([#186](https://github.com/MGRAFF2006/mixyard/issues/186));
+      the release workflow refuses a tag until `THIRD_PARTY_NOTICES.md` carries
+      the `<!-- license-inventory: complete -->` marker that change adds.
 - [ ] Installable Linux build and a tagged preview release (tagged by Mathis).
 
 ## Toward 1.0
