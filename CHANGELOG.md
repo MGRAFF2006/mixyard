@@ -72,14 +72,16 @@ branch provides today.
   attached to a silent synced source is muted at once. A software
   microphone (a capture node without a PipeWire device) is never muted:
   PipeWire reports no desktop mute for it, so the matrix alone keeps it
-  silent.
+  silent. A microphone that switches inputs (a headset on a combo jack)
+  keeps the new input's mute.
 - **Sends can boost by up to +12 dB,** in the planner and in the Linux
   engine. A mix whose peak can exceed full scale gets a warning, not an
   error; nothing limits it.
 - **Linux engine profiles move from mixes A/B to the mix matrix** on the
   first start of this version. Every target keeps what it heard: targets that
   heard the same thing share a mix, and each A/B volume becomes the send level
-  in dB that gives the same gain. The original file is kept as
+  in dB that gives the same gain (1–6 %, below −90 dB, become −90 dB,
+  which is silent). The original file is kept as
   `<profile>.ab-backup`, written completely before the profile is migrated
   (an earlier backup with other contents stays, and this original is kept
   beside it as `<profile>.ab-backup-<time>`); if it cannot be written, or a

@@ -50,9 +50,10 @@ fn three_mixes_match_a_per_sample_reference() {
             }
         }
     }
-    // The boost really exceeds what any input reaches: nothing is clamped.
-    let loud = (0..FRAMES).any(|j| io.out(1, 0)[j].abs() > 0.5);
-    assert!(loud, "+12 dB send output never exceeded the input range");
+    // The boost really exceeds what any input reaches, and full scale:
+    // nothing is clamped or limited (the comparison above fails on a clamp).
+    let loud = (0..FRAMES).any(|j| io.out(1, 0)[j].abs() > 1.0);
+    assert!(loud, "+12 dB send output never exceeded full scale");
     let shared = control.shared();
     assert_eq!(shared.render_errors.load(Ordering::Relaxed), 0);
     assert_eq!(shared.silent_cycles.load(Ordering::Relaxed), 0);

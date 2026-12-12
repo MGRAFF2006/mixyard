@@ -74,8 +74,10 @@ pub enum PipewireMessage {
     SetDeviceVolume(u32, u8),
     SetDeviceMute(u32, bool),
     /// Mixyard: mute the device unless PipeWire last reported it muted; the
-    /// sender says whether the mute was sent.
-    MuteDeviceIfUnmuted(u32, oneshot::Sender<Result<bool>>),
+    /// sender gets the route the mute was sent to, or `None` if it was not.
+    MuteDeviceIfUnmuted(u32, oneshot::Sender<Result<Option<DeviceRoute>>>),
+    /// Mixyard: unmute the device if it is still on the route Mixyard muted.
+    ReleaseDeviceMute(u32, DeviceRoute),
 
     ClearApplicationTarget(u32),
 
@@ -120,7 +122,8 @@ pub enum PipewireInternalMessage {
 
     SetDeviceVolume(u32, u8, oneshot::Sender<Result<()>>),
     SetDeviceMute(u32, bool, oneshot::Sender<Result<()>>),
-    MuteDeviceIfUnmuted(u32, oneshot::Sender<Result<bool>>),
+    MuteDeviceIfUnmuted(u32, oneshot::Sender<Result<Option<DeviceRoute>>>),
+    ReleaseDeviceMute(u32, DeviceRoute, oneshot::Sender<Result<()>>),
 
     SetApplicationTarget(u32, Ulid, oneshot::Sender<Result<()>>),
     ClearApplicationTarget(u32, oneshot::Sender<Result<()>>),
@@ -129,6 +132,15 @@ pub enum PipewireInternalMessage {
 
     DestroyUnmanagedLinks(u32, oneshot::Sender<Result<()>>),
     Quit(bool, oneshot::Sender<Result<()>>),
+}
+
+/// Mixyard: a device route, by its route device (the node's profile port) and
+/// its index. Two routes on one port are two inputs with their own mutes,
+/// such as a built-in microphone and a headset on a combo jack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceRoute {
+    pub device: u32,
+    pub index: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -288,6 +300,9 @@ impl PipewireRunner {
             }
             PipewireMessage::MuteDeviceIfUnmuted(id, sent) => {
                 PipewireInternalMessage::MuteDeviceIfUnmuted(id, sent)
+            }
+            PipewireMessage::ReleaseDeviceMute(id, route) => {
+                PipewireInternalMessage::ReleaseDeviceMute(id, route, tx)
             }
             PipewireMessage::SetDefaultDevice(class, target) => {
                 PipewireInternalMessage::SetDefaultDevice(class, target, tx)

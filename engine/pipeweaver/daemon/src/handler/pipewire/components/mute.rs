@@ -12,7 +12,7 @@ use crate::handler::pipewire::components::profile::ProfileManagement;
 use crate::handler::pipewire::manager::PipewireManager;
 use anyhow::{Result, anyhow, bail};
 use log::{debug, info, warn};
-use pipeweaver_pipewire::{PipewireMessage, oneshot};
+use pipeweaver_pipewire::{DeviceRoute, PipewireMessage, oneshot};
 use pipeweaver_profile::MuteStates;
 use pipeweaver_shared::{MuteState, MuteTarget, NodeType};
 use std::collections::HashMap;
@@ -86,25 +86,30 @@ pub(crate) enum DeviceMuteAction {
     Release,
 }
 
+/// Node id → (node name, the route Mixyard muted).
+type OwnedMap = HashMap<u32, (Option<String>, DeviceRoute)>;
+
 /// Mixyard: the device mutes Mixyard set in this daemon session, by node id
-/// and node name. They outlive an engine reset, so a reset neither costs
-/// Mixyard a mute it set nor hands it one it did not (a device muted from the
-/// desktop stays the desktop's, whatever it is attached to).
+/// and node name, with the route each was set on. They outlive an engine
+/// reset, so a reset neither costs Mixyard a mute it set nor hands it one it
+/// did not (a device muted from the desktop stays the desktop's, whatever it
+/// is attached to). A mute is released only on its route: a node that
+/// switched to another input keeps that input's mute.
 #[derive(Clone, Default)]
-pub(crate) struct OwnedDeviceMutes(Arc<Mutex<HashMap<u32, Option<String>>>>);
+pub(crate) struct OwnedDeviceMutes(Arc<Mutex<OwnedMap>>);
 
 impl OwnedDeviceMutes {
-    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Option<String>>> {
+    fn map(&self) -> std::sync::MutexGuard<'_, OwnedMap> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub(crate) fn insert(&self, node: u32, name: Option<String>) {
-        self.map().insert(node, name);
+    pub(crate) fn insert(&self, node: u32, name: Option<String>, route: DeviceRoute) {
+        self.map().insert(node, (name, route));
     }
 
-    /// Whether Mixyard owned it.
-    pub(crate) fn remove(&self, node: u32) -> bool {
-        self.map().remove(&node).is_some()
+    /// The route Mixyard muted, if it owned the mute.
+    pub(crate) fn remove(&self, node: u32) -> Option<DeviceRoute> {
+        self.map().remove(&node).map(|(_, route)| route)
     }
 
     /// Owned only if recorded for this node under the same name: PipeWire may
@@ -112,7 +117,7 @@ impl OwnedDeviceMutes {
     pub(crate) fn contains(&self, node: u32, name: Option<&str>) -> bool {
         self.map()
             .get(&node)
-            .is_some_and(|owned| owned.as_deref() == name)
+            .is_some_and(|(owned, _)| owned.as_deref() == name)
     }
 }
 
@@ -319,7 +324,7 @@ impl MuteManager for PipewireManager {
             match self.device_mute_action(node, before.get(&node).copied(), muted) {
                 DeviceMuteAction::Nothing => {}
                 DeviceMuteAction::Mute => mute.push(node),
-                DeviceMuteAction::Release => self.set_owned_device_mute(node, false),
+                DeviceMuteAction::Release => self.release_device_mute(node),
             }
         }
         if !mute.is_empty() {
@@ -361,7 +366,7 @@ impl MuteManager for PipewireManager {
             // The desktop may have muted it since this manager last saw a
             // report: only a mute actually sent becomes Mixyard's.
             DeviceMuteAction::Mute => self.mute_device_if_unmuted(node),
-            DeviceMuteAction::Release => self.set_owned_device_mute(node, false),
+            DeviceMuteAction::Release => self.release_device_mute(node),
         }
     }
 
@@ -401,7 +406,7 @@ impl MuteManager for PipewireManager {
                 self.sent_device_mutes.remove(&node);
             }
         }
-        if !muted && self.owned_device_mutes.remove(node) {
+        if !muted && self.owned_device_mutes.remove(node).is_some() {
             debug!("Device {node} unmuted outside Mixyard; its mute is no longer Mixyard's");
         }
     }
@@ -409,7 +414,7 @@ impl MuteManager for PipewireManager {
 
 trait MuteManagerLocal {
     fn device_mute_action(&self, node: u32, before: Option<bool>, muted: bool) -> DeviceMuteAction;
-    fn set_owned_device_mute(&mut self, node: u32, muted: bool);
+    fn release_device_mute(&mut self, node: u32);
     fn observed_device_mute(&self, node: u32) -> bool;
     fn sent_device_mute(&self, node: u32) -> Option<bool>;
     fn device_name(&self, node: u32) -> Option<String>;
@@ -479,27 +484,32 @@ impl MuteManagerLocal for PipewireManager {
             .send_message(PipewireMessage::MuteDeviceIfUnmuted(node, tx))
             .and_then(|()| rx.recv().map_err(|e| anyhow!("no answer: {e}"))?);
         match sent {
-            Ok(true) => {
+            Ok(Some(route)) => {
                 debug!("Device {node} effectively muted: true");
-                self.owned_device_mutes.insert(node, self.device_name(node));
+                self.owned_device_mutes
+                    .insert(node, self.device_name(node), route);
                 self.sent_device_mutes.insert(node, (true, Instant::now()));
             }
-            Ok(false) => debug!("Device {node} was already muted outside Mixyard"),
+            Ok(None) => debug!("Device {node} was already muted outside Mixyard"),
             Err(e) => warn!("Could not mute device {node}: {e}"),
         }
     }
 
-    fn set_owned_device_mute(&mut self, node: u32, muted: bool) {
-        debug!("Device {node} effectively muted: {muted}");
-        if muted {
-            self.owned_device_mutes.insert(node, self.device_name(node));
-        } else {
-            self.owned_device_mutes.remove(node);
-        }
-        self.sent_device_mutes.insert(node, (muted, Instant::now()));
-        let _ = self
+    fn release_device_mute(&mut self, node: u32) {
+        let Some(route) = self.owned_device_mutes.remove(node) else {
+            return;
+        };
+        match self
             .pipewire()
-            .send_message(PipewireMessage::SetDeviceMute(node, muted));
+            .send_message(PipewireMessage::ReleaseDeviceMute(node, route))
+        {
+            Ok(()) => {
+                debug!("Device {node} effectively muted: false");
+                self.sent_device_mutes.insert(node, (false, Instant::now()));
+            }
+            // Its mute is no longer Mixyard's either way.
+            Err(e) => debug!("Device {node} left muted: {e}"),
+        }
     }
 
     fn get_source_mute_states(&self, source: Ulid) -> Result<&MuteStates> {
@@ -544,6 +554,7 @@ mod tests {
         DeviceMuteAction::*, DeviceMuteReport, OwnedDeviceMutes, device_mute_action,
         device_mute_report,
     };
+    use pipeweaver_pipewire::DeviceRoute;
 
     #[test]
     fn a_desktop_mute_survives_attach_and_reset() {
@@ -572,14 +583,20 @@ mod tests {
     #[test]
     fn owned_device_mutes_need_the_same_device() {
         let owned = OwnedDeviceMutes::default();
-        owned.insert(41, Some("mic".into()));
+        let route = DeviceRoute {
+            device: 1,
+            index: 4,
+        };
+        owned.insert(41, Some("mic".into()), route);
         let after_reset = owned.clone();
         assert!(after_reset.contains(41, Some("mic")));
         // Another device given the id (PipeWire restarted): not Mixyard's.
         assert!(!after_reset.contains(41, Some("headset")));
         assert!(!after_reset.contains(42, Some("mic")));
-        assert!(after_reset.remove(41));
+        // Released on the route it was set on.
+        assert_eq!(after_reset.remove(41), Some(route));
         assert!(!owned.contains(41, Some("mic")));
+        assert_eq!(owned.remove(41), None);
     }
 
     #[test]

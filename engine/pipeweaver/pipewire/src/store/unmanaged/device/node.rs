@@ -1,7 +1,7 @@
 use crate::registry::device_node::RegistryDeviceNode;
 use crate::registry::port::RegistryPort;
 use crate::store::Store;
-use crate::{Direction, MediaClass, PipewireReceiver};
+use crate::{DeviceRoute, Direction, MediaClass, PipewireReceiver};
 use anyhow::bail;
 use log::{debug, warn};
 use std::time::{Duration, Instant};
@@ -295,36 +295,75 @@ impl Store {
         Ok(sent)
     }
 
-    /// Mixyard: mute the device node unless PipeWire last reported it muted
-    /// (a report this thread has already handled, so newer than anything the
-    /// daemon has seen). A muted report while an unmute Mixyard sent is not
-    /// reported yet does not count: the device is Mixyard's to mute again.
-    /// Whether the mute was sent. A node without a PipeWire device (a software
-    /// microphone) is never muted: PipeWire reports no route mute for it, so
-    /// a mute set from the desktop is invisible here and Mixyard could not
-    /// tell its own mute from the desktop's.
-    pub fn unmanaged_node_mute_if_unmuted(&mut self, id: u32) -> anyhow::Result<bool> {
+    /// Mixyard: the route a device node plays through now. A node without a
+    /// PipeWire device (a software microphone) has none: PipeWire reports no
+    /// route mute for it, so a mute set from the desktop is invisible here
+    /// and Mixyard could not tell its own mute from the desktop's.
+    fn active_device_route(&self, id: u32) -> anyhow::Result<(DeviceRoute, Option<bool>)> {
         let Some(node) = self.unmanaged_device_nodes.get(&id) else {
             bail!("Node not found")
         };
-        if !node
+        let Some(parent) = node
             .parent_id
-            .is_some_and(|pid| self.unmanaged_devices.contains_key(&pid))
-        {
+            .and_then(|pid| self.unmanaged_devices.get(&pid))
+        else {
             bail!(
                 "device node {id} has no PipeWire device, so its desktop mute is unknown; not muting it"
             );
-        }
-        if muted_outside(
-            node.muted,
-            self.pending_unmutes.get(&id).map(Instant::elapsed),
-        ) {
-            return Ok(false);
+        };
+        let Some(device) = node.profile_port() else {
+            bail!("device node {id} has no route");
+        };
+        let Some(active) = parent.active_routes.get(&device) else {
+            bail!("device node {id} has no active route");
+        };
+        let route = DeviceRoute {
+            device,
+            index: active.index,
+        };
+        Ok((route, route_mute(route, parent.route_mutes.get(&device))))
+    }
+
+    /// Mixyard: mute the device node unless PipeWire last reported its
+    /// current route muted (a report this thread has already handled, so
+    /// newer than anything the daemon has seen). A muted report while an
+    /// unmute Mixyard sent is not reported yet does not count: the device is
+    /// Mixyard's to mute again. A route whose mute PipeWire has not reported
+    /// is not muted. The route the mute was sent to, if it was sent.
+    pub fn unmanaged_node_mute_if_unmuted(
+        &mut self,
+        id: u32,
+    ) -> anyhow::Result<Option<DeviceRoute>> {
+        let (route, muted) = self.active_device_route(id)?;
+        let Some(muted) = muted else {
+            bail!("PipeWire has not reported the mute of device node {id}'s route; not muting it");
+        };
+        if muted_outside(muted, self.pending_unmutes.get(&id).map(Instant::elapsed)) {
+            return Ok(None);
         }
         if !self.send_node_mute(id, true)? {
             bail!("device node {id} has no active route to mute");
         }
-        Ok(true)
+        Ok(Some(route))
+    }
+
+    /// Mixyard: unmute a device node Mixyard muted on `route`, unless it has
+    /// switched routes since: the new route's mute is not Mixyard's.
+    pub fn unmanaged_node_release_mute(
+        &mut self,
+        id: u32,
+        route: DeviceRoute,
+    ) -> anyhow::Result<()> {
+        let (active, _) = self.active_device_route(id)?;
+        if active != route {
+            bail!(
+                "device node {id} switched routes since Mixyard muted it; leaving its mute alone"
+            );
+        }
+        if !self.send_node_mute(id, false)? {
+            bail!("device node {id} has no active route to unmute");
+        }
+        Ok(())
     }
 
     pub fn unmanaged_node_set_meta(
@@ -340,6 +379,15 @@ impl Store {
                 .set_property(id, &key, type_.as_deref(), value.as_deref())
         }
     }
+}
+
+/// Mixyard: PipeWire's last mute report for `route`, if the report (a route
+/// index and its mute, per route device) is for that route and not for
+/// another input on the same route device.
+fn route_mute(route: DeviceRoute, reported: Option<&(u32, bool)>) -> Option<bool> {
+    reported
+        .filter(|(index, _)| *index == route.index)
+        .map(|&(_, muted)| muted)
 }
 
 /// Mixyard: whether a device's last muted report is its own state rather than
@@ -359,5 +407,18 @@ mod tests {
         assert!(!muted_outside(true, Some(Duration::from_millis(10))));
         assert!(muted_outside(true, Some(PENDING_UNMUTE)));
         assert!(!muted_outside(false, Some(Duration::from_millis(10))));
+    }
+
+    #[test]
+    fn a_mute_report_counts_only_for_its_route() {
+        let route = DeviceRoute {
+            device: 1,
+            index: 4,
+        };
+        assert_eq!(route_mute(route, None), None);
+        assert_eq!(route_mute(route, Some(&(4, true))), Some(true));
+        assert_eq!(route_mute(route, Some(&(4, false))), Some(false));
+        // A headset route on the same route device: its mute is not this one's.
+        assert_eq!(route_mute(route, Some(&(5, false))), None);
     }
 }

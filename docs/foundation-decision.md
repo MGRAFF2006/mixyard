@@ -67,7 +67,9 @@ PipeWire sessions:
   kept as `<profile>.ab-backup`. Each target gets one mix; targets with the
   same bank, routes and mute coverage share one. A volume `v` becomes
   `76 · log10(v / 100)` dB, the same level as the old `(v/100)^3.8` curve;
-  `v = 0` becomes a muted send at −90 dB. Linked A/B volumes are dropped.
+  `v = 0` becomes a muted send at −90 dB, and 1–6 %, below −90 dB on that
+  curve, become −90 dB, which the matrix treats as silent. Linked A/B volumes
+  are dropped.
 - **Graph rate.** The matrix follows the graph rate and recompiles when it
   changes.
 - **Failure domain.** The render path never panics. A source that delivers
@@ -222,6 +224,9 @@ filters are part of Pipeweaver's real-time work, outside this change.
   microphone (a capture node without a PipeWire device) is never muted:
   PipeWire reports no desktop mute for it, so Mixyard could not tell its own
   mute from the desktop's. The matrix alone keeps it silent in the mixes.
+  Ownership is per route: a microphone that switches inputs on the same
+  node (a headset on a combo jack) keeps the new input's mute, and Mixyard
+  does not mute a route until PipeWire has reported that route's mute.
 - **Mix management in the UI is minimal.** The first matrix UI shows sends and
   lets each target choose its mix. Creating, renaming and deleting mixes from
   the UI, and sends on faders, follow in a separate PR; the CLI and the API
