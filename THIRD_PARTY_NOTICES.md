@@ -168,6 +168,7 @@ one that is not.
 | `web/public/favicon.ico` | Mixyard's own (replaced Pipeweaver's) | MIT ([LICENSE](LICENSE)) |
 | `web/public/wheel.png` | GoXLR UI (2022), via GoXLR Utility; byte-identical (above) | The GoXLR UI's and GoXLR Utility's MIT licenses and the Music Tribe grant (above) |
 | `daemon/resources/icons/mixyard-large.png` | Mixyard's own (tray icon) | MIT ([LICENSE](LICENSE)) |
+| `vendor/nnnoiseless/src/weights.rnn` | RNNoise model weights, from nnnoiseless 0.5.2 (unmodified) | BSD-3-Clause (nnnoiseless's `COPYING`, in THIRD_PARTY_LICENSES.md) |
 
 The UI ships no font files; its CSS names fonts that the browser takes from
 the system. Its icons are Font Awesome Free's, compiled into the UI's
@@ -207,8 +208,13 @@ need a note:
   anyone's rights under the MPL-2.0 to option-ext's source code.
 - **ksni** (Unlicense): a public-domain dedication. **doctest-file**
   (0BSD): a permissive license without conditions.
-- **nnnoiseless** (BSD-3-Clause) includes the RNNoise model weights under
-  the same license.
+- **nnnoiseless 0.5.2** (BSD-3-Clause), with the RNNoise model weights under
+  the same license, is **modified**: a patched copy is vendored in
+  `engine/pipeweaver/vendor/nnnoiseless`, with its `COPYING` and `AUTHORS`,
+  and `MIXYARD.md` there describes the changes. cargo-about skips it (it is not
+  published), so `scripts/licenses/crate-notices.mjs` lists it, and every
+  other vendored crate, in THIRD_PARTY_LICENSES.md under "Vendored crates,
+  modified by Mixyard", with its license files.
 
 ## Rust standard library (compiled in)
 

@@ -12,50 +12,6 @@
     "copyright": ["Copyright (c) 2017-2023 Geoffroy Couprie"],
     "source": "https://github.com/rust-bakery/cookie-factory/blob/d36b805dbd7dd65f2df947235c5bcc573afe2c76/LICENSES/MIT.txt"
   },
-  "dasp 0.11.0": {
-    "copyright": ["Copyright (c) 2016 RustAudio Developers"],
-    "source": "https://github.com/RustAudio/dasp/blob/221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc/LICENSE-MIT"
-  },
-  "dasp_envelope 0.11.0": {
-    "copyright": ["Copyright (c) 2016 RustAudio Developers"],
-    "source": "https://github.com/RustAudio/dasp/blob/221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc/LICENSE-MIT"
-  },
-  "dasp_frame 0.11.0": {
-    "copyright": ["Copyright (c) 2016 RustAudio Developers"],
-    "source": "https://github.com/RustAudio/dasp/blob/221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc/LICENSE-MIT"
-  },
-  "dasp_interpolate 0.11.0": {
-    "copyright": ["Copyright (c) 2016 RustAudio Developers"],
-    "source": "https://github.com/RustAudio/dasp/blob/221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc/LICENSE-MIT"
-  },
-  "dasp_peak 0.11.0": {
-    "copyright": ["Copyright (c) 2016 RustAudio Developers"],
-    "source": "https://github.com/RustAudio/dasp/blob/221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc/LICENSE-MIT"
-  },
-  "dasp_ring_buffer 0.11.0": {
-    "copyright": ["Copyright (c) 2016 RustAudio Developers"],
-    "source": "https://github.com/RustAudio/dasp/blob/221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc/LICENSE-MIT"
-  },
-  "dasp_rms 0.11.0": {
-    "copyright": ["Copyright (c) 2016 RustAudio Developers"],
-    "source": "https://github.com/RustAudio/dasp/blob/221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc/LICENSE-MIT"
-  },
-  "dasp_sample 0.11.0": {
-    "copyright": ["Copyright (c) 2016 RustAudio Developers"],
-    "source": "https://github.com/RustAudio/dasp/blob/221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc/LICENSE-MIT"
-  },
-  "dasp_signal 0.11.0": {
-    "copyright": ["Copyright (c) 2016 RustAudio Developers"],
-    "source": "https://github.com/RustAudio/dasp/blob/221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc/LICENSE-MIT"
-  },
-  "dasp_slice 0.11.0": {
-    "copyright": ["Copyright (c) 2016 RustAudio Developers"],
-    "source": "https://github.com/RustAudio/dasp/blob/221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc/LICENSE-MIT"
-  },
-  "dasp_window 0.11.1": {
-    "copyright": ["Copyright (c) 2016 RustAudio Developers"],
-    "source": "https://github.com/RustAudio/dasp/blob/221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc/LICENSE-MIT"
-  },
   "impl-more 0.3.1": {
     "copyright": ["Copyright (c) 2022-NOW Rob Ede"],
     "source": "https://github.com/robjtede/impl-more/blob/main/LICENSE-MIT"
