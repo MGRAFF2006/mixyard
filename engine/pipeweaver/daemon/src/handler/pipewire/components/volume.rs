@@ -7,8 +7,7 @@ use crate::handler::pipewire::manager::PipewireManager;
 use anyhow::{Result, anyhow, bail};
 use log::debug;
 use pipeweaver_pipewire::{PipewireMessage, oneshot};
-use pipeweaver_profile::Volumes;
-use pipeweaver_shared::{FilterValue, Mix, MuteState, MuteTarget, NodeType};
+use pipeweaver_shared::{FilterValue, MuteState, NodeType};
 use ulid::Ulid;
 
 pub(crate) trait VolumeManager {
@@ -27,13 +26,13 @@ pub(crate) trait VolumeManager {
     async fn device_sync_volume(&mut self, id: u32, volume: u8) -> Result<()>;
     async fn device_sync_mute(&mut self, id: u32, muted: bool) -> Result<()>;
 
-    async fn set_source_volume(&mut self, id: Ulid, mix: Mix, volume: u8, api: bool) -> Result<()>;
-    async fn set_source_volume_linked(&mut self, id: Ulid, linked: bool) -> Result<()>;
+    /// Input trim of a virtual source: its PipeWire node volume.
+    async fn set_source_volume(&mut self, id: Ulid, volume: u8, api: bool) -> Result<()>;
 
     async fn set_target_volume(&mut self, id: Ulid, volume: u8, from_api: bool) -> Result<()>;
 
     async fn set_metering(&mut self, enabled: bool) -> Result<()>;
-    fn get_node_volume(&self, id: Ulid, mix: Mix) -> Result<u8>;
+    fn get_node_volume(&self, id: Ulid) -> Result<u8>;
 }
 
 impl VolumeManager for PipewireManager {
@@ -60,9 +59,12 @@ impl VolumeManager for PipewireManager {
 
         let error = anyhow!("Unable to Locate Target Node");
         match node_type {
-            NodeType::PhysicalSource | NodeType::VirtualSource => {
-                debug!("Loading Volume for {}", id);
-                self.volume_source_load_with_mute(id).await?
+            NodeType::PhysicalSource => {}
+            NodeType::VirtualSource => {
+                let volume = self.get_node_volume(id)?;
+                debug!("Setting Initial Trim for {} to {}", id, volume);
+                let message = PipewireMessage::SetNodeVolume(id, volume);
+                self.pipewire().send_message(message)?;
             }
             NodeType::PhysicalTarget => {
                 let device = self.get_physical_target(id).ok_or(error)?;
@@ -79,7 +81,7 @@ impl VolumeManager for PipewireManager {
     }
 
     async fn sync_pipewire_volume(&mut self, id: Ulid) {
-        if let Ok(volume) = self.get_node_volume(id, Mix::A) {
+        if let Ok(volume) = self.get_node_volume(id) {
             let message = PipewireMessage::SetNodeVolume(id, volume);
             let _ = self.pipewire().send_message(message);
         }
@@ -93,20 +95,17 @@ impl VolumeManager for PipewireManager {
     }
 
     async fn sync_all_pipewire_volumes(&mut self) {
-        let source_ids: Vec<Ulid> = self.source_map.keys().copied().collect();
+        let source_ids: Vec<Ulid> = self
+            .profile
+            .devices
+            .sources
+            .virtual_devices
+            .iter()
+            .map(|dev| dev.description.id)
+            .collect();
 
         for id in source_ids {
-            if self
-                .profile
-                .devices
-                .sources
-                .virtual_devices
-                .iter()
-                .any(|e| e.description.id == id)
-            {
-                self.sync_pipewire_volume(id).await;
-            }
-            //self.sync_pipewire_volume(id).await;
+            self.sync_pipewire_volume(id).await;
         }
 
         let device_ids: Vec<Ulid> = self
@@ -143,10 +142,11 @@ impl VolumeManager for PipewireManager {
 
         let node_type = self.get_node_type(id).ok_or(anyhow!("Node Not Found"))?;
         match node_type {
-            NodeType::PhysicalSource | NodeType::VirtualSource => {
-                debug!("Sync Volume from Pipewire: {} - {}", id, volume);
-                self.set_source_volume(id, Mix::A, volume, false).await?;
+            NodeType::VirtualSource => {
+                debug!("Sync Trim from Pipewire: {} - {}", id, volume);
+                self.set_source_volume(id, volume, false).await?;
             }
+            NodeType::PhysicalSource => {}
             NodeType::PhysicalTarget | NodeType::VirtualTarget => {
                 debug!("Sync Volume from Pipewire: {} - {}", id, volume);
                 self.set_target_volume(id, volume, false).await?;
@@ -169,15 +169,14 @@ impl VolumeManager for PipewireManager {
                     false => MuteState::Unmuted,
                 };
             }
+            // Mixyard: a virtual source's own PipeWire mute is part of its input
+            // trim, independent of the mute buttons; it is saved, so a new node
+            // (an engine reset) starts muted too.
             NodeType::VirtualSource => {
-                let muted = match muted {
-                    true => MuteState::Muted,
-                    false => MuteState::Unmuted,
-                };
-                self.set_source_mute_state(id, MuteTarget::TargetA, muted, false)
-                    .await?;
+                let err = anyhow!("Node not Found");
+                self.get_virtual_source_mut(id).ok_or(err)?.muted = muted;
             }
-            _ => {}
+            NodeType::PhysicalSource | NodeType::PhysicalTarget => {}
         }
 
         Ok(())
@@ -261,89 +260,20 @@ impl VolumeManager for PipewireManager {
         Ok(())
     }
 
-    async fn set_source_volume(&mut self, id: Ulid, mix: Mix, volume: u8, api: bool) -> Result<()> {
+    async fn set_source_volume(&mut self, id: Ulid, volume: u8, api: bool) -> Result<()> {
         if !(0..=100).contains(&volume) {
             bail!("Volume Must be between 0 and 100");
         }
-
-        // Now, pull out the correct part of the profile..
-        let volumes = self.get_volumes(id)?;
-
-        let volume_a = volumes.volume[Mix::A];
-
-        // Set the New volume for this mix
-        volumes.volume[mix] = volume;
-
-        // Do a check to see if we're linked, and if so, prep to also update that value
-        let other_mix = if mix == Mix::A { Mix::B } else { Mix::A };
-        let update_other = if let Some(ratio) = volumes.volumes_linked {
-            let new_volume = if mix == Mix::A {
-                (volume as f32 * ratio) as u8
-            } else {
-                (volume as f32 / ratio) as u8
-            }
-            .clamp(0, 100);
-            Some(new_volume)
-        } else {
-            None
-        };
-
-        self.volume_set_source(id, mix, volume).await?;
-
-        // If this is coming from the API for Mix A, update the pipewire node volume
-        if mix == Mix::A && api {
+        if self.get_node_type(id) != Some(NodeType::VirtualSource) {
+            bail!("Only virtual sources have an input trim; set send levels instead");
+        }
+        self.get_virtual_source_mut(id)
+            .ok_or(anyhow!("Node not Found"))?
+            .volume = volume;
+        if api {
             let message = PipewireMessage::SetNodeVolume(id, volume);
-            let _ = self.pipewire().send_message(message);
+            self.pipewire().send_message(message)?;
         }
-
-        // If we're linked, update the other Mix as well
-        if let Some(volume) = update_other {
-            if mix == Mix::B && api {
-                // Only update Volume A if it's below 100%
-                if volume_a < 100 {
-                    let message = PipewireMessage::SetNodeVolume(id, volume);
-                    let _ = self.pipewire().send_message(message);
-                }
-            }
-
-            // Set the secondary volume in the profile
-            self.get_volumes(id)?.volume[other_mix] = volume;
-            self.volume_set_source(id, other_mix, volume).await?;
-        }
-
-        Ok(())
-    }
-
-    async fn set_source_volume_linked(&mut self, id: Ulid, linked: bool) -> Result<()> {
-        // Now, pull out the correct part of the profile...
-        let volumes = self.get_volumes(id)?;
-
-        if linked == volumes.volumes_linked.is_some() {
-            bail!("Requested State matches current state");
-        }
-
-        if !linked {
-            // Unlink the volumes
-            volumes.volumes_linked = None;
-            return Ok(());
-        }
-
-        // Pull out the A and B volumes, if either is 0, force to 1 to prevent divide by zero
-        let volume_a = if volumes.volume[Mix::A] == 0 {
-            1
-        } else {
-            volumes.volume[Mix::A]
-        };
-        let volume_b = if volumes.volume[Mix::B] == 0 {
-            1
-        } else {
-            volumes.volume[Mix::B]
-        };
-
-        let ratio = volume_b as f32 / volume_a as f32;
-        debug!("Setting Ratio to {}", ratio);
-        volumes.volumes_linked = Some(ratio);
-
         Ok(())
     }
 
@@ -460,18 +390,14 @@ impl VolumeManager for PipewireManager {
         Ok(())
     }
 
-    fn get_node_volume(&self, id: Ulid, mix: Mix) -> Result<u8> {
+    fn get_node_volume(&self, id: Ulid) -> Result<u8> {
         let err = anyhow!("Node not Found: {}", id);
         let node_type = self.get_node_type(id).ok_or(err)?;
 
         let err = anyhow!("Unable to Locate Node");
         match node_type {
-            NodeType::PhysicalSource => {
-                Ok(self.get_physical_source(id).ok_or(err)?.volumes.volume[mix])
-            }
-            NodeType::VirtualSource => {
-                Ok(self.get_virtual_source(id).ok_or(err)?.volumes.volume[mix])
-            }
+            NodeType::PhysicalSource => Ok(100),
+            NodeType::VirtualSource => Ok(self.get_virtual_source(id).ok_or(err)?.volume),
             NodeType::PhysicalTarget => Ok(self.get_physical_target(id).ok_or(err)?.volume),
             NodeType::VirtualTarget => Ok(self.get_virtual_target(id).ok_or(err)?.volume),
         }
@@ -479,92 +405,10 @@ impl VolumeManager for PipewireManager {
 }
 
 trait VolumeManagerLocal {
-    async fn volume_set_source(&mut self, id: Ulid, mix: Mix, volume: u8) -> Result<()>;
-    fn get_volumes(&mut self, id: Ulid) -> Result<&mut Volumes>;
-
-    async fn volume_source_load_with_mute(&self, id: Ulid) -> Result<()>;
     async fn volume_target_load_with_mute(&self, id: Ulid, volume: u8) -> Result<()>;
 }
 
 impl VolumeManagerLocal for PipewireManager {
-    async fn volume_set_source(&mut self, id: Ulid, mix: Mix, volume: u8) -> Result<()> {
-        let node_type = self.get_node_type(id).ok_or(anyhow!("Node Not Found"))?;
-        if !matches!(
-            node_type,
-            NodeType::PhysicalSource | NodeType::VirtualSource
-        ) {
-            bail!("Provided Source is a Target Node");
-        }
-
-        // First, check whether we need to apply this change to the filter
-        if !self.is_source_muted_to_all(id).await? {
-            // Locate the filter that matches this id + mix
-            if let Some(map) = self.source_map.get(&id) {
-                let filter_id = map[mix];
-                self.filter_volume_set(filter_id, volume).await?;
-            } else {
-                bail!("Source not found in the Source Map");
-            }
-        }
-        Ok(())
-    }
-
-    fn get_volumes(&mut self, id: Ulid) -> Result<&mut Volumes> {
-        let node_type = self.get_node_type(id).ok_or(anyhow!("Node Not Found"))?;
-        if !matches!(
-            node_type,
-            NodeType::PhysicalSource | NodeType::VirtualSource
-        ) {
-            bail!("Provided Source is a Target Node");
-        }
-
-        // Now, pull out the correct part of the profile..
-        if node_type == NodeType::PhysicalSource {
-            Ok(&mut self
-                .get_physical_source_mut(id)
-                .ok_or(anyhow!("Node not Found"))?
-                .volumes)
-        } else {
-            Ok(&mut self
-                .get_virtual_source_mut(id)
-                .ok_or(anyhow!("Node not Found"))?
-                .volumes)
-        }
-    }
-
-    async fn volume_source_load_with_mute(&self, id: Ulid) -> Result<()> {
-        let err = anyhow!("Unable to Locate Node");
-        let node_type = self.get_node_type(id).ok_or(err)?;
-        if !matches!(
-            node_type,
-            NodeType::PhysicalSource | NodeType::VirtualSource
-        ) {
-            bail!("Provided Source is a Target Node");
-        }
-
-        let err = anyhow!("Unable to Locate Mixes for Node");
-        let mixes = self.source_map.get(&id).ok_or(err)?;
-
-        let (a, b) = if self.is_source_muted_to_all(id).await? {
-            (0, 0)
-        } else {
-            let err = anyhow!("Unable to Find Node");
-            let volumes = if node_type == NodeType::PhysicalSource {
-                &self.get_physical_source(id).ok_or(err)?.volumes
-            } else {
-                &self.get_virtual_source(id).ok_or(err)?.volumes
-            };
-            (volumes.volume[Mix::A], volumes.volume[Mix::B])
-        };
-
-        debug!("Setting Volumes - A: {} B: {}", a, b);
-
-        self.filter_volume_set(mixes[Mix::A], a).await?;
-        self.filter_volume_set(mixes[Mix::B], b).await?;
-
-        Ok(())
-    }
-
     async fn volume_target_load_with_mute(&self, id: Ulid, volume: u8) -> Result<()> {
         let err = anyhow!("Unable to Locate Node");
         let node_type = self.get_node_type(id).ok_or(err)?;
@@ -587,8 +431,11 @@ impl VolumeManagerLocal for PipewireManager {
                 }
             }
         } else {
-            // Virtual Targets use pipewire
+            // Virtual Targets use pipewire, for the mute too
             let message = PipewireMessage::SetNodeVolume(id, volume);
+            self.pipewire().send_message(message)?;
+            let muted = self.get_target_mute_state(id).await? == MuteState::Muted;
+            let message = PipewireMessage::SetNodeMute(id, muted);
             self.pipewire().send_message(message)?;
         }
 

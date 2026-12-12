@@ -31,7 +31,7 @@ async fn main() -> Result<()> {
         cli::Commands::Node { command } => handle_node_command(&status, command),
         cli::Commands::Filter { id, command } => handle_filter_command(&status, id, command),
         cli::Commands::App { command } => handle_app_command(&status, command),
-        cli::Commands::Route { command } => handle_route_command(&status, command),
+        cli::Commands::Mix { command } => handle_mix_command(&status, command),
         cli::Commands::Daemon { command } => handle_daemon_command(&status, command),
     });
 
@@ -76,24 +76,27 @@ fn handle_node_command(status: &DaemonStatus, cmd: cli::NodeCommands) -> Result<
                 IdCmd::Rename { name } => APICommand::RenameNode(id, name),
                 IdCmd::SetColour { colour } => APICommand::SetNodeColour(id, colour),
                 IdCmd::Remove => APICommand::RemoveNode(id),
-                IdCmd::SetVolume { mix, volume } => APICommand::SetVolume(id, mix, volume),
-                IdCmd::SetSourceVolumeLinked { linked } => {
-                    APICommand::SetSourceVolumeLinked(id, linked)
+                IdCmd::SetVolume { volume } => {
+                    if is_source(status, id) {
+                        APICommand::SetSourceVolume(id, volume)
+                    } else {
+                        APICommand::SetTargetVolume(id, volume)
+                    }
                 }
-                IdCmd::SetTargetMix { mix } => APICommand::SetTargetMix(id, mix),
+                IdCmd::SetTargetMix { mix } => {
+                    APICommand::SetTargetMix(id, get_mix_id(status, &mix)?)
+                }
                 IdCmd::AddSourceMuteTarget { target } => {
                     APICommand::AddSourceMuteTarget(id, target)
                 }
                 IdCmd::DelSourceMuteTarget { target } => {
                     APICommand::DelSourceMuteTarget(id, target)
                 }
-                IdCmd::AddMuteTargetNode { target, node } => {
-                    let node = get_node_id_by_name(status, &node)?;
-                    APICommand::AddMuteTargetNode(id, target, node)
+                IdCmd::AddMuteTargetMix { target, mix } => {
+                    APICommand::AddMuteTargetMix(id, target, get_mix_id(status, &mix)?)
                 }
-                IdCmd::DelMuteTargetNode { target, node } => {
-                    let node = get_node_id_by_name(status, &node)?;
-                    APICommand::DelMuteTargetNode(id, target, node)
+                IdCmd::DelMuteTargetMix { target, mix } => {
+                    APICommand::DelMuteTargetMix(id, target, get_mix_id(status, &mix)?)
                 }
                 IdCmd::ClearMuteTargetNodes { target } => {
                     APICommand::ClearMuteTargetNodes(id, target)
@@ -203,23 +206,30 @@ fn handle_app_command(status: &DaemonStatus, cmd: cli::AppCommands) -> Result<Da
     Ok(DaemonRequest::Pipewire(api_cmd))
 }
 
-fn handle_route_command(status: &DaemonStatus, cmd: cli::RouteCommands) -> Result<DaemonRequest> {
-    use cli::RouteCommands::*;
+fn handle_mix_command(status: &DaemonStatus, cmd: cli::MixCommands) -> Result<DaemonRequest> {
+    use cli::MixCommands::*;
+    let node = |name: &str| get_node_id_by_name(status, name);
+    let mix = |name: &str| get_mix_id(status, name);
     let api_cmd = match cmd {
-        Set {
+        Create { name } => APICommand::CreateMix(name),
+        Rename { mix: m, name } => APICommand::RenameMix(mix(&m)?, name),
+        Delete { mix: m } => APICommand::DeleteMix(mix(&m)?),
+        AddSend {
             source,
-            target,
-            enabled,
-        } => {
-            let source = get_node_id_by_name(status, &source)?;
-            let target = get_node_id_by_name(status, &target)?;
-            APICommand::SetRoute(source, target, enabled)
-        }
-        Toggle { source, target } => {
-            let source = get_node_id_by_name(status, &source)?;
-            let target = get_node_id_by_name(status, &target)?;
-            APICommand::ToggleRoute(source, target)
-        }
+            mix: m,
+            gain_db,
+        } => APICommand::AddSend(node(&source)?, mix(&m)?, gain_db),
+        RemoveSend { source, mix: m } => APICommand::RemoveSend(node(&source)?, mix(&m)?),
+        SetSendGain {
+            source,
+            mix: m,
+            gain_db,
+        } => APICommand::SetSendGain(node(&source)?, mix(&m)?, gain_db),
+        SetSendMute {
+            source,
+            mix: m,
+            muted,
+        } => APICommand::SetSendMute(node(&source)?, mix(&m)?, muted),
     };
     Ok(DaemonRequest::Pipewire(api_cmd))
 }
@@ -264,4 +274,31 @@ fn get_node_id_by_name(status: &DaemonStatus, name: &str) -> Result<Ulid> {
 
     // This name wasn't found, so return none
     bail!("Node name {} not Found", name);
+}
+
+fn is_source(status: &DaemonStatus, id: Ulid) -> bool {
+    let sources = &status.audio.profile.devices.sources;
+    sources
+        .physical_devices
+        .iter()
+        .any(|d| d.description.id == id)
+        || sources
+            .virtual_devices
+            .iter()
+            .any(|d| d.description.id == id)
+}
+
+/// Finds a mix by its ID, or else by name (the daemon refuses names that
+/// read as an ID, so the two cannot be confused).
+fn get_mix_id(status: &DaemonStatus, name: &str) -> Result<Ulid> {
+    let mixes = &status.audio.profile.mixes;
+    if let Ok(id) = name.parse::<Ulid>()
+        && mixes.iter().any(|m| m.id == id)
+    {
+        return Ok(id);
+    }
+    if let Some(mix) = mixes.iter().find(|m| m.name == name) {
+        return Ok(mix.id);
+    }
+    bail!("Mix {} not Found", name);
 }

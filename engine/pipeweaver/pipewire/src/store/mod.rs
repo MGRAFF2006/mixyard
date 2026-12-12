@@ -22,6 +22,7 @@
 mod defaults;
 mod filters;
 mod links;
+mod matrix;
 mod nodes;
 mod remove;
 mod types;
@@ -32,7 +33,7 @@ pub(crate) mod utils;
 pub(crate) use links::create_port_link;
 pub(crate) use types::TargetType;
 pub use types::{ManagedFilter, ManagedLink, ManagedLinkMap, NodeStoreState, PendingLinkSync};
-pub(crate) use types::{ManagedNode, PortLocation};
+pub(crate) use types::{ManagedNode, PortLocation, PortRef};
 
 use crate::PipewireReceiver;
 use crate::default_device::DefaultDevice;
@@ -65,6 +66,9 @@ pub(crate) struct Store {
     managed_filters: HashMap<Ulid, ManagedFilter>,
     managed_links: HashMap<Ulid, ManagedLink>,
 
+    // The N-mix matrix filter
+    matrix: Option<matrix::ManagedMatrix>,
+
     // These are devices and device nodes not created by us
     pub(crate) unmanaged_devices: HashMap<u32, RegistryDevice>,
     pub(crate) unmanaged_device_nodes: HashMap<u32, RegistryDeviceNode>,
@@ -82,6 +86,12 @@ pub(crate) struct Store {
     // Pending Stuff
     pub(crate) pending_link_syncs: Vec<PendingLinkSync>,
     pub(crate) pending_device_syncs: HashMap<i32, u32>,
+    /// Mixyard: device nodes Mixyard unmuted whose report PipeWire has not
+    /// sent yet, and when the unmute was sent.
+    pub(crate) pending_unmutes: HashMap<u32, std::time::Instant>,
+    /// Mixyard: confirmed links (parent, link) that later entered the error
+    /// state, handled on the next tick rather than inside their own listener.
+    pub(crate) failed_links: Vec<(Ulid, Ulid)>,
 
     callback_tx: mpsc::Sender<PipewireReceiver>,
 }
@@ -101,6 +111,8 @@ impl Store {
             managed_filters: HashMap::new(),
             managed_links: HashMap::new(),
 
+            matrix: None,
+
             unmanaged_devices: HashMap::new(),
             unmanaged_device_nodes: HashMap::new(),
 
@@ -111,6 +123,8 @@ impl Store {
 
             pending_link_syncs: vec![],
             pending_device_syncs: HashMap::new(),
+            pending_unmutes: HashMap::new(),
+            failed_links: vec![],
 
             usable_client_nodes: vec![],
 

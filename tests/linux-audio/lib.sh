@@ -99,9 +99,10 @@ pwh_quiet() {
 }
 
 # play_into NODE WAV: plays WAV into NODE's inputs (explicit links, no
-# WirePlumber policy). Sets PLAY_PID; the stream ends at end of file.
+# WirePlumber policy). Sets PLAY_PID and PLAY_NAME; the stream ends at end of file.
 play_into() {
   local name=harness.play.$RANDOM
+  PLAY_NAME=$name
   pw-play --target 0 -P "{ node.name=$name node.autoconnect=false }" "$2" > "$CASE_OUT/$name.log" 2>&1 &
   PLAY_PID=$!
   wait_node "$name" > /dev/null || fail "player $name did not appear"

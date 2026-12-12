@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Headless audio acceptance suite for the Mixyard engine daemon (engine/pipeweaver).
 #
-# Usage: tests/linux-audio/run.sh --bin DIR [--out DIR] [--seconds N]
+# Usage: tests/linux-audio/run.sh --bin DIR [--out DIR] [--seconds N] [--rate HZ] [--matrix-only]
 #   --bin DIR      directory with mixyard-daemon and mixyard-client (e.g. target/release)
 #   --out DIR      artifact directory (default: ./linux-audio-out)
 #   --seconds N    length of each audio capture (default 3; the nightly run uses more)
+#   --rate HZ      graph rate (default 48000)
+#   --matrix-only  only the mix matrix cases (3-8), e.g. at a second graph rate
 #
 # Runs in a private PipeWire session with fake hardware (session.sh), never in
 # the caller's audio session. The oracles are independent of the daemon: tone
@@ -16,11 +18,15 @@ MIXYARD_HARNESS=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 BIN=""
 CASE_OUT=$PWD/linux-audio-out
 SECONDS_PER_CAPTURE=3
+RATE=48000
+MATRIX_ONLY=0
 while [ $# -gt 0 ]; do
   case $1 in
     --bin) BIN=$(cd "$2" && pwd); shift 2 ;;
     --out) CASE_OUT=$2; shift 2 ;;
     --seconds) SECONDS_PER_CAPTURE=$2; shift 2 ;;
+    --rate) RATE=$2; shift 2 ;;
+    --matrix-only) MATRIX_ONLY=1; shift ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -29,19 +35,19 @@ done
 mkdir -p "$CASE_OUT"
 CASE_OUT=$(cd "$CASE_OUT" && pwd)
 
+export MIXYARD_PW_RATE=$RATE
 source "$MIXYARD_HARNESS/session.sh"
 source "$MIXYARD_HARNESS/lib.sh"
+source "$MIXYARD_HARNESS/matrix.sh"
 
 PORT=6498
 API=http://127.0.0.1:$PORT
 DAEMON_PID=""
-RATE=48000
 CAPTURE_FRAMES=$((SECONDS_PER_CAPTURE * RATE + RATE / 4))
 # Long enough for every capture the players feed plus pauses.
 TONE_SECONDS=$((10 * SECONDS_PER_CAPTURE + 40))
-LOW=300  # Music
-HIGH=1300 # Call
-AMP=0.25
+LOW=300   # fake applications
+AMP=0.1   # every test tone; four of them in one mix stay below full scale
 
 cleanup() {
   local rc=$?
@@ -52,11 +58,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# capture_level NODE NAME --expect ...: record NODE's monitor and measure it.
+capture_level() {
+  local node=$1 name=$2
+  shift 2
+  record_frames "$node" "$CASE_OUT/$name.wav" "$CAPTURE_FRAMES" --monitor || return 1
+  LEVELS_JSON+=("$CASE_OUT/levels-$name.json")
+  pwh_ok levels-$name levels --captured "$CASE_OUT/$name.wav" "$@" --min-seconds "$SECONDS_PER_CAPTURE"
+}
+
 cli() { "$BIN/mixyard-client" "$@" >> "$CASE_OUT/client.log" 2>&1 || fail "mixyard-client $*: $(tail -3 "$CASE_OUT/client.log")"; }
 status_json() { curl -sf "$API/api/get-devices"; }
-# Expected linear gain of a 0-100 volume. Upstream's curve, (v/100)^3.8; this
-# changes when Mixyard's dB gain model lands.
-gain() { python3 -c "print($AMP * ($1 / 100) ** 3.8)"; }
 # node_id NAME: the daemon's ULID for a device created with that name.
 node_id() {
   status_json | python3 -c '
@@ -90,9 +102,9 @@ daemon_start() {
 }
 
 # daemon_stop LABEL: SIGTERM; the daemon must exit by itself with status 0 and
-# remove its IPC socket ($SOCK, set and checked in case 2). A crash would also
-# free its graph objects, so the graph checks after a stop cannot tell a clean
-# shutdown from one. The daemon exits nonzero when its worker, its IPC server
+# remove its IPC socket ($SOCK, set once the session starts). A crash would
+# also free its graph objects, so the graph checks after a stop cannot tell a
+# clean shutdown from one. The daemon exits nonzero when its worker, its IPC server
 # or the audio engine (including its PipeWire threads) fails to stop cleanly.
 # A panic in any other thread fails the stop too: log-panics logs every panic
 # as "panicked at". grep must report "no match" (status 1); a log it cannot
@@ -117,6 +129,8 @@ hw_untouched() {
 }
 
 session_start "$CASE_OUT" || fail "PipeWire session did not start"
+# The daemon's IPC socket (session_start set XDG_RUNTIME_DIR); daemon_stop checks it is gone.
+SOCK=$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket
 fake_hw_start || fail "fake hardware did not start"
 pwh versions | tee "$CASE_OUT/versions.json"
 # Where the fake applications below play: a sink that is neither the default
@@ -129,8 +143,7 @@ app_sink_create
 wait_node harness.app.sink > /dev/null || fail "harness.app.sink did not appear"
 pwh node-names > "$CASE_OUT/baseline-nodes.txt" || fail "no baseline node list"
 
-pwh tone "$CASE_OUT/low.wav" --tone "$LOW=$AMP" --seconds "$TONE_SECONDS" > /dev/null
-pwh tone "$CASE_OUT/high.wav" --tone "$HIGH=$AMP" --seconds "$TONE_SECONDS" > /dev/null
+pwh tone "$CASE_OUT/low.wav" --tone "$LOW=$AMP" --seconds "$TONE_SECONDS" --rate "$RATE" > /dev/null
 pwh_ok metadata-baseline metadata --save "$CASE_OUT/default-metadata-before.json"
 
 # fake_app BINARY NAME: a playback stream into harness.app.sink whose client
@@ -148,6 +161,15 @@ fake_app() {
   pwh link "harness.app.$1" harness.app.sink > "$CASE_OUT/app-$1.link.json" ||
     fail "linking fake $2: $(cat "$CASE_OUT/app-$1.link.json")"
 }
+
+if [ "$MATRIX_ONLY" = 1 ]; then
+  note "matrix cases only, at $RATE Hz"
+  daemon_start matrix
+  matrix_cases
+  daemon_stop matrix-only
+  check "no Mixyard nodes or links after SIGTERM" pwh_ok no-owned-matrix-only assert-no-owned --wait 5
+  exit 0
+fi
 
 # ------------------------------------------------------------------------------
 note "== 1. first start: Mixyard identity, no real devices, defaults untouched"
@@ -197,7 +219,6 @@ check "defaults unchanged and nothing linked to the fake hardware" hw_untouched 
 
 # ------------------------------------------------------------------------------
 note "== 2. control surface: private socket, loopback-only API, Host and Origin checks"
-SOCK=$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket
 check "socket directory is 0700 and ours" test "$(stat -c '%a %u' "$(dirname "$SOCK")")" = "700 $(id -u)"
 check "socket is 0600 and ours" test "$(stat -c '%a %u %F' "$SOCK")" = "600 $(id -u) socket"
 check "client reaches the daemon over the private socket" bash -c '"$1/mixyard-client" --status > /dev/null' _ "$BIN"
@@ -245,134 +266,43 @@ for path in /api/websocket /api/websocket/meter; do
 done
 
 # ------------------------------------------------------------------------------
-note "== 3. known signals at the expected gain, and mix-minus"
-cli node create virtual-source Music
-cli node create virtual-source Call
-cli node create virtual-target Stream
-cli node create virtual-target CallSend
-for n in mixyard_music mixyard_call mixyard_stream mixyard_callsend; do wait_node "$n" > /dev/null || fail "$n did not appear"; done
-# New targets listen to mix A; the CLI rejects setting the mix they already have.
-cli node edit Music set-volume 80 a
-cli node edit Call set-volume 100 a
-cli route set Music Stream true
-cli route set Call Stream true
-cli route set Music CallSend true
-# No Call -> CallSend route (new nodes start unrouted): mix-minus, the call never hears itself.
-sleep 0.5
-# Virtual targets present their output as capture ports flagged port.monitor (hence --monitor).
-play_into mixyard_music "$CASE_OUT/low.wav"
-MUSIC_PLAY=$PLAY_PID
-play_into mixyard_call "$CASE_OUT/high.wav"
-CALL_PLAY=$PLAY_PID
-sleep 0.5
-# capture_mixes: Stream and CallSend recorded at the same time, then measured.
-capture_mixes() {
-  record_start mixyard_stream "$CASE_OUT/stream.wav" --monitor
-  local stream_rec=$REC_PID stream_wav=$REC_WAV
-  record_start mixyard_callsend "$CASE_OUT/callsend.wav" --monitor
-  local callsend_rec=$REC_PID callsend_wav=$REC_WAV
-  REC_PID=$stream_rec REC_WAV=$stream_wav
-  record_stop "$CAPTURE_FRAMES"
-  REC_PID=$callsend_rec REC_WAV=$callsend_wav
-  record_stop "$CAPTURE_FRAMES"
-  # Both captures are analysed, so a mix-minus leak is seen even if Stream fails.
-  local rc=0
-  LEVELS_JSON+=("$CASE_OUT/levels-stream.json")
-  pwh_ok levels-stream levels --captured "$CASE_OUT/stream.wav" \
-    --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)" --min-seconds "$SECONDS_PER_CAPTURE" || rc=1
-  LEVELS_JSON+=("$CASE_OUT/levels-callsend.json")
-  pwh_ok levels-callsend levels --captured "$CASE_OUT/callsend.wav" \
-    --expect "$LOW=$(gain 80)" --expect "$HIGH=0" --min-seconds "$SECONDS_PER_CAPTURE" || rc=1
-  return $rc
-}
-level_check "Stream carries Music at volume 80 and Call at 100; CallSend carries Music and not Call (mix-minus)" capture_mixes
-expect_fail "levels detects a wrong gain" \
-  pwh_quiet negative-wrong-gain levels --captured "$CASE_OUT/stream.wav" --expect "$LOW=$(gain 81)"
-expect_fail "levels detects a tone that should be absent" \
-  pwh_quiet negative-absent-tone levels --captured "$CASE_OUT/stream.wav" --expect "$HIGH=0"
-# Continuity and short faults: a 24-frame gap, a skipped 1024-frame buffer,
-# one second at half gain, another tone mixed in, and 10 ms at 95 % gain all
-# fail.
-pwh_ok gap-wav mutate --captured "$CASE_OUT/stream.wav" --out "$CASE_OUT/stream-gap.wav" \
-  --frame $((RATE + RATE / 2)) --frames 24 --all-channels --value 0
-expect_fail "levels detects a 24-frame silent gap" pwh_quiet negative-gap levels \
-  --captured "$CASE_OUT/stream-gap.wav" --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)"
-pwh_ok skip-wav mutate --captured "$CASE_OUT/stream.wav" --out "$CASE_OUT/stream-skip.wav" \
-  --frame $((RATE + RATE / 2)) --frames 1024 --skip
-expect_fail "levels detects a skipped buffer" pwh_quiet negative-skip levels \
-  --captured "$CASE_OUT/stream-skip.wav" --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)"
-pwh_ok half-wav mutate --captured "$CASE_OUT/stream.wav" --out "$CASE_OUT/stream-half.wav" \
-  --frame $((RATE / 2)) --frames "$RATE" --all-channels --gain 0.5
-expect_fail "levels detects one second at half gain" pwh_quiet negative-half levels \
-  --captured "$CASE_OUT/stream-half.wav" --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)"
-pwh_ok leak-wav mutate --captured "$CASE_OUT/stream.wav" --out "$CASE_OUT/stream-leak.wav" \
-  --frame 0 --frames $((RATE * 1000)) --all-channels --add-tone "700=$(gain 60)"
-expect_fail "levels detects another signal mixed in" pwh_quiet negative-leak levels \
-  --captured "$CASE_OUT/stream-leak.wav" --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)"
-pwh_ok short-wav mutate --captured "$CASE_OUT/stream.wav" --out "$CASE_OUT/stream-short.wav" \
-  --frame $((RATE + RATE / 2)) --frames $((RATE / 100)) --all-channels --gain 0.95
-expect_fail "levels detects 10 ms at 95 % gain" pwh_quiet negative-short levels \
-  --captured "$CASE_OUT/stream-short.wav" --expect "$LOW=$(gain 80)" --expect "$HIGH=$(gain 100)"
-kill "$CALL_PLAY"; wait "$CALL_PLAY" 2> /dev/null || true
-
-# capture_level NODE NAME --expect ...: record NODE's monitor and measure it.
-capture_level() {
-  local node=$1 name=$2
-  shift 2
-  record_frames "$node" "$CASE_OUT/$name.wav" "$CAPTURE_FRAMES" --monitor || return 1
-  LEVELS_JSON+=("$CASE_OUT/levels-$name.json")
-  pwh_ok levels-$name levels --captured "$CASE_OUT/$name.wav" "$@" --min-seconds "$SECONDS_PER_CAPTURE"
-}
+matrix_cases
 
 # ------------------------------------------------------------------------------
-note "== 4. live gain change and mute (exact zeros)"
-cli node edit Music set-volume 50 a
-sleep 0.3
-level_check "volume change to 50 takes effect" capture_level mixyard_stream stream-50 --expect "$LOW=$(gain 50)"
-cli node edit Music add-source-mute-target target-a
-sleep 0.3
-record_frames mixyard_stream "$CASE_OUT/stream-source-muted.wav" "$CAPTURE_FRAMES" --monitor
-check "source mute gives exact zeros" pwh_ok silence-source-mute silence --captured "$CASE_OUT/stream-source-muted.wav" --min-frames $((SECONDS_PER_CAPTURE * RATE))
-cli node edit Music del-source-mute-target target-a
-cli node edit Stream set-target-mute-state muted
-sleep 0.3
-record_frames mixyard_stream "$CASE_OUT/stream-target-muted.wav" "$CAPTURE_FRAMES" --monitor
-check "target mute gives exact zeros" pwh_ok silence-target-mute silence --captured "$CASE_OUT/stream-target-muted.wav" --min-frames $((SECONDS_PER_CAPTURE * RATE))
-cli node edit Stream set-target-mute-state unmuted
-sleep 0.3
-level_check "unmute restores the level" capture_level mixyard_stream stream-unmuted --expect "$LOW=$(gain 50)"
-expect_fail "silence detects sound" pwh_quiet negative-silence silence --captured "$CASE_OUT/stream-unmuted.wav"
-
-# ------------------------------------------------------------------------------
-note "== 5. real devices only on explicit attach; defaults never written"
+note "== 9. real devices only on explicit attach; defaults never written"
 check "defaults unchanged and nothing linked to the fake hardware" hw_untouched before-attach
 cli node create physical-target Speakers
 cli node edit Speakers attach-physical-node "$(pw_id ci_hw_sink)"
-cli route set Music Speakers true
+cli mix add-send Alpha Speakers -6
 sleep 0.5
 # Both channels of a Mixyard node linked into ci_hw_sink (a probe error fails).
 hw_sink_linked() { pwh_ok hw-sink-linked-$1 links --to ci_hw_sink --from-owned --min-count 2; }
 check "explicit attach links Speakers into ci_hw_sink" hw_sink_linked attach
-level_check "attached ci_hw_sink plays Music at volume 50" capture_level ci_hw_sink hw-sink --expect "$LOW=$(gain 50)"
+level_check "attached ci_hw_sink plays Alpha at -6 dB" \
+  capture_level ci_hw_sink hw-sink --rel-tol "$M_TOL" --expect "$M_FREQ_alpha=$(db_gain -6)"
 # An engine reset (as from a buffer-size change) stays in the same session:
-# the attachment must come back.
-MUSIC_SERIAL=$(pw_serial mixyard_music)
-[ -n "$MUSIC_SERIAL" ] || fail "no object.serial for mixyard_music before the reset"
+# the attachment must come back, and so must a desktop mute of a virtual
+# source (its PipeWire node mute): Bravo is muted here, as a volume control
+# would, and must stay silent in every mix after the reset.
+pw-cli set-param "$(pw_id mixyard_bravo)" Props '{ mute: true }' > /dev/null
+sleep 1
+ALPHA_SERIAL=$(pw_serial mixyard_alpha)
+[ -n "$ALPHA_SERIAL" ] || fail "no object.serial for mixyard_alpha before the reset"
 curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio.json"
 check "engine reset accepted" grep -q '"Ok"' "$CASE_OUT/reset-audio.json"
 # The daemon waits 2 s before restarting the engine; allow up to 15 s.
 recreated() {
   local serial
   for _ in $(seq 60); do
-    serial=$(pw_serial mixyard_music)
-    [ -n "$serial" ] && [ "$serial" != "$MUSIC_SERIAL" ] && return 0
+    serial=$(pw_serial mixyard_alpha)
+    [ -n "$serial" ] && [ "$serial" != "$ALPHA_SERIAL" ] && return 0
     sleep 0.25
   done
-  echo "mixyard_music serial before $MUSIC_SERIAL, now ${serial:-none}" >&2
+  echo "mixyard_alpha serial before $ALPHA_SERIAL, now ${serial:-none}" >&2
   return 1
 }
-check "engine reset recreates mixyard_music" recreated
-wait_node mixyard_music > /dev/null || fail "mixyard_music not back after the reset"
+check "engine reset recreates mixyard_alpha" recreated
+wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the reset"
 sleep 1
 check "attachment survives an engine reset" hw_sink_linked reset
 # A second device of the same model (same description, another node name) is
@@ -386,8 +316,27 @@ check "a same-model device is not attached in its twin's place" \
   pwh_ok twin-unlinked links --to ci_hw_sink_twin --expect-count 0
 check "the attached device stays linked" hw_sink_linked twin
 pw-cli destroy "$(pw_id ci_hw_sink_twin)" > /dev/null
+# The reset builds a new matrix; the players' links went with the old nodes.
+m_stop_players
+for src in alpha bravo delta; do
+  play_into "mixyard_$src" "$CASE_OUT/tone-$src.wav"
+  eval "M_PLAY_$src=\$PLAY_PID"
+done
+sleep 0.5
+bravo_muted_after_reset() {
+  m_record_mixes reset-muted mon
+  LEVELS_JSON+=("$CASE_OUT/levels-reset-muted-mon.json")
+  # shellcheck disable=SC2046 # m_expect prints separate arguments
+  pwh_ok levels-reset-muted-mon levels --captured "$CASE_OUT/reset-muted-mon.wav" --rel-tol "$M_TOL" \
+    --floor "$M_FLOOR" --min-seconds "$SECONDS_PER_CAPTURE" $(m_expect mon alpha delta) \
+    --expect "$M_FREQ_bravo=0"
+}
+level_check "after the reset, the desktop-muted Bravo stays silent in Mon" bravo_muted_after_reset
+pw-cli set-param "$(pw_id mixyard_bravo)" Props '{ mute: false }' > /dev/null
+sleep 1
+level_check "after the reset, Mon carries each source at its send level" m_capture_and_check reset mon
 # One attachment of each kind the profile stores: physical target (Speakers),
-# physical source and virtual target.
+# physical source and virtual target (Mon).
 # A microphone feeds its strips through one capture bridge (mixyard.bridge-put/-get).
 # Deleting the only strip that uses it releases the microphone.
 cli node create physical-source MicTmp
@@ -425,11 +374,11 @@ vout_linked() {
     pwh_ok "vout2-$1" links --from mixyard_vout2 --to ci_hw_sink --expect-count 2
 }
 check "each virtual output strip is linked into ci_hw_sink" vout_linked attached
-MUSIC_SERIAL=$(pw_serial mixyard_music)
-[ -n "$MUSIC_SERIAL" ] || fail "no object.serial for mixyard_music before the shared-device reset"
+ALPHA_SERIAL=$(pw_serial mixyard_alpha)
+[ -n "$ALPHA_SERIAL" ] || fail "no object.serial for mixyard_alpha before the shared-device reset"
 curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio-shared.json"
-check "engine reset with shared devices recreates mixyard_music" recreated
-wait_node mixyard_music > /dev/null || fail "mixyard_music not back after the shared-device reset"
+check "engine reset with shared devices recreates mixyard_alpha" recreated
+wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the shared-device reset"
 sleep 1
 check "after the reset the bridge feeds both microphone strips" \
   pwh_ok bridge-two-reset links --from mixyard.bridge-get.ci_hw_source --expect-count 4
@@ -464,11 +413,11 @@ for n in $(seq 0 99); do mkdir "$PROFILE_FILE.tmp-$DAEMON_PID-$n"; done
 cli node edit Mic remove-physical-node 0
 sleep 0.5
 check "detaching Mic releases the microphone" pwh_ok mic-detached links --from ci_hw_source --expect-count 0
-MUSIC_SERIAL=$(pw_serial mixyard_music)
-[ -n "$MUSIC_SERIAL" ] || fail "no object.serial for mixyard_music before the second reset"
+ALPHA_SERIAL=$(pw_serial mixyard_alpha)
+[ -n "$ALPHA_SERIAL" ] || fail "no object.serial for mixyard_alpha before the second reset"
 curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio-2.json"
-check "second engine reset recreates mixyard_music" recreated
-wait_node mixyard_music > /dev/null || fail "mixyard_music not back after the second reset"
+check "second engine reset recreates mixyard_alpha" recreated
+wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the second reset"
 sleep 1
 check "a reset while saving fails does not bring the detached microphone back" \
   pwh_ok mic-detached-after-reset links --from ci_hw_source --expect-count 0
@@ -478,12 +427,12 @@ check "the daemon's saves failed meanwhile (the profile still holds Mic's attach
 check "the second reset keeps Speakers attached" hw_sink_linked reset-2
 for n in $(seq 0 99); do rmdir "$PROFILE_FILE.tmp-$DAEMON_PID-$n"; done
 cli node edit Mic attach-physical-node "$(pw_id ci_hw_source)"
-cli node edit CallSend attach-physical-node "$(pw_id ci_hw_sink)"
-MUSIC_ID=$(node_id Music)
+cli node edit Mon attach-physical-node "$(pw_id ci_hw_sink)"
+ALPHA_ID=$(node_id Alpha)
 curl -s -X POST -H 'Content-Type: application/json' \
-  --data "{\"Pipewire\":{\"SetDefaultOutput\":\"$MUSIC_ID\"}}" "$API/api/command" > "$CASE_OUT/set-default-output.json"
+  --data "{\"Pipewire\":{\"SetDefaultOutput\":\"$ALPHA_ID\"}}" "$API/api/command" > "$CASE_OUT/set-default-output.json"
 check "setting the default output is refused by the gate" grep -q 'disabled in this Mixyard version' "$CASE_OUT/set-default-output.json"
-STREAM_ID=$(node_id Stream)
+STREAM_ID=$(node_id Mon)
 curl -s -X POST -H 'Content-Type: application/json' \
   --data "{\"Pipewire\":{\"SetDefaultInput\":\"$STREAM_ID\"}}" "$API/api/command" > "$CASE_OUT/set-default-input.json"
 check "setting the default input is refused by the gate" grep -q 'disabled in this Mixyard version' "$CASE_OUT/set-default-input.json"
@@ -500,11 +449,11 @@ import json, sys
 d = json.load(open(sys.argv[1]))["audio"]["profile"]["devices"]
 att = [x["description"]["name"] for side in ("sources", "targets") for kind in ("physical_devices", "virtual_devices")
        for x in d[side][kind] if x.get("attached_devices")]
-sys.exit(sorted(att) != ["CallSend", "Mic", "Speakers"])' "$CASE_OUT/attached.status.json"
-kill "$MUSIC_PLAY"; wait "$MUSIC_PLAY" 2> /dev/null || true
+sys.exit(sorted(att) != ["Mic", "Mon", "Speakers"])' "$CASE_OUT/attached.status.json"
+m_stop_players
 
 # ------------------------------------------------------------------------------
-note "== 6. SIGTERM teardown; restart does not re-attach real devices"
+note "== 10. SIGTERM teardown; restart keeps the matrix, does not re-attach real devices"
 daemon_stop first
 check "no Mixyard nodes or links after SIGTERM" pwh_ok no-owned-after-stop assert-no-owned --wait 5
 check "fake hardware unlinked after stop" hw_untouched after-stop
@@ -512,7 +461,7 @@ check "fake hardware unlinked after stop" hw_untouched after-stop
 # the restart checks below must actually clear one. Also make Speakers sync
 # volume and mute with its devices (a profile-only setting) for the detach
 # check after the restart.
-python3 - "$PROFILE_FILE" "$MUSIC_ID" << 'EOF_PY' || fail "could not seed the profile"
+python3 - "$PROFILE_FILE" "$ALPHA_ID" << 'EOF_PY' || fail "could not seed the profile"
 import json, sys
 path, target = sys.argv[1], sys.argv[2]
 with open(path) as f:
@@ -528,7 +477,7 @@ check "the profile holds the seeded assignment before the restart" python3 -c '
 import json, sys
 sys.exit(not json.load(open(sys.argv[1]))["application_mapping"]["Source"].get("firefox"))' "$PROFILE_FILE"
 daemon_start restart
-for n in mixyard_music mixyard_stream; do wait_node "$n" > /dev/null || fail "$n not restored"; done
+for n in mixyard_alpha mixyard_mon; do wait_node "$n" > /dev/null || fail "$n not restored"; done
 status_json > "$CASE_OUT/restart.status.json"
 # The profile on disk must already be cleaned, so that no later reload in
 # this session (an engine retry before PipeWire is ready) can bring the
@@ -540,13 +489,22 @@ d = p["devices"]
 att = [x for side in ("sources", "targets") for kind in ("physical_devices", "virtual_devices")
        for x in d[side][kind] if x.get("attached_devices") or x.get("attached_port_maps")]
 sys.exit(bool(att) or any(p["application_mapping"].values()))' "$PROFILE_FILE"
-check "Speakers, Mic and CallSend kept in the profile without attachments" python3 -c '
+check "Speakers, Mic and Mon kept in the profile without attachments" python3 -c '
 import json, sys
 d = json.load(open(sys.argv[1]))["audio"]["profile"]["devices"]
 names = {x["description"]["name"]: x.get("attached_devices") for side in ("sources", "targets")
          for kind in ("physical_devices", "virtual_devices") for x in d[side][kind]}
-sys.exit(not all(n in names and names[n] == [] for n in ("Speakers", "Mic", "CallSend"))
+sys.exit(not all(n in names and names[n] == [] for n in ("Speakers", "Mic", "Mon"))
          or any(names.values()))' "$CASE_OUT/restart.status.json"
+check "mixes, sends and target mixes survive the restart" python3 -c '
+import json, sys
+def matrix(path):
+    p = json.load(open(path))["audio"]["profile"]
+    targets = sorted((t["description"]["name"], t["mix"]) for kind in ("physical_devices", "virtual_devices")
+                     for t in p["devices"]["targets"][kind])
+    sends = sorted((s["source"], s["mix"], s["gain_db"], s["muted"]) for s in p["sends"])
+    return p["mixes"], sends, targets
+sys.exit(matrix(sys.argv[1]) != matrix(sys.argv[2]))' "$CASE_OUT/attached.status.json" "$CASE_OUT/restart.status.json"
 sleep 1
 check "restart leaves the fake hardware unlinked and defaults unchanged" hw_untouched after-restart
 check "default metadata unchanged after the restart" pwh_ok metadata-restart metadata --expect "$CASE_OUT/default-metadata-before.json"
@@ -561,11 +519,11 @@ sys.exit(not any(x["description"]["name"] == "Speakers" and x["sync_with_devices
 cli node create physical-target Speakers2
 cli node edit Speakers attach-physical-node "$(pw_id ci_hw_sink)"
 cli node edit Speakers2 attach-physical-node "$(pw_id ci_hw_sink)"
-MUSIC_SERIAL=$(pw_serial mixyard_music)
-[ -n "$MUSIC_SERIAL" ] || fail "no object.serial for mixyard_music before the sync reset"
+ALPHA_SERIAL=$(pw_serial mixyard_alpha)
+[ -n "$ALPHA_SERIAL" ] || fail "no object.serial for mixyard_alpha before the sync reset"
 curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio-sync.json"
-check "engine reset with a synced strip recreates mixyard_music" recreated
-wait_node mixyard_music > /dev/null || fail "mixyard_music not back after the sync reset"
+check "engine reset with a synced strip recreates mixyard_alpha" recreated
+wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the sync reset"
 sleep 1
 check "after the reset Speakers and Speakers2 are linked into ci_hw_sink" \
   pwh_ok hw-sink-sync-reset links --to ci_hw_sink --from-owned --expect-count 4
@@ -594,7 +552,7 @@ sleep 0.5
 check "deleting Speakers2 leaves ci_hw_sink unlinked" pwh_ok hw-sink-none links --to ci_hw_sink --expect-count 0
 
 # ------------------------------------------------------------------------------
-note "== 7. no other output: the desktop's fallback ends when a real one returns"
+note "== 11. no other output: the desktop's fallback ends when a real one returns"
 # WirePlumber makes the highest-priority sink the default. Mixyard's sinks have
 # the lowest priority, so with no other sink it may pick one of them (as when
 # the only headphones are unplugged). This case checks what can be observed:
@@ -605,7 +563,7 @@ note "== 7. no other output: the desktop's fallback ends when a real one returns
 # wrote it. That Mixyard writes no default is enforced by its compiled-in gates
 # (ALLOW_DEFAULT_DEVICE_WRITES in pipewire/src/manager.rs,
 # ALLOW_DEFAULT_DEVICE_CHANGES in components/defaults.rs) and checked by the
-# refusal and metadata-unchanged checks in cases 1, 5 and 6; a protocol-level
+# refusal and metadata-unchanged checks in cases 1, 9 and 10; a protocol-level
 # check is follow-up #154.
 # Every change to the default metadata from here until the real sink is back.
 stdbuf -oL pw-metadata -n default -m > "$CASE_OUT/metadata-monitor.log" 2>&1 &

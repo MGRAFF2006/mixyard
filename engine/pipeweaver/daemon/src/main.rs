@@ -26,7 +26,9 @@ use simplelog::{
 use std::env;
 use std::fs::create_dir_all;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{RwLock, broadcast, mpsc, oneshot, watch};
+use tokio::time;
 use tokio::{join, task};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -181,38 +183,70 @@ async fn main() -> Result<()> {
         global_settings.clone(),
     ));
 
+    // Mixyard: SIGTERM is handled from here on, also while the foreground start below waits
+    // for the engine.
+    let runtime = task::spawn(spawn_runtime(shutdown.clone()));
+
     if !args.background {
         let (tx, rx) = oneshot::channel();
         let message = DaemonMessage::RunDaemon(DaemonCommand::OpenInterface, tx);
         let _ = manager_send.send(message).await;
-        let _ = rx.await;
+        // Mixyard: a stop during the start must not wait for an engine that never comes up.
+        let mut stop = shutdown.clone();
+        tokio::select! {
+            _ = rx => {}
+            _ = stop.recv() => {}
+        }
     }
 
     let tray_icon = task::spawn(spawn_tray(shutdown.clone(), manager_send.clone()));
-    let runtime = task::spawn(spawn_runtime(shutdown.clone()));
 
     // Wait for a Shutdown Trigger
     let _ = shutdown.clone().recv().await;
 
-    // Join on the Threads until they all end
-    let (worker, ipc, _, _, _) = join!(
-        task,
-        communications_handle,
-        runtime,
-        tray_icon,
-        http_server.stop(false)
-    );
+    // Join on the Threads until they all end. Mixyard: within a deadline that starts now, so a
+    // worker stuck in a PipeWire request that never returns cannot keep the daemon alive.
+    let joined = time::timeout(SHUTDOWN_DEADLINE, async {
+        join!(
+            task,
+            communications_handle,
+            runtime,
+            tray_icon,
+            http_server.stop(false)
+        )
+    })
+    .await;
+    let Ok((worker, ipc, _, _, _)) = joined else {
+        exit_failed(anyhow!(
+            "the daemon did not stop within {SHUTDOWN_DEADLINE:?}"
+        ));
+    };
 
     // Mixyard: the exit status tells a clean shutdown from a failed one. A worker that refused
     // to start (its profile could not be read or kept), an audio engine that did not stop
     // cleanly, and a worker or IPC server that panicked end the daemon with an error.
     match worker {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => return Err(e),
-        Err(e) => bail!("the primary worker failed: {}", e),
+        // Exit here rather than return: an engine that did not stop may still hold a runtime
+        // thread in a blocking join, and dropping the runtime would wait for it forever.
+        Ok(Err(e)) => exit_failed(e),
+        Err(e) => exit_failed(anyhow!("the primary worker failed: {}", e)),
     }
     if let Err(e) = ipc {
         bail!("the IPC server failed: {}", e);
     }
     Ok(())
+}
+
+/// Mixyard: how long a shutdown may take once signalled. Longer than the worker's own bounded
+/// waits for the engine (sending it Quit, then its stop result: 15 s each).
+const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(35);
+
+/// Mixyard: report `e` as returning it from `main` would, and exit with status 1 at once,
+/// without waiting for runtime threads.
+fn exit_failed(e: anyhow::Error) -> ! {
+    error!("{:#}", e);
+    log::logger().flush();
+    eprintln!("Error: {:?}", e);
+    std::process::exit(1)
 }

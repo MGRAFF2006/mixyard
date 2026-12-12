@@ -1,13 +1,14 @@
 use crate::registry::PipewireRegistry;
 use crate::store::{Store, create_port_link};
+use crate::{DeviceRoute, MediaClass, PWReceiver, PipewireStop};
 use crate::{
-    FilterHandler, FilterProperties, FilterProperty, FilterValue, LinkType, NodeProperties,
-    NodeTarget, PipewireInternalMessage, PipewireReceiver,
+    FilterHandler, FilterProperties, FilterProperty, FilterValue, LinkType, MatrixProperties,
+    MatrixSpec, MatrixSyncRequest, NodeProperties, NodeTarget, PipewireInternalMessage,
+    PipewireReceiver,
 };
-use crate::{MediaClass, PWReceiver};
 use anyhow::Result;
 use anyhow::{anyhow, bail};
-use log::{debug, error, info};
+use log::{debug, error, info, warn};
 use pipewire::core::{CoreRc, Listener};
 use pipewire::keys::MEDIA_CATEGORY;
 use pipewire::properties::properties;
@@ -30,6 +31,10 @@ const ALLOW_STREAM_TARGET_WRITES: bool = false;
 /// The daemon gates its only caller too; this keeps a future caller from writing them.
 const ALLOW_DEFAULT_DEVICE_WRITES: bool = false;
 
+/// How often the main loop services the matrix (frees returned cores,
+/// follows rate changes, retries commands a full ring held back).
+const MATRIX_TICK: Duration = Duration::from_millis(20);
+
 pub(crate) struct FilterData {
     pub callback: Box<dyn FilterHandler>,
 }
@@ -42,6 +47,7 @@ struct PipewireManager {
     mainloop: MainLoopRc,
 
     _core_listener: Option<Listener>,
+    matrix_timer_started: bool,
 }
 
 impl PipewireManager {
@@ -61,6 +67,7 @@ impl PipewireManager {
 
             mainloop,
             _core_listener: None,
+            matrix_timer_started: false,
         }
     }
 
@@ -87,6 +94,8 @@ impl PipewireManager {
                 };
 
                 let mut store_ref = store_rc.borrow_mut();
+                // Mixyard: link failures the link listeners recorded.
+                store_ref.drain_failed_links();
 
                 // Pending Links
                 if let Some(parent) = store_ref.get_pending_link_parent_id_by_seq(seq.raw())
@@ -135,6 +144,42 @@ impl PipewireManager {
             .create_node(&self.core, properties, listener_store)
     }
 
+    pub fn create_matrix(&mut self, props: MatrixProperties) -> Result<()> {
+        let listener_store = Rc::downgrade(&self.store);
+        self.store
+            .borrow_mut()
+            .create_matrix(props, &self.core, listener_store)?;
+
+        if !self.matrix_timer_started {
+            let timer_store = Rc::downgrade(&self.store);
+            let timer = self.mainloop.loop_().add_timer(move |_| {
+                if let Some(store) = timer_store.upgrade()
+                    && let Ok(mut store) = store.try_borrow_mut()
+                {
+                    store.matrix_tick();
+                }
+            });
+            timer.update_timer(Some(MATRIX_TICK), Some(MATRIX_TICK));
+            // Lives as long as the main loop, like the matrix itself.
+            std::mem::forget(timer);
+            self.matrix_timer_started = true;
+        }
+        Ok(())
+    }
+
+    pub fn matrix_sync(
+        &mut self,
+        id: Ulid,
+        request: MatrixSyncRequest,
+        done: Sender<()>,
+    ) -> Result<()> {
+        self.store.borrow_mut().matrix_sync(id, request, done)
+    }
+
+    pub fn matrix_apply(&mut self, id: Ulid, spec: MatrixSpec) -> Result<()> {
+        self.store.borrow_mut().matrix_apply(id, spec)
+    }
+
     pub fn remove_node(&mut self, id: Ulid) -> Result<()> {
         self.store.borrow_mut().managed_node_remove(id);
         Ok(())
@@ -174,7 +219,7 @@ impl PipewireManager {
         &mut self,
         source: LinkType,
         dest: LinkType,
-        sender: Sender<()>,
+        sender: Sender<bool>,
     ) -> Result<()> {
         let listener_store = Rc::downgrade(&self.store);
         self.store.borrow_mut().create_link(
@@ -282,6 +327,14 @@ impl PipewireManager {
     fn set_device_muted(&mut self, id: u32, muted: bool) -> Result<()> {
         self.store.borrow_mut().unmanaged_node_set_mute(id, muted)
     }
+    fn mute_device_if_unmuted(&mut self, id: u32) -> Result<Option<DeviceRoute>> {
+        self.store.borrow_mut().unmanaged_node_mute_if_unmuted(id)
+    }
+    fn release_device_mute(&mut self, id: u32, route: DeviceRoute) -> Result<()> {
+        self.store
+            .borrow_mut()
+            .unmanaged_node_release_mute(id, route)
+    }
 
     fn set_default_device(&mut self, class: MediaClass, node: NodeTarget) -> Result<()> {
         if !ALLOW_DEFAULT_DEVICE_WRITES {
@@ -310,20 +363,20 @@ pub fn run_pw_main_loop(
     pw_rx: PWReceiver,
     start_tx: oneshot::Sender<Result<()>>,
     callback_tx: mpsc::Sender<PipewireReceiver>,
-) {
+) -> PipewireStop {
     debug!("Initialising Pipewire..");
 
     let Ok(mainloop) = MainLoopRc::new(None) else {
         start_tx
             .send(Err(anyhow!("Unable to create MainLoop")))
             .expect("OneShot Channel is broken!");
-        return;
+        return PipewireStop::Unclean;
     };
     let Ok(context) = context::ContextRc::new(&mainloop, None) else {
         start_tx
             .send(Err(anyhow!("Unable to create Context")))
             .expect("OneShot Channel is broken!");
-        return;
+        return PipewireStop::Unclean;
     };
 
     // Now we create a core, and flag it as a manager
@@ -333,7 +386,7 @@ pub fn run_pw_main_loop(
         start_tx
             .send(Err(anyhow!("Unable to Fetch Core from Context")))
             .expect("OneShot Channel is broken!");
-        return;
+        return PipewireStop::Unclean;
     };
 
     let mainloop_error = mainloop.clone();
@@ -368,7 +421,7 @@ pub fn run_pw_main_loop(
         start_tx
             .send(Err(anyhow!("Unable to Fetch Registry from Core")))
             .expect("OneShot Channel is broken!");
-        return;
+        return PipewireStop::Unclean;
     };
 
     let manager = Rc::new(RefCell::new(PipewireManager::new(
@@ -378,6 +431,7 @@ pub fn run_pw_main_loop(
         callback_tx.clone(),
     )));
     PipewireManager::create_core_listener(&manager);
+    let teardown_store = manager.borrow().store.clone();
 
     let receiver_clone = mainloop.clone();
     let _receiver = pw_rx.attach(mainloop.loop_(), {
@@ -399,6 +453,16 @@ pub fn run_pw_main_loop(
                         .borrow_mut()
                         .create_link(source, destination, sender),
                 );
+            }
+
+            PipewireInternalMessage::CreateMatrix(props, result) => {
+                let _ = result.send(manager.borrow_mut().create_matrix(props));
+            }
+            PipewireInternalMessage::MatrixSync(id, request, done, result) => {
+                let _ = result.send(manager.borrow_mut().matrix_sync(id, request, done));
+            }
+            PipewireInternalMessage::MatrixApply(id, spec, result) => {
+                let _ = result.send(manager.borrow_mut().matrix_apply(id, spec));
             }
 
             PipewireInternalMessage::RemoveDeviceNode(id, result) => {
@@ -451,6 +515,12 @@ pub fn run_pw_main_loop(
             PipewireInternalMessage::SetDeviceMute(id, muted, result) => {
                 let _ = result.send(manager.borrow_mut().set_device_muted(id, muted));
             }
+            PipewireInternalMessage::MuteDeviceIfUnmuted(id, sent) => {
+                let _ = sent.send(manager.borrow_mut().mute_device_if_unmuted(id));
+            }
+            PipewireInternalMessage::ReleaseDeviceMute(id, route, result) => {
+                let _ = result.send(manager.borrow_mut().release_device_mute(id, route));
+            }
 
             PipewireInternalMessage::SetDefaultDevice(class, node, result) => {
                 let _ = result.send(manager.borrow_mut().set_default_device(class, node));
@@ -466,7 +536,16 @@ pub fn run_pw_main_loop(
     start_tx.send(Ok(())).expect("OneShot Channel is broken!");
     mainloop.run();
 
+    // Mixyard: tear the matrix down here, where its result can be reported.
+    let stop = if teardown_store.borrow_mut().matrix_close() {
+        PipewireStop::Clean
+    } else {
+        warn!("[PIPEWIRE] The matrix filter did not disconnect cleanly");
+        PipewireStop::Leaked
+    };
+
     let _ = callback_tx.send(PipewireReceiver::Exited);
 
     info!("[PIPEWIRE] Main Loop Terminated");
+    stop
 }

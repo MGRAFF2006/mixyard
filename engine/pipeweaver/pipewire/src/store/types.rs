@@ -126,7 +126,7 @@ pub struct ManagedLink {
 
     pub(crate) links: EnumMap<PortLocation, Option<ManagedLinkMap>>,
 
-    pub(crate) ready_sender: Option<Sender<()>>,
+    pub(crate) ready_sender: Option<Sender<bool>>,
 }
 
 impl ManagedLink {
@@ -156,8 +156,39 @@ pub struct ManagedLinkMap {
     pub(crate) _info_listener: Option<LinkListener>,
 
     /// Internal Port Index Mapping
-    pub(crate) source_port: (u32, u32),
-    pub(crate) destination_port: (u32, u32),
+    pub(crate) source_port: (u32, PortRef),
+    pub(crate) destination_port: (u32, PortRef),
+}
+
+/// How a link names a port of its node. PipeWire's link factory first tries a
+/// number as a *global* id (in 1.0 on any node, in 1.4 on the same node), and
+/// only then as the node's own port id; a port name is looked up among the
+/// node's ports of the link's direction only.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum PortRef {
+    /// A global id, or one of the low node-local ids (0, 1) Pipeweaver's
+    /// filters use, which no port's global id can take.
+    Id(u32),
+    /// A port name unique among the node's ports of that direction.
+    Name(String),
+}
+
+impl PortRef {
+    pub(crate) fn id(&self) -> Option<u32> {
+        match self {
+            PortRef::Id(id) => Some(*id),
+            PortRef::Name(_) => None,
+        }
+    }
+}
+
+impl Display for PortRef {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PortRef::Id(id) => write!(f, "{id}"),
+            PortRef::Name(name) => write!(f, "{name}"),
+        }
+    }
 }
 
 #[derive(Debug, Enum, EnumIter, Copy, Clone, PartialEq)]

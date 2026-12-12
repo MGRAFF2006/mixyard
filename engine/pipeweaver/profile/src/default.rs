@@ -1,10 +1,10 @@
 use crate::{
-    DeviceDescription, Devices, Mix, MuteState, MuteStates, Profile, SourceDevices, TargetDevices,
-    VirtualSourceDevice, VirtualTargetDevice, Volumes,
+    DeviceDescription, Devices, Mix, MuteState, MuteStates, PROFILE_VERSION, Profile,
+    SourceDevices, TargetDevices, VirtualSourceDevice, VirtualTargetDevice,
 };
 use enum_map::enum_map;
 use pipeweaver_shared::{Colour, DeviceType, OrderGroup};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use ulid::Ulid;
 
 impl Profile {
@@ -12,8 +12,10 @@ impl Profile {
         let system_id = Ulid::generate();
         let browser_id = Ulid::generate();
         let chat_mic_id = Ulid::generate();
+        let chat_mic_mix = Ulid::generate();
 
         Self {
+            version: PROFILE_VERSION,
             devices: Devices {
                 sources: SourceDevices {
                     // Mixyard: no physical devices by default. Real microphones and outputs are
@@ -34,13 +36,8 @@ impl Profile {
                                 mute_state: HashSet::new(),
                                 mute_targets: Default::default(),
                             },
-                            volumes: Volumes {
-                                volume: enum_map! {
-                                    Mix::A => 100,
-                                    Mix::B => 100,
-                                },
-                                volumes_linked: Some(1.),
-                            },
+                            volume: 100,
+                            muted: false,
                             filters: vec![],
                         },
                         VirtualSourceDevice {
@@ -57,13 +54,8 @@ impl Profile {
                                 mute_state: HashSet::new(),
                                 mute_targets: Default::default(),
                             },
-                            volumes: Volumes {
-                                volume: enum_map! {
-                                    Mix::A => 100,
-                                    Mix::B => 100,
-                                },
-                                volumes_linked: Some(1.),
-                            },
+                            volume: 100,
+                            muted: false,
                             filters: vec![],
                         },
                     ],
@@ -90,7 +82,7 @@ impl Profile {
                         },
                         mute_state: MuteState::Unmuted,
                         volume: 100,
-                        mix: Mix::A,
+                        mix: chat_mic_mix,
 
                         filters: vec![],
                         attached_devices: Default::default(),
@@ -108,7 +100,13 @@ impl Profile {
                 physical_device_port_maps: Default::default(),
             },
             // Upstream routed the microphone to Chat Mic and System/Browser to Headphones.
-            routes: HashMap::new(),
+            // Mixyard starts with one empty mix for Chat Mic: nothing is heard until
+            // the user adds a send.
+            mixes: vec![Mix {
+                id: chat_mic_mix,
+                name: "Chat Mic".to_string(),
+            }],
+            sends: vec![],
 
             audio_node_quantum: None,
             // Upstream pre-assigned Firefox, Chromium and Chrome to Browser, which moves those
@@ -133,7 +131,13 @@ mod tests {
         let devices = &profile.devices;
         assert!(devices.sources.physical_devices.is_empty());
         assert!(devices.targets.physical_devices.is_empty());
-        assert!(profile.routes.is_empty());
+        assert!(profile.sends.is_empty());
+        assert_eq!(profile.mixes.len(), 1);
+        let target = &devices.targets.virtual_devices[0];
+        assert_eq!(
+            profile.target_mix(target.description.id),
+            Some(profile.mixes[0].id)
+        );
         for mapping in profile.application_mapping.values() {
             assert!(mapping.is_empty(), "{mapping:?}");
         }

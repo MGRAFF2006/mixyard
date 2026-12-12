@@ -34,17 +34,6 @@ pub enum NodeType {
 #[cfg_attr(feature = "enum-map", derive(Enum))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "clap", derive(ValueEnum))]
-pub enum Mix {
-    #[default]
-    A,
-    B,
-}
-
-#[derive(Default, Debug, Copy, Clone, Hash, Eq, PartialEq)]
-#[cfg_attr(feature = "strum", derive(Display, EnumIter))]
-#[cfg_attr(feature = "enum-map", derive(Enum))]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "clap", derive(ValueEnum))]
 pub enum DeviceType {
     #[default]
     Source,
@@ -313,7 +302,8 @@ pub struct FilterConfig {
     pub parameters: Vec<FilterProperty>,
 }
 
-#[derive(Display, Debug, Default, Clone, Serialize, Deserialize, Eq, PartialEq)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize, Eq, PartialEq)]
+#[cfg_attr(feature = "strum", derive(Display))]
 pub enum FilterState {
     Running,
     NotFound,

@@ -5,6 +5,9 @@ use crate::handler::pipewire::components::defaults::DefaultHandlers;
 use crate::handler::pipewire::components::filters::FilterManagement;
 use crate::handler::pipewire::components::links::LinkManagement;
 use crate::handler::pipewire::components::load_profile::LoadProfile;
+use crate::handler::pipewire::components::matrix::{MatrixManagement, MatrixState};
+use crate::handler::pipewire::components::mute::MuteManager;
+pub(crate) use crate::handler::pipewire::components::mute::OwnedDeviceMutes;
 use crate::handler::pipewire::components::physical::PhysicalDevices;
 use crate::handler::pipewire::components::volume::VolumeManager;
 use crate::handler::pipewire::ipc::IPCHandler;
@@ -17,20 +20,20 @@ use pipeweaver_ipc::commands::{
     Application, AudioConfiguration, PWCommandResponse, PhysicalDevice, PhysicalDevicePort,
 };
 use pipeweaver_pipewire::{
-    ApplicationNode, DeviceNode, Direction, MediaClass, NodeTarget, PipewireMessage,
-    PipewireReceiver, PipewireRunner,
+    ApplicationNode, DeviceNode, Direction, LinkType, MediaClass, NodeTarget, PipewireMessage,
+    PipewireReceiver, PipewireRunner, PipewireStop,
 };
 use pipeweaver_profile::Profile;
-use pipeweaver_shared::{AppTarget, DeviceType, FilterConfig, Mix, PortDirection};
+use pipeweaver_shared::{AppTarget, DeviceType, FilterConfig, PortDirection};
 use std::collections::HashMap;
 use std::future::Future;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use strum::IntoEnumIterator;
 use tokio::select;
 use tokio::sync::mpsc::Sender;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{self, JoinHandle};
 use tokio::time::sleep;
 use ulid::Ulid;
 
@@ -77,11 +80,24 @@ pub(crate) struct PipewireManager {
     pub(crate) default_target: Option<NodeTarget>,
 
     pub(crate) profile: Profile,
-    pub(crate) source_map: HashMap<Ulid, EnumMap<Mix, Ulid>>,
+    /// The N-mix matrix filter and its wiring.
+    pub(crate) matrix: MatrixState,
 
     // Maps the connection of a PassThrough filter to a Physical Source id
     pub(crate) physical_source: HashMap<Ulid, Vec<u32>>,
     pub(crate) physical_target: HashMap<Ulid, Vec<u32>>,
+
+    // Devices Mixyard muted because every source they feed is silent; only
+    // these are ever unmuted by Mixyard (see MuteManager::sync_device_mutes).
+    // Shared with the next engine of this daemon session.
+    pub(crate) owned_device_mutes: OwnedDeviceMutes,
+    // Device mute reconciliations held back while a batch runs.
+    pub(crate) device_mute_batch: Option<HashMap<u32, Option<bool>>>,
+    // How many batches are open; the outermost one's end reconciles.
+    pub(crate) device_mute_batch_depth: u32,
+    // The mute Mixyard last sent each device, and when, until PipeWire
+    // reports it back (see MuteManager::device_mute_observed).
+    pub(crate) sent_device_mutes: HashMap<u32, (bool, Instant)>,
 
     // Volume syncs which we're waiting for a response from Pipewire
     pub(crate) pending_volume_syncs: HashMap<u32, u8>,
@@ -131,11 +147,15 @@ impl PipewireManager {
 
             profile: config.profile,
 
-            source_map: HashMap::default(),
+            matrix: MatrixState::new(),
 
             physical_source: HashMap::default(),
             physical_target: HashMap::default(),
 
+            owned_device_mutes: config.owned_device_mutes,
+            device_mute_batch: None,
+            device_mute_batch_depth: 0,
+            sent_device_mutes: HashMap::default(),
             pending_volume_syncs: HashMap::default(),
 
             meter_enabled: false,
@@ -263,9 +283,9 @@ impl PipewireManager {
         }
     }
 
-    /// Runs the engine until it is told to stop. Mixyard: returns false if a thread it ran
-    /// panicked, so the daemon can report a failed shutdown.
-    pub async fn run(&mut self) -> bool {
+    /// Runs the engine until it is told to stop. Mixyard: reports how it stopped (unclean if a
+    /// thread it ran panicked), so the daemon can report a failed shutdown.
+    pub async fn run(&mut self) -> PipewireStop {
         debug!("[Pipewire Runner] Starting Event Loop");
         let (send, recv) = std::sync::mpsc::channel();
         let send_sync = send.clone();
@@ -284,8 +304,10 @@ impl PipewireManager {
         // Spawn up the Sync -> Async task loop
         let receiver = thread::spawn(move || run_receiver_wrapper(recv, send_async, exit_tx));
 
-        // Run up the Pipewire Handler
-        let pipewire = PipewireRunner::new(send.clone());
+        // Run up the Pipewire Handler. Mixyard: this and the joins below block, so they run
+        // off the async workers (`block_in_place`); with a single worker, the signal handler
+        // and the shutdown deadline would otherwise wait behind them.
+        let pipewire = task::block_in_place(|| PipewireRunner::new(send.clone()));
         self.pipewire = match pipewire {
             Ok(pipewire) => Some(pipewire),
             Err(e) => {
@@ -293,7 +315,11 @@ impl PipewireManager {
 
                 // Stop the receiver wrapper
                 let _ = send_sync.send(PipewireReceiver::Quit);
-                return receiver.join().is_ok();
+                return if task::block_in_place(|| receiver.join()).is_ok() {
+                    PipewireStop::Clean
+                } else {
+                    PipewireStop::Unclean
+                };
             }
         };
 
@@ -317,6 +343,10 @@ impl PipewireManager {
         // Pull out the Meter Receiver
         let mut meter_receiver = self.meter_receiver.take().unwrap();
         let mut meter_buffer: Vec<(Ulid, u8)> = Vec::with_capacity(64);
+
+        // Mix meters come from the matrix callback's peak atomics.
+        let mut mix_meter_tick = tokio::time::interval(Duration::from_millis(100));
+        mix_meter_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         let mut pipewire_exited = false;
 
@@ -380,10 +410,21 @@ impl PipewireManager {
                             }
 
                             debug!("Loading Profile, Clock Rate: {:?}", self.clock_rate);
-                            if let Err(e) = guard!(&mut exit_rx, self.load_profile(), pipewire_exited) {
-                                error!("Error Loading Profile: {}", e);
-                            }
+                            // Mixyard: devices are judged for mute sync once every strip is back.
+                            self.begin_device_mute_batch();
+                            let loaded = guard!(&mut exit_rx, self.load_profile(), pipewire_exited);
+                            self.end_device_mute_batch();
                             loaded_profile = true;
+
+                            // Mixyard: without its matrix (or with a half-built graph) the
+                            // engine would run silent. Stop without reporting ready: the
+                            // primary worker restarts it after its back-off, from the
+                            // session's profile, which this attempt has not touched.
+                            if let Err(e) = loaded {
+                                error!("Error Loading Profile, restarting the engine: {}", e);
+                                self.ready_sender.take();
+                                break;
+                            }
 
                             // Let the primary worker know we're ready
                             let _ = self
@@ -391,7 +432,6 @@ impl PipewireManager {
                                 .take()
                                 .expect("Ready Sender Missing")
                                 .send(());
-
                             continue;
                         }
                     } else if !loaded_profile {
@@ -504,6 +544,7 @@ impl PipewireManager {
                             let _ = self.worker_sender.send(TransientChange).await;
                         }
                         PipewireReceiver::DeviceMuteChanged(id, muted) => {
+                            self.device_mute_observed(id, muted);
                             if let Some(node) = self.device_nodes.get_mut(&id) {
                                 node.muted = muted;
                             }
@@ -521,6 +562,9 @@ impl PipewireManager {
                         }
                         PipewireReceiver::DeviceRemoved(id) => {
                             debug!("Device Removed: {}", id);
+                            // Mixyard: PipeWire may reuse the id for another device.
+                            self.owned_device_mutes.remove(id);
+                            self.sent_device_mutes.remove(&id);
                             if let Some(node) = self.device_nodes.remove(&id) {
                                 match node.node_class {
                                     MediaClass::Source => {
@@ -682,12 +726,32 @@ impl PipewireManager {
                                 break;
                             }
 
-                            if let Err(e) = guard!(
-                                &mut exit_rx,
-                                self.link_create_type_to_type(source, target),
-                                pipewire_exited
-                            ) {
-                                warn!("Unable to reestablish link: {}", e);
+                            // The wiring may have moved on while we waited (a
+                            // target switched mixes); don't bring an old route back.
+                            if !self.matrix_link_wanted(&source, &target) {
+                                debug!("Dropped link is no longer wanted, not reestablishing");
+                                continue;
+                            }
+
+                            // Mixyard: a matrix link carries a whole source or
+                            // mix; it is re-created checked, with retries.
+                            let matrix = matches!(source, LinkType::Matrix(..))
+                                || matches!(target, LinkType::Matrix(..));
+                            let result = if matrix {
+                                guard!(
+                                    &mut exit_rx,
+                                    self.matrix_link_repair(source, target),
+                                    pipewire_exited
+                                )
+                            } else {
+                                guard!(
+                                    &mut exit_rx,
+                                    self.link_create_type_to_type(source, target),
+                                    pipewire_exited
+                                )
+                            };
+                            if let Err(e) = result {
+                                error!("Unable to reestablish link: {}", e);
                             }
                         }
                         PipewireReceiver::ApplicationAdded(node) => {
@@ -824,6 +888,11 @@ impl PipewireManager {
                         }
                     }
                 }
+                _ = mix_meter_tick.tick(), if self.meter_enabled && loaded_profile => {
+                    for (id, percent) in self.matrix_meters() {
+                        let _ = self.meter_broadcast.send(MeterEvent { id, percent });
+                    }
+                }
                 result = meter_receiver.recv_many(&mut meter_buffer, 64) => {
                     if result > 0 {
                         for (id, percent) in meter_buffer.drain(..result) {
@@ -841,8 +910,8 @@ impl PipewireManager {
             .pipewire()
             .send_message(PipewireMessage::Quit(!pipewire_exited));
         let pipewire_stopped = match self.pipewire.take() {
-            Some(runtime) => runtime.stop(),
-            None => true,
+            Some(runtime) => task::block_in_place(|| runtime.stop()),
+            None => PipewireStop::Clean,
         };
 
         info!("[Manager] Stopping Message Wrapper");
@@ -851,12 +920,16 @@ impl PipewireManager {
         recv_async.close();
 
         let _ = send_sync.send(PipewireReceiver::Quit);
-        let wrapper_stopped = receiver.join().is_ok();
+        let wrapper_stopped = task::block_in_place(|| receiver.join()).is_ok();
 
         let _ = self.worker_sender.send(ManagerStopped).await;
 
         info!("[Manager] Stopped");
-        pipewire_stopped && wrapper_stopped
+        if wrapper_stopped {
+            pipewire_stopped
+        } else {
+            pipewire_stopped.max(PipewireStop::Unclean)
+        }
     }
 }
 
@@ -884,14 +957,16 @@ pub fn run_receiver_wrapper(
     info!("[MessageWrapper] Stopped");
 }
 
-/// Sends `true` on `stopped` once the engine has stopped cleanly, `false` if one of its
-/// threads panicked; a panic here drops `stopped` without sending.
-pub async fn run_pipewire_manager(config: PipewireManagerConfig, stopped: oneshot::Sender<bool>) {
+/// Sends how the engine stopped on `stopped`; a panic here drops `stopped` without sending.
+pub async fn run_pipewire_manager(
+    config: PipewireManagerConfig,
+    stopped: oneshot::Sender<PipewireStop>,
+) {
     let mut manager = PipewireManager::new(config);
-    let clean = manager.run().await;
+    let stop = manager.run().await;
 
     drop(manager);
-    let _ = stopped.send(clean);
+    let _ = stopped.send(stop);
 }
 
 pub(crate) struct PipewireManagerConfig {
@@ -903,4 +978,7 @@ pub(crate) struct PipewireManagerConfig {
     pub(crate) meter_sender: broadcast::Sender<MeterEvent>,
 
     pub(crate) ready_sender: Option<oneshot::Sender<()>>,
+
+    /// Mixyard: device mutes Mixyard set, kept across engine resets.
+    pub(crate) owned_device_mutes: OwnedDeviceMutes,
 }

@@ -1,6 +1,7 @@
 <script>
 import PopupBox from "@/views/desktop/inputs/PopupBox.vue";
-import {get_device_by_id, getFullTargetList} from "@/app/util.js";
+import {get_device_by_id} from "@/app/util.js";
+import {store} from "@/app/store.js";
 import {websocket} from "@/app/sockets.js";
 
 export default {
@@ -15,7 +16,9 @@ export default {
   },
 
   methods: {
-    getFullTargetList,
+    getMixes() {
+      return store.getProfile().mixes || [];
+    },
 
     show(e) {
       this.$refs.popup.showDialog(e, this.id)
@@ -48,10 +51,11 @@ export default {
     },
 
     toggleMuteToTarget(id) {
-      // AddMuteTargetNode(Ulid, MuteTarget, Ulid),
-      // DelMuteTargetNode(Ulid, MuteTarget, Ulid),
+      // A mute button silences this source in every mix, or only in the listed mixes.
+      // AddMuteTargetMix(Ulid, MuteTarget, Ulid),
+      // DelMuteTargetMix(Ulid, MuteTarget, Ulid),
 
-      let command_name = !this.isMutedTo(id) ? "AddMuteTargetNode" : "DelMuteTargetNode";
+      let command_name = !this.isMutedTo(id) ? "AddMuteTargetMix" : "DelMuteTargetMix";
       let command = {
         [command_name]: [this.getId(), this.target, id]
       }
@@ -74,12 +78,12 @@ export default {
       <span>Mute to All</span>
     </div>
     <div class="separator"/>
-    <div v-for="target of getFullTargetList(true)" class="entry"
-         @click="toggleMuteToTarget(target.id)">
+    <div v-for="mix of getMixes()" :key="mix.id" class="entry"
+         @click="toggleMuteToTarget(mix.id)">
         <span class="selected">
-          <font-awesome-icon v-if="isMutedTo(target.id)" :icon="['fas', 'check']"/>
+          <font-awesome-icon v-if="isMutedTo(mix.id)" :icon="['fas', 'check']"/>
         </span>
-      <span class="title">Mute to {{ target.name }}</span>
+      <span class="title">Mute in {{ mix.name }}</span>
     </div>
   </PopupBox>
 </template>

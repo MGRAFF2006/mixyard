@@ -1,13 +1,13 @@
 <script setup>
 
-import Router from "@/views/desktop/routing/Router.vue";
+import MatrixGrid from "@/views/desktop/matrix/MatrixGrid.vue";
 import Mixer from "@/views/Mixer.vue";
 import ApplicationsList from "@/views/desktop/applications/ApplicationsList.vue";
 import {nextTick, ref} from "vue";
 import Settings from "@/views/Settings.vue";
 import PhysicalDevices from "@/views/desktop/devices/PhysicalDevices.vue";
 
-const activeTab = ref('router');
+const activeTab = ref('matrix');
 
 async function switchTab(tab) {
   activeTab.value = tab;
@@ -27,8 +27,8 @@ async function switchTab(tab) {
     </div>
     <div class="routing">
       <div class="tabs">
-        <button :class="['tab', { active: activeTab === 'router' }]" @click="switchTab('router')">
-          Routing
+        <button :class="['tab', { active: activeTab === 'matrix' }]" @click="switchTab('matrix')">
+          Mixes
         </button>
         <button :class="['tab', { active: activeTab === 'apps' }]" @click="switchTab('apps')">
           Applications
@@ -42,7 +42,7 @@ async function switchTab(tab) {
         </button>
       </div>
       <div class="tab-content">
-        <Router v-if="activeTab === 'router'"/>
+        <MatrixGrid v-if="activeTab === 'matrix'"/>
         <ApplicationsList v-if="activeTab === 'apps'"/>
         <PhysicalDevices v-if="activeTab === 'devices'"/>
         <Settings v-if="activeTab === 'settings'"/>

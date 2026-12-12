@@ -29,11 +29,30 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       engine reset or when it returns (upstream reattached only the first);
       the suite checks the reset.
 - [x] Headless audio suite on every pull request, on PipeWire 1.0 and 1.4:
-      gain, mute, mix-minus, live control, explicit attach, hardware left
+      mix levels, mute, mix-minus, live control, explicit attach, hardware left
       untouched, and clean teardown after SIGTERM.
-- [ ] Real-time-safe audio callback: no allocation, locks or blocking sends.
+- [x] Mix matrix: up to 32 mixes from up to 64 sources in one engine filter
+      ([decision](foundation-decision.md#mix-matrix-one-engine-filter-for-all-mixes-2026-12-11)).
+      Sends from −90 to +12 dB with a 10 ms ramp; absent sends give
+      mix-minus; per-mix meters warn above full scale. A/B profiles migrate
+      once, with a backup. Tested at 48 and 44.1 kHz.
+- [ ] Mix management in the UI (create, rename, delete mixes) and sends on
+      faders. The CLI and API have mix management already. Until then, a mix
+      created for a target outlives it, so after 32 targets in total new
+      outputs fail until `mixyard-client mix delete` removes unused mixes.
+- [ ] Switching the mix a target plays, and adding the first effect to a
+      source or target, with a fade, not a cut.
+- [ ] Real-time-safe audio callbacks: no allocation, locks or blocking sends.
+      The mix matrix's callback is, and it never gets a port while it runs;
+      Pipeweaver's per-source filters and meter are not. Pipeweaver's other
+      filters free their process callback before disconnecting the filter
+      (the matrix disconnects first), and queue an output buffer every cycle
+      even while the last one is unconsumed, which can leave a port a quantum
+      late for good (the matrix skips such a port; see "Output buffers" in
+      the foundation decision).
 - [ ] Soak test: 30–60 minutes with bounded xruns and memory.
-- [ ] Source loss gives silence and leaves no nodes or links behind.
+- [ ] Source loss gives silence and leaves no nodes or links behind. (Done:
+      removing a source leaves the other sources in every mix untouched.)
 - [ ] Microphone consent and output arming, both forgotten on restart. This
       also closes the detach race in
       [#153](https://github.com/MGRAFF2006/mixyard/issues/153): a dropped link
@@ -45,11 +64,11 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
 - [ ] Moving applications into Mixyard devices from Mixyard's UI, without
       leaving targets that WirePlumber restores after Mixyard restarts.
 - [ ] No Mixyard sink as the fallback default while no other output exists
-      (accepted for 0.1; suite case 7 checks that Mixyard writes no default and
-      a real sink wins back). Investigate a WirePlumber policy snippet or other
-      priority settings; the sinks stay visible in sound settings.
-- [ ] More than two mixes.
-- [ ] Finer gain with smoothing, including boost.
+      (accepted for 0.1; suite case 11 checks the fallback and that a real sink
+      wins back; the compiled-in gates and cases 1, 9 and 10 check that Mixyard
+      writes no default, #155; a protocol-level check is #154). Investigate a
+      WirePlumber policy snippet or other priority settings; the sinks stay
+      visible in sound settings.
 - [ ] Access token for the control API, so other local users cannot use it.
 - [ ] Newest PipeWire release added to the audio suite.
 - [ ] Retire the old Linux adapter (`adapters/linux`), the engine C ABI

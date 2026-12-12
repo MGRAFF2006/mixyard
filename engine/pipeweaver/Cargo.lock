@@ -2016,6 +2016,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mixyard"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mixyard-client"
 version = "0.1.0"
 dependencies = [
@@ -2092,12 +2100,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "mixyard-engine-matrix"
+version = "0.1.0"
+dependencies = [
+ "mixyard",
+ "rtrb",
+]
+
+[[package]]
 name = "mixyard-engine-pipewire"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "enum-map",
  "log",
+ "mixyard-engine-matrix",
  "mixyard-engine-shared",
  "oneshot",
  "parking_lot",
@@ -2115,6 +2132,7 @@ dependencies = [
  "enum-map",
  "mixyard-engine-shared",
  "serde",
+ "serde_json",
  "ulid",
 ]
 
@@ -2585,6 +2603,12 @@ name = "rt-ring"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fde851f93d4d9fd935a9b4b8172f805e6545646fee582f6dee15e6ba02d212c8"
+
+[[package]]
+name = "rtrb"
+version = "0.3.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "342e1478a6e1c839e7405033eabfdc954d4d5dabd39f34e83420a43a95acfb04"
 
 [[package]]
 name = "rubato"

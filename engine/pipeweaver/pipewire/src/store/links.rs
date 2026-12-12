@@ -4,7 +4,7 @@
 //! the managed link ready, so most of this module is bookkeeping around
 //! `pending_link_syncs` until that's true.
 
-use super::{ManagedLink, ManagedLinkMap, PendingLinkSync, PortLocation, Store};
+use super::{ManagedLink, ManagedLinkMap, PendingLinkSync, PortLocation, PortRef, Store};
 use crate::{Direction, LinkType, PipewireReceiver};
 use anyhow::{Result, anyhow, bail};
 use log::{debug, error, warn};
@@ -19,8 +19,8 @@ use pipewire::properties::properties;
 use pipewire::proxy::ProxyT;
 use pipewire::registry::RegistryRc;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
-use std::rc::Weak;
+use std::collections::{HashMap, HashSet};
+use std::rc::{Rc, Weak};
 use std::str::FromStr;
 use strum::IntoEnumIterator;
 use ulid::Ulid;
@@ -47,7 +47,7 @@ impl Store {
         registry: &RegistryRc,
         source: LinkType,
         dest: LinkType,
-        sender: Sender<()>,
+        sender: Sender<bool>,
         listener_store: Weak<RefCell<Store>>,
     ) -> Result<()> {
         // Fetch the details of the links that need creating
@@ -74,7 +74,7 @@ impl Store {
         &mut self,
         source: LinkType,
         dest: LinkType,
-        sender: Sender<()>,
+        sender: Sender<bool>,
         registry: &RegistryRc,
     ) -> Result<ManagedLink> {
         // First, check if a managed link already exists and remove it
@@ -87,7 +87,7 @@ impl Store {
         for port in PortLocation::iter() {
             let (_, src_index) = self.get_port(&source, Direction::Out, port)?;
             let (_, tgt_index) = self.get_port(&dest, Direction::In, port)?;
-            port_pairs.push((src_index, tgt_index));
+            port_pairs.push((src_index.id(), tgt_index.id()));
         }
 
         // Find and destroy any unmanaged links between these exact ports
@@ -96,7 +96,7 @@ impl Store {
             .iter()
             .filter_map(|(id, link)| {
                 let should_remove = port_pairs.iter().any(|(out_port, in_port)| {
-                    link.output_port == *out_port && link.input_port == *in_port
+                    Some(link.output_port) == *out_port && Some(link.input_port) == *in_port
                 });
                 if should_remove { Some(*id) } else { None }
             })
@@ -156,7 +156,7 @@ impl Store {
         link: &LinkType,
         direction: Direction,
         location: PortLocation,
-    ) -> Result<(u32, u32)> {
+    ) -> Result<(u32, PortRef)> {
         // Ok, simple enough, pull out the relevant type, and get the port at location
         match link {
             LinkType::Node(id) => {
@@ -167,7 +167,7 @@ impl Store {
                 let id = node.pw_id.unwrap();
                 let port = node.port_map[location].unwrap();
 
-                Ok((id, port))
+                Ok((id, PortRef::Id(port)))
             }
             LinkType::Filter(id) => {
                 let filter = self.managed_filter_get(*id).unwrap();
@@ -175,8 +175,9 @@ impl Store {
                 let id = filter.pw_id.unwrap();
                 let port = filter.port_map[direction][location];
 
-                Ok((id, port))
+                Ok((id, PortRef::Id(port)))
             }
+            LinkType::Matrix(id, slot) => self.matrix_port(*id, *slot, direction, location),
             LinkType::UnmanagedNode(id, port_map) => {
                 let node = self
                     .unmanaged_device_node_get(*id)
@@ -193,7 +194,7 @@ impl Store {
 
                     for (index, port) in ports.iter() {
                         if port.channel == *find {
-                            return Ok((*id, *index));
+                            return Ok((*id, PortRef::Id(*index)));
                         }
                     }
 
@@ -204,7 +205,7 @@ impl Store {
                 if ports.iter().count() == 1
                     && let Some(index) = ports.keys().next()
                 {
-                    return Ok((*id, *index));
+                    return Ok((*id, PortRef::Id(*index)));
                 }
 
                 // Iterate over the ports, try and find the location
@@ -212,7 +213,7 @@ impl Store {
                     if let Ok(port_location) = PortLocation::from_str(&port.channel)
                         && port_location == location
                     {
-                        return Ok((*id, *index));
+                        return Ok((*id, PortRef::Id(*index)));
                     }
                 }
 
@@ -311,12 +312,38 @@ impl Store {
 
     pub fn managed_link_remove(&mut self, source: &LinkType, destination: &LinkType) {
         self.managed_links
-            .retain(|_, link| link.source != *source || link.destination != *destination)
+            .retain(|_, link| link.source != *source || link.destination != *destination);
+        self.pending_link_cancel(|group| {
+            group.source == *source && group.destination == *destination
+        });
     }
 
     pub fn managed_link_remove_for_type(&mut self, id: LinkType) {
         self.managed_links
             .retain(|_, link| link.source != id && link.destination != id);
+        self.pending_link_cancel(|group| group.source == id || group.destination == id);
+    }
+
+    /// Mixyard: drop link groups still being created, so one that completes
+    /// late (after its caller gave up and rolled back) cannot come back.
+    /// Dropping a group destroys the port links it created; its sender reports
+    /// failure.
+    fn pending_link_cancel(&mut self, cancel: impl Fn(&ManagedLink) -> bool) {
+        let mut kept = Vec::with_capacity(self.pending_link_syncs.len());
+        for pending in self.pending_link_syncs.drain(..) {
+            if !cancel(&pending.group) {
+                kept.push(pending);
+                continue;
+            }
+            debug!(
+                "Cancelled link {:?} to {:?} while it was created",
+                pending.group.source, pending.group.destination
+            );
+            if let Some(sender) = pending.group.ready_sender {
+                let _ = sender.send(false);
+            }
+        }
+        self.pending_link_syncs = kept;
     }
 
     pub fn managed_link_bound(&mut self, id: Ulid, link_id: Ulid, pw_id: u32) {
@@ -327,6 +354,8 @@ impl Store {
             .find(|p| p.parent_id == id)
         {
             pending.bound_ids.insert(link_id, pw_id);
+            // Mixyard: announced before it was bound, it was taken for someone else's link.
+            self.unmanaged_links.remove(&pw_id);
             return;
         }
 
@@ -354,7 +383,7 @@ impl Store {
             let pending = self.pending_link_syncs.remove(idx);
             warn!("Link creation failed while pending: {}", link_id);
             if let Some(sender) = pending.group.ready_sender {
-                let _ = sender.send(());
+                let _ = sender.send(false);
             }
             return;
         }
@@ -371,7 +400,7 @@ impl Store {
 
             if let Some(sender) = link.ready_sender.take() {
                 warn!("Link creation failed for parent {}", parent_id);
-                let _ = sender.send(());
+                let _ = sender.send(false);
             } else {
                 warn!("Link creation failed for parent {}", parent_id);
                 if let Some(link) = self.managed_links.remove(&parent_id) {
@@ -384,7 +413,48 @@ impl Store {
         }
     }
 
+    /// Mixyard: handle the link failures the link listeners recorded. A
+    /// listener cannot do it itself: dropping the failed group would free the
+    /// listener while it runs. Runs from the core's done event and the matrix
+    /// tick; each group fails once per drain, however many of its links
+    /// reported.
+    pub fn drain_failed_links(&mut self) {
+        let mut seen = HashSet::new();
+        for (parent, link) in std::mem::take(&mut self.failed_links) {
+            if seen.insert(parent) {
+                self.managed_link_error(parent, link);
+            }
+        }
+    }
+
+    /// Mixyard: a port link (PipeWire id `pw_id`) of a group still being
+    /// created went away. The group fails, through the same drain as a link
+    /// error, so a stereo group can never be confirmed with one side missing.
+    /// Whether `pw_id` was such a link.
+    pub fn pending_link_removed(&mut self, pw_id: u32) -> bool {
+        let found = self.pending_link_syncs.iter().find_map(|pending| {
+            pending
+                .bound_ids
+                .iter()
+                .find(|&(_, &bound)| bound == pw_id)
+                .map(|(&link, _)| (pending.parent_id, link))
+        });
+        if let Some(failed) = found {
+            warn!(
+                "[Link {}:{}] Removed while its group was created",
+                failed.0, failed.1
+            );
+            self.failed_links.push(failed);
+        }
+        found.is_some()
+    }
+
     pub fn managed_link_ready_check(&mut self, id: Ulid) {
+        // Mixyard: a group with a recorded, not yet handled failure is never
+        // confirmed; the drain reports it as failed.
+        if self.failed_links.iter().any(|(parent, _)| *parent == id) {
+            return;
+        }
         if let Some(link) = self.managed_links.get_mut(&id) {
             if link.ready_sender.is_none() {
                 return;
@@ -402,8 +472,17 @@ impl Store {
 
             // Ok, we get here, we're ready
             let sender = link.ready_sender.take();
-            let _ = sender.unwrap().send(());
+            let _ = sender.unwrap().send(true);
         }
+    }
+}
+
+/// Record a failed link for [`Store::drain_failed_links`] and ask the core for
+/// a done event to drain it soon.
+fn record_link_failure(store: &Rc<RefCell<Store>>, core: &CoreRc, parent: Ulid, link: Ulid) {
+    store.borrow_mut().failed_links.push((parent, link));
+    if let Err(e) = core.sync(0) {
+        warn!("[Link {parent}:{link}] No core sync for the failure, the next tick handles it: {e}");
     }
 }
 
@@ -414,8 +493,8 @@ pub(crate) fn create_port_link(
     listener_store: Weak<RefCell<Store>>,
 ) -> Result<()> {
     let id = map.internal_id;
-    let (src_node, src_port) = map.source_port;
-    let (dest_node, dest_port) = map.destination_port;
+    let (src_node, src_port) = map.source_port.clone();
+    let (dest_node, dest_port) = map.destination_port.clone();
 
     let listener_info_store = listener_store;
     let link = core
@@ -434,6 +513,11 @@ pub(crate) fn create_port_link(
 
     let listener_bound_store = listener_info_store.clone();
     let listener_error_store = listener_info_store.clone();
+    let listener_error_core = core.clone();
+    // Shared by both listeners, so a link that reports its failure twice (a
+    // proxy error and an Error state) is recorded once.
+    let error_reported = Rc::new(Cell::new(false));
+    let proxy_error_reported = error_reported.clone();
     let proxy_listener = link
         .upcast_ref()
         .add_listener_local()
@@ -452,9 +536,13 @@ pub(crate) fn create_port_link(
                 res,
                 message
             );
-            // Notify the store about the error so the sender doesn't hang
-            if let Some(store) = listener_error_store.upgrade() {
-                store.borrow_mut().managed_link_error(parent_id, id);
+            // Notify the store about the error so the sender doesn't hang.
+            // Mixyard: recorded and handled from the next core done event:
+            // handling it here would drop this listener while it runs.
+            if !proxy_error_reported.replace(true)
+                && let Some(store) = listener_error_store.upgrade()
+            {
+                record_link_failure(&store, &listener_error_core, parent_id, id);
             }
         })
         .register();
@@ -462,10 +550,27 @@ pub(crate) fn create_port_link(
     let listener_done_store = listener_info_store.clone();
     let listener_done_core = core.clone();
     let state_done = Cell::new(false);
+    let listener_fail_core = core.clone();
+    let listener_state_store = listener_info_store.clone();
     let link_listener = link
         .add_listener_local()
         .info(move |info| {
             if info.change_mask().contains(LinkChangeMask::STATE) {
+                // Mixyard: a link that failed reports it now, instead of the
+                // caller waiting for its timeout; one that fails later, after
+                // it was confirmed, is dropped like a removed link (and the
+                // matrix wiring repairs it).
+                if let LinkState::Error(e) = info.state() {
+                    state_done.set(true);
+                    if error_reported.replace(true) {
+                        return;
+                    }
+                    warn!("[Link {}:{}] Link failed: {}", parent_id, id, e);
+                    if let Some(store) = listener_state_store.upgrade() {
+                        record_link_failure(&store, &listener_fail_core, parent_id, id);
+                    }
+                    return;
+                }
                 if state_done.get() {
                     return;
                 }
@@ -480,7 +585,6 @@ pub(crate) fn create_port_link(
                     }
                 }
             }
-            //if matches!(info.state(), LinkState::Error(e) | LinkState::Unlinked) {}
         })
         .register();
 

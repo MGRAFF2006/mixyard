@@ -1,0 +1,250 @@
+{
+  "devices": {
+    "sources": {
+      "physical_devices": [
+        {
+          "description": {
+            "id": "01J000000000000000000000A1",
+            "name": "Mic",
+            "colour": {
+              "red": 10,
+              "green": 20,
+              "blue": 30
+            }
+          },
+          "mute_states": {
+            "mute_state": [
+              "TargetB"
+            ],
+            "mute_targets": {
+              "TargetA": [],
+              "TargetB": [
+                "01J000000000000000000000Z9"
+              ]
+            }
+          },
+          "volumes": {
+            "volume": {
+              "A": 80,
+              "B": 80
+            },
+            "volumes_linked": 1.0
+          },
+          "filters": [],
+          "attached_devices": [
+            {
+              "name": "alsa_input.usb",
+              "description": "USB Mic"
+            }
+          ],
+          "sync_with_devices": false,
+          "attached_port_maps": []
+        }
+      ],
+      "virtual_devices": [
+        {
+          "description": {
+            "id": "01J000000000000000000000A2",
+            "name": "System",
+            "colour": {
+              "red": 10,
+              "green": 20,
+              "blue": 30
+            }
+          },
+          "mute_states": {
+            "mute_state": [],
+            "mute_targets": {
+              "TargetA": [],
+              "TargetB": []
+            }
+          },
+          "volumes": {
+            "volume": {
+              "A": 100,
+              "B": 50
+            },
+            "volumes_linked": 1.0
+          },
+          "filters": []
+        },
+        {
+          "description": {
+            "id": "01J000000000000000000000A3",
+            "name": "Browser",
+            "colour": {
+              "red": 10,
+              "green": 20,
+              "blue": 30
+            }
+          },
+          "mute_states": {
+            "mute_state": [
+              "TargetA"
+            ],
+            "mute_targets": {
+              "TargetA": [
+                "01J000000000000000000000B4"
+              ],
+              "TargetB": []
+            }
+          },
+          "volumes": {
+            "volume": {
+              "A": 0,
+              "B": 100
+            },
+            "volumes_linked": null
+          },
+          "filters": []
+        }
+      ],
+      "device_order": {
+        "Default": [
+          "01J000000000000000000000A1",
+          "01J000000000000000000000A2",
+          "01J000000000000000000000A3"
+        ],
+        "Pinned": [],
+        "Hidden": []
+      }
+    },
+    "targets": {
+      "physical_devices": [
+        {
+          "description": {
+            "id": "01J000000000000000000000B1",
+            "name": "Headphones",
+            "colour": {
+              "red": 10,
+              "green": 20,
+              "blue": 30
+            }
+          },
+          "mute_state": "Unmuted",
+          "volume": 100,
+          "mix": "A",
+          "filters": [],
+          "attached_devices": [],
+          "sync_with_devices": false,
+          "attached_port_maps": []
+        },
+        {
+          "description": {
+            "id": "01J000000000000000000000B2",
+            "name": "Recorder",
+            "colour": {
+              "red": 10,
+              "green": 20,
+              "blue": 30
+            }
+          },
+          "mute_state": "Muted",
+          "volume": 70,
+          "mix": "B",
+          "filters": [],
+          "attached_devices": [],
+          "sync_with_devices": false,
+          "attached_port_maps": []
+        }
+      ],
+      "virtual_devices": [
+        {
+          "description": {
+            "id": "01J000000000000000000000B3",
+            "name": "Stream",
+            "colour": {
+              "red": 10,
+              "green": 20,
+              "blue": 30
+            }
+          },
+          "mute_state": "Unmuted",
+          "volume": 100,
+          "mix": "B",
+          "filters": [],
+          "attached_devices": [],
+          "attached_port_maps": []
+        },
+        {
+          "description": {
+            "id": "01J000000000000000000000B4",
+            "name": "VOD",
+            "colour": {
+              "red": 10,
+              "green": 20,
+              "blue": 30
+            }
+          },
+          "mute_state": "Unmuted",
+          "volume": 100,
+          "mix": "B",
+          "filters": [],
+          "attached_devices": [],
+          "attached_port_maps": []
+        },
+        {
+          "description": {
+            "id": "01J000000000000000000000B5",
+            "name": "Chat Mic",
+            "colour": {
+              "red": 10,
+              "green": 20,
+              "blue": 30
+            }
+          },
+          "mute_state": "Unmuted",
+          "volume": 100,
+          "mix": "A",
+          "filters": [],
+          "attached_devices": [],
+          "attached_port_maps": []
+        }
+      ],
+      "device_order": {
+        "Default": [
+          "01J000000000000000000000B1",
+          "01J000000000000000000000B2",
+          "01J000000000000000000000B3",
+          "01J000000000000000000000B4",
+          "01J000000000000000000000B5"
+        ],
+        "Pinned": [],
+        "Hidden": []
+      }
+    },
+    "physical_device_port_maps": {
+      "Source": [],
+      "Target": []
+    }
+  },
+  "routes": {
+    "01J000000000000000000000A2": [
+      "01J000000000000000000000B1",
+      "01J000000000000000000000B2",
+      "01J000000000000000000000B3",
+      "01J000000000000000000000B4"
+    ],
+    "01J000000000000000000000A3": [
+      "01J000000000000000000000B4",
+      "01J000000000000000000000B3",
+      "01J000000000000000000000B2",
+      "01J000000000000000000000B1"
+    ],
+    "01J000000000000000000000A1": [
+      "01J000000000000000000000B2",
+      "01J000000000000000000000B3",
+      "01J000000000000000000000B4",
+      "01J000000000000000000000B5"
+    ]
+  },
+  "audio_node_quantum": "Quantum256",
+  "application_mapping": {
+    "Source": {},
+    "Target": {
+      "firefox": {
+        "Firefox": "01J000000000000000000000A3"
+      }
+    }
+  }
+}

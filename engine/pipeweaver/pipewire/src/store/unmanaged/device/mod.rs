@@ -55,14 +55,27 @@ impl Store {
         }
     }
 
-    pub fn unmanaged_device_node_mute_changed(&mut self, dev_id: u32, route_dev: u32, muted: bool) {
-        let Some(device) = self.unmanaged_devices.get(&dev_id) else {
+    pub fn unmanaged_device_node_mute_changed(
+        &mut self,
+        dev_id: u32,
+        route_dev: u32,
+        route_index: u32,
+        muted: bool,
+    ) {
+        let Some(device) = self.unmanaged_devices.get_mut(&dev_id) else {
             return;
         };
+        device.route_mutes.insert(route_dev, (route_index, muted));
 
         let Some(node_id) = device.resolve_route(route_dev, &self.unmanaged_device_nodes) else {
             return;
         };
+
+        // Mixyard: an unmuted report shows an unmute Mixyard sent has landed;
+        // a muted one may have been on its way before PipeWire applied it.
+        if !muted {
+            self.pending_unmutes.remove(&node_id);
+        }
 
         if let Some(node) = self.unmanaged_device_nodes.get_mut(&node_id)
             && node.muted != muted

@@ -1,20 +1,43 @@
 mod default;
+mod matrix;
+mod migrate;
 mod session;
 
-use enum_map::{EnumMap, enum_map};
+pub use matrix::{
+    MAX_MIX_NAME_LENGTH, MAX_MIXES, MAX_SEND_DB, MAX_SOURCES, MIN_SEND_DB, db_to_gain,
+};
+pub use migrate::{AB_BACKUP_SUFFIX, MigrateError, migrate_to_current};
+
+use enum_map::EnumMap;
 use pipeweaver_shared::{
-    Colour, DeviceType, FilterValue, Mix, MuteState, MuteTarget, OrderGroup, Quantum,
+    Colour, DeviceType, FilterValue, MuteState, MuteTarget, OrderGroup, Quantum,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use ulid::Ulid;
 
+/// The profile schema this build reads and writes. Version 2 is the N-mix
+/// matrix; older profiles go through [`migrate_to_current`] before parsing.
+pub const PROFILE_VERSION: u32 = 2;
+
 /// Main Profile Node
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 pub struct Profile {
+    /// Schema version, [`PROFILE_VERSION`] once loaded.
+    #[serde(default)]
+    pub version: u32,
+
     /// A list of devices currently configured in this profile
     pub devices: Devices,
-    pub routes: HashMap<Ulid, HashSet<Ulid>>,
+
+    /// The mixes, in display order. Every target plays exactly one mix.
+    #[serde(default)]
+    pub mixes: Vec<Mix>,
+
+    /// Every source-to-mix send. A source without a send to a mix is not in
+    /// that mix (mix-minus).
+    #[serde(default)]
+    pub sends: Vec<MixSend>,
 
     /// The expected Quantum of the audio devices
     #[serde(default)]
@@ -61,6 +84,25 @@ pub struct TargetDevices {
     pub device_order: EnumMap<OrderGroup, Vec<Ulid>>,
 }
 
+/// One mix: a sum of sources at their send levels, rendered by the engine's
+/// matrix and played by every target assigned to it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Mix {
+    pub id: Ulid,
+    pub name: String,
+}
+
+/// The level of one source in one mix.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MixSend {
+    pub source: Ulid,
+    pub mix: Ulid,
+    /// From [`MIN_SEND_DB`] (silence) to [`MAX_SEND_DB`]. Mixes may sum above
+    /// full scale; that is a warning, not an error, and nothing limits it.
+    pub gain_db: f32,
+    pub muted: bool,
+}
+
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceDescription {
     pub id: Ulid,
@@ -69,19 +111,31 @@ pub struct DeviceDescription {
     pub colour: Colour,
 }
 
-#[derive(Default, Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VirtualSourceDevice {
     pub description: DeviceDescription,
     pub mute_states: MuteStates,
-    pub volumes: Volumes,
+
+    /// Input trim: the PipeWire volume of this virtual sink, applied before
+    /// the source reaches any mix.
+    #[serde(default = "full_volume")]
+    pub volume: u8,
+
+    /// Its PipeWire node mute (set from the desktop), restored when the node is
+    /// created again, before the source reaches any mix.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
 
     #[serde(default)]
     pub filters: Vec<Filter>,
 }
 
+/// The two mute buttons of a source. An active button silences the source in
+/// the mixes listed for it, or in every mix when its list is empty.
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 pub struct MuteStates {
     pub mute_state: HashSet<MuteTarget>,
+    /// Mix ids per button.
     pub mute_targets: EnumMap<MuteTarget, HashSet<Ulid>>,
 }
 
@@ -95,7 +149,6 @@ pub struct PhysicalDeviceDescriptor {
 pub struct PhysicalSourceDevice {
     pub description: DeviceDescription,
     pub mute_states: MuteStates,
-    pub volumes: Volumes,
 
     #[serde(default)]
     pub filters: Vec<Filter>,
@@ -115,7 +168,8 @@ pub struct VirtualTargetDevice {
 
     pub mute_state: MuteState,
     pub volume: u8,
-    pub mix: Mix,
+    /// The mix this target plays.
+    pub mix: Ulid,
 
     #[serde(default)]
     pub filters: Vec<Filter>,
@@ -132,7 +186,8 @@ pub struct PhysicalTargetDevice {
 
     pub mute_state: MuteState,
     pub volume: u8,
-    pub mix: Mix,
+    /// The mix this target plays.
+    pub mix: Ulid,
 
     #[serde(default)]
     pub filters: Vec<Filter>,
@@ -144,6 +199,18 @@ pub struct PhysicalTargetDevice {
 
     #[serde(default)]
     pub attached_port_maps: Vec<Ulid>,
+}
+
+impl Default for VirtualSourceDevice {
+    fn default() -> Self {
+        Self {
+            description: Default::default(),
+            mute_states: Default::default(),
+            volume: full_volume(),
+            muted: false,
+            filters: Default::default(),
+        }
+    }
 }
 
 impl Default for PhysicalTargetDevice {
@@ -178,24 +245,6 @@ impl Default for VirtualTargetDevice {
 
             attached_devices: Default::default(),
             attached_port_maps: Default::default(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Volumes {
-    pub volume: EnumMap<Mix, u8>,
-    pub volumes_linked: Option<f32>,
-}
-
-impl Default for Volumes {
-    fn default() -> Self {
-        Volumes {
-            volume: enum_map! {
-                Mix::A => 100,
-                Mix::B => 100,
-            },
-            volumes_linked: Some(1.),
         }
     }
 }
@@ -265,4 +314,8 @@ pub enum PWVFilters {
 
 fn generate_uid() -> Ulid {
     Ulid::generate()
+}
+
+fn full_volume() -> u8 {
+    100
 }

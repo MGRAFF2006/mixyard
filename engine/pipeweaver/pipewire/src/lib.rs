@@ -11,12 +11,17 @@ use log::{info, trace, warn};
 use oneshot::TryRecvError;
 use pipeweaver_shared::{FilterProperty, FilterValue};
 use std::fmt::Debug;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
 use strum_macros::EnumIter;
 use ulid::Ulid;
+
+pub use mixyard_engine_matrix::{
+    MAX_MIXES as MATRIX_MAX_MIXES, MAX_SOURCES as MATRIX_MAX_SOURCES, RAMP_MS as MATRIX_RAMP_MS,
+    SendSpec as MatrixSend, Shared as MatrixShared, Slot as MatrixSlot, Spec as MatrixSpec,
+};
 
 type PWSender = pipewire::channel::Sender<PipewireInternalMessage>;
 type PWReceiver = pipewire::channel::Receiver<PipewireInternalMessage>;
@@ -24,11 +29,32 @@ type PWReceiver = pipewire::channel::Receiver<PipewireInternalMessage>;
 type Sender = mpsc::Sender<PipewireInternalMessage>;
 type Receiver = mpsc::Receiver<PipewireInternalMessage>;
 
+/// Mixyard: how the PipeWire side of the engine stopped. Ordered by severity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PipewireStop {
+    Clean,
+    /// A thread panicked or the engine failed to start.
+    Unclean,
+    /// PipeWire refused to disconnect the matrix filter, which was leaked:
+    /// its node may still be in the graph.
+    Leaked,
+}
+
 #[derive(Debug)]
 pub enum PipewireMessage {
     CreateDeviceNode(NodeProperties),
     CreateFilterNode(FilterProperties),
-    CreateDeviceLink(LinkType, LinkType, oneshot::Sender<()>),
+    /// The sender reports whether PipeWire created every port link.
+    CreateDeviceLink(LinkType, LinkType, oneshot::Sender<bool>),
+
+    /// Create the matrix filter; its `ready_sender` fires once it has a node id.
+    CreateMatrix(MatrixProperties),
+    /// Make the spec the rendered matrix; the sender fires once the callback
+    /// renders exactly that (see [`MatrixSyncRequest`]), so links to its
+    /// slots' ports can be created.
+    MatrixSync(Ulid, MatrixSyncRequest, oneshot::Sender<()>),
+    /// Make this the rendered matrix (gains ramp; topology changes swap in).
+    MatrixApply(Ulid, MatrixSpec),
 
     RemoveDeviceNode(Ulid),
     RemoveFilterNode(Ulid),
@@ -47,6 +73,11 @@ pub enum PipewireMessage {
 
     SetDeviceVolume(u32, u8),
     SetDeviceMute(u32, bool),
+    /// Mixyard: mute the device unless PipeWire last reported it muted; the
+    /// sender gets the route the mute was sent to, or `None` if it was not.
+    MuteDeviceIfUnmuted(u32, oneshot::Sender<Result<Option<DeviceRoute>>>),
+    /// Mixyard: unmute the device if it is still on the route Mixyard muted.
+    ReleaseDeviceMute(u32, DeviceRoute),
 
     ClearApplicationTarget(u32),
 
@@ -63,9 +94,18 @@ pub enum PipewireInternalMessage {
     CreateDeviceLink(
         LinkType,
         LinkType,
+        oneshot::Sender<bool>,
+        oneshot::Sender<Result<()>>,
+    ),
+
+    CreateMatrix(MatrixProperties, oneshot::Sender<Result<()>>),
+    MatrixSync(
+        Ulid,
+        MatrixSyncRequest,
         oneshot::Sender<()>,
         oneshot::Sender<Result<()>>,
     ),
+    MatrixApply(Ulid, MatrixSpec, oneshot::Sender<Result<()>>),
 
     RemoveDeviceNode(Ulid, oneshot::Sender<Result<()>>),
     RemoveFilterNode(Ulid, oneshot::Sender<Result<()>>),
@@ -82,6 +122,8 @@ pub enum PipewireInternalMessage {
 
     SetDeviceVolume(u32, u8, oneshot::Sender<Result<()>>),
     SetDeviceMute(u32, bool, oneshot::Sender<Result<()>>),
+    MuteDeviceIfUnmuted(u32, oneshot::Sender<Result<Option<DeviceRoute>>>),
+    ReleaseDeviceMute(u32, DeviceRoute, oneshot::Sender<Result<()>>),
 
     SetApplicationTarget(u32, Ulid, oneshot::Sender<Result<()>>),
     ClearApplicationTarget(u32, oneshot::Sender<Result<()>>),
@@ -90,6 +132,15 @@ pub enum PipewireInternalMessage {
 
     DestroyUnmanagedLinks(u32, oneshot::Sender<Result<()>>),
     Quit(bool, oneshot::Sender<Result<()>>),
+}
+
+/// Mixyard: a device route, by its route device (the node's profile port) and
+/// its index. Two routes on one port are two inputs with their own mutes,
+/// such as a built-in microphone and a headset on a combo jack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceRoute {
+    pub device: u32,
+    pub index: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -128,7 +179,7 @@ pub struct NamingScheme {
 
 // We'll use Options on the thread handles, so we can take them during drop
 pub struct PipewireRunner {
-    pipewire_thread: Option<JoinHandle<()>>,
+    pipewire_thread: Option<JoinHandle<PipewireStop>>,
     messaging_thread: Option<JoinHandle<()>>,
     message_sender: Sender,
 }
@@ -180,7 +231,9 @@ impl PipewireRunner {
         // Check if this is a message that handles its own response channel
         let uses_own_channel = matches!(
             message,
-            PipewireMessage::GetFilterParameters(..) | PipewireMessage::SetFilterValue(..)
+            PipewireMessage::GetFilterParameters(..)
+                | PipewireMessage::SetFilterValue(..)
+                | PipewireMessage::MuteDeviceIfUnmuted(..)
         );
         let (tx, rx) = oneshot::channel();
 
@@ -193,6 +246,15 @@ impl PipewireRunner {
             }
             PipewireMessage::CreateDeviceLink(lt, lt2, cb) => {
                 PipewireInternalMessage::CreateDeviceLink(lt, lt2, cb, tx)
+            }
+            PipewireMessage::CreateMatrix(props) => {
+                PipewireInternalMessage::CreateMatrix(props, tx)
+            }
+            PipewireMessage::MatrixSync(id, request, done) => {
+                PipewireInternalMessage::MatrixSync(id, request, done, tx)
+            }
+            PipewireMessage::MatrixApply(id, spec) => {
+                PipewireInternalMessage::MatrixApply(id, spec, tx)
             }
             PipewireMessage::RemoveDeviceNode(id) => {
                 PipewireInternalMessage::RemoveDeviceNode(id, tx)
@@ -236,6 +298,12 @@ impl PipewireRunner {
             PipewireMessage::SetDeviceMute(id, state) => {
                 PipewireInternalMessage::SetDeviceMute(id, state, tx)
             }
+            PipewireMessage::MuteDeviceIfUnmuted(id, sent) => {
+                PipewireInternalMessage::MuteDeviceIfUnmuted(id, sent)
+            }
+            PipewireMessage::ReleaseDeviceMute(id, route) => {
+                PipewireInternalMessage::ReleaseDeviceMute(id, route, tx)
+            }
             PipewireMessage::SetDefaultDevice(class, target) => {
                 PipewireInternalMessage::SetDefaultDevice(class, target, tx)
             }
@@ -265,27 +333,32 @@ impl PipewireRunner {
 }
 
 impl PipewireRunner {
-    /// Mixyard: stops the PipeWire and messaging threads and reports whether both ended
-    /// normally (false if either panicked), so a failed teardown is not taken for a clean one.
-    pub fn stop(mut self) -> bool {
+    /// Mixyard: stops the PipeWire and messaging threads and reports how they ended
+    /// (unclean if either panicked, leaked if the matrix filter did not disconnect), so a
+    /// failed teardown is not taken for a clean one.
+    pub fn stop(mut self) -> PipewireStop {
         self.shutdown()
     }
 
-    fn shutdown(&mut self) -> bool {
+    fn shutdown(&mut self) -> PipewireStop {
         if self.pipewire_thread.is_none() && self.messaging_thread.is_none() {
-            return true;
+            return PipewireStop::Clean;
         }
         info!("[PIPEWIRE] Stopping");
         // Send an exit message
         let _ = self.send_message(PipewireMessage::Quit(true));
-        let mut clean = true;
+        let mut stop = PipewireStop::Clean;
 
         // Wait on the threads to exit..
-        if let Some(pipewire_thread) = self.pipewire_thread.take()
-            && let Err(e) = pipewire_thread.join()
-        {
-            warn!("Unable to Join Pipewire Thread: {:?}", e);
-            clean = false;
+        if let Some(pipewire_thread) = self.pipewire_thread.take() {
+            match pipewire_thread.join() {
+                // Mixyard: the main loop ended, perhaps with a failed teardown.
+                Ok(ended) => stop = ended,
+                Err(e) => {
+                    warn!("Unable to Join Pipewire Thread: {:?}", e);
+                    stop = PipewireStop::Unclean;
+                }
+            }
         }
 
         info!("[PIPEWIRE] Main Thread Stopped");
@@ -294,12 +367,12 @@ impl PipewireRunner {
             && let Err(e) = messaging_thread.join()
         {
             warn!("Unable to Join Message Thread: {:?}", e);
-            clean = false;
+            stop = stop.max(PipewireStop::Unclean);
         }
 
         info!("[PIPEWIRE] Message Thread Stopped");
         info!("[PIPEWIRE] Stopped");
-        clean
+        stop
     }
 }
 
@@ -396,6 +469,40 @@ impl Debug for FilterProperties {
     }
 }
 
+/// A [`PipewireMessage::MatrixSync`] request.
+#[derive(Debug)]
+pub struct MatrixSyncRequest {
+    pub spec: MatrixSpec,
+    /// Also wait until one ramp has been rendered after the callback took the
+    /// spec: a fade started by it has ended.
+    pub fade: bool,
+}
+
+/// The N-mix matrix filter.
+pub struct MatrixProperties {
+    pub matrix_id: Ulid,
+    pub name: String,
+    pub description: String,
+    pub app_id: String,
+
+    /// The graph rate to compile for first; the matrix follows the real one.
+    pub rate: u32,
+    /// Meters and counters the process callback publishes.
+    pub shared: Arc<MatrixShared>,
+
+    pub ready_sender: Option<oneshot::Sender<()>>,
+}
+
+impl Debug for MatrixProperties {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MatrixProperties")
+            .field("matrix_id", &self.matrix_id)
+            .field("name", &self.name)
+            .field("rate", &self.rate)
+            .finish()
+    }
+}
+
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub enum MediaClass {
     Source,
@@ -413,6 +520,9 @@ pub enum Direction {
 pub enum LinkType {
     Node(Ulid),
     Filter(Ulid),
+    /// A port pair of the matrix filter: a source slot as a link target, a
+    /// mix slot as a link source.
+    Matrix(Ulid, MatrixSlot),
     UnmanagedNode(u32, Option<LinkPorts>),
 }
 

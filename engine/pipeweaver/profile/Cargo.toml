@@ -12,6 +12,7 @@ publish.workspace = true
 pipeweaver-shared = { package = "mixyard-engine-shared", path = "../shared", features = ["serde", "enum-map"] }
 
 serde = { workspace = true }
+serde_json = { workspace = true }
 
 ulid = { workspace = true }
 enum-map = { workspace = true }

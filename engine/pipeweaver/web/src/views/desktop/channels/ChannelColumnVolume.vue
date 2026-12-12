@@ -17,7 +17,8 @@ export default {
     height: {type: Number, required: false, default: null},
     currentValue: {type: Number, required: true},
     colour1: {type: String, default: '#00ffff'},
-    colour2: {type: String, default: '#252927'}
+    colour2: {type: String, default: '#252927'},
+    disabled: {type: Boolean, default: false}
   },
 
   methods: {
@@ -66,6 +67,7 @@ export default {
         :max-value="100"
         :min-value="0"
         :selected-colour="colour1"
+        :disabled="disabled"
         aria-description=""
         aria-label=""
         aria-value=""
@@ -73,7 +75,8 @@ export default {
         @change="change"
       />
     </div>
-    <div class="range-label">{{ localFieldValue }}%</div>
+    <div v-if="disabled" class="range-label" title="Set this source's level per mix in the matrix">&ndash;</div>
+    <div v-else class="range-label">{{ localFieldValue }}%</div>
   </div>
 
 

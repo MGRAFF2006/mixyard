@@ -9,6 +9,20 @@ use crate::{plan, AudioFormat, Config, Inventory, Plan, ResolutionStatus};
 pub mod clock;
 pub mod pcm;
 
+/// Write every 4 KiB page of `buffer` once (its own value back, through a
+/// volatile write the compiler keeps), so lazily mapped zeroed memory is
+/// resident before a real-time thread uses it. The last element is written
+/// too: an unaligned buffer can end on a page the stride steps over.
+pub fn touch_pages<T: Copy>(buffer: &mut [T]) {
+    let step = (4096 / std::mem::size_of::<T>().max(1)).max(1);
+    let last = buffer.len().checked_sub(1);
+    for index in (0..buffer.len()).step_by(step).chain(last) {
+        let slot: *mut T = &mut buffer[index];
+        // SAFETY: `slot` points to an initialized element of `buffer`.
+        unsafe { slot.write_volatile(slot.read()) };
+    }
+}
+
 mod sealed {
     pub trait Sealed {}
     impl Sealed for f32 {}
@@ -144,6 +158,14 @@ impl Mapping {
             }
         }
     }
+}
+
+/// A send's ramp as [`Processor::send_ramp`] reports it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SendRamp {
+    pub current: f64,
+    pub target: f64,
+    pub remaining: usize,
 }
 
 /// One compiled edge gain. Fixed at compile; `retarget` starts a linear ramp
@@ -501,13 +523,20 @@ impl<S: Sample> TypedProcessor<S> {
                 "audio-core: render storage exceeds caller budget/addressable allocation".into(),
             );
         }
-        let buffer = |format: AudioFormat| Buffer {
-            format,
-            samples: vec![S::from_f64(0.0); limits.max_frames * format.channels as usize],
+        // Pages are touched here so the first render, often on a real-time
+        // thread, takes no page faults on freshly zeroed storage.
+        let buffer = |format: AudioFormat| {
+            let mut samples = vec![S::from_f64(0.0); limits.max_frames * format.channels as usize];
+            touch_pages(&mut samples);
+            Buffer { format, samples }
         };
         let accumulators = mix_formats
             .iter()
-            .map(|f| vec![0.0; limits.max_frames * f.channels as usize])
+            .map(|f| {
+                let mut samples = vec![0.0; limits.max_frames * f.channels as usize];
+                touch_pages(&mut samples);
+                samples
+            })
             .collect();
         let initialized = vec![false; plan.mixes.len()];
         Ok(Self {
@@ -554,6 +583,19 @@ impl<S: Sample> TypedProcessor<S> {
         self.settle_levels();
         self.sends[send].level.retarget(gain, ramp_frames);
         Ok(())
+    }
+
+    /// Where one compiled send's ramp stands: the gain it renders at now, the
+    /// gain it is heading to and the frames left until it gets there (0 when
+    /// steady). `None` for an index that is not compiled.
+    /// No allocation, locks or I/O.
+    pub fn send_ramp(&mut self, send: usize) -> Option<SendRamp> {
+        self.settle_levels();
+        self.sends.get(send).map(|send| SendRamp {
+            current: send.level.value(send.level.position),
+            target: send.level.to,
+            remaining: send.level.frames.saturating_sub(send.level.position),
+        })
     }
 
     /// Retarget one output's effective gain, indexed like `plan().outputs`.

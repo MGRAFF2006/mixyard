@@ -8,16 +8,16 @@ use crate::handler::pipewire::components::audio_filters::pwv::bleep::filter_blee
 use crate::handler::pipewire::components::audio_filters::pwv::gain::filter_gain;
 use crate::handler::pipewire::components::audio_filters::pwv::rnnoise::filter_rnnoise;
 use crate::handler::pipewire::components::links::LinkManagement;
+use crate::handler::pipewire::components::matrix::MatrixManagement;
 use crate::handler::pipewire::components::node::NodeManagement;
-use crate::handler::pipewire::components::routing::RoutingManagement;
 use crate::handler::pipewire::manager::PipewireManager;
 use crate::{APP_ID, APP_NAME, APP_NAME_ID};
 use anyhow::{Result, anyhow, bail};
 use log::{debug, warn};
 use pipeweaver_pipewire::oneshot;
-use pipeweaver_pipewire::{FilterProperties, MediaClass, PipewireMessage};
+use pipeweaver_pipewire::{FilterProperties, LinkType, MediaClass, PipewireMessage};
 use pipeweaver_profile::{Filter, FilterType, PWVFilters};
-use pipeweaver_shared::{FilterConfig, FilterState, FilterValue, FilterValueSet, Mix, NodeType};
+use pipeweaver_shared::{FilterConfig, FilterState, FilterValue, FilterValueSet, NodeType};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use ulid::Ulid;
@@ -141,6 +141,11 @@ impl FilterManagement for PipewireManager {
     }
 
     async fn source_link_to_filters(&self, id: Ulid, is_node: bool) -> Result<()> {
+        let source = if is_node {
+            LinkType::Node(id)
+        } else {
+            LinkType::Filter(id)
+        };
         let filter_ids: Vec<Ulid> = self
             .get_device_filters(id)?
             .iter()
@@ -154,12 +159,10 @@ impl FilterManagement for PipewireManager {
             };
 
             if filter_config.state == FilterState::Running {
-                if is_node {
-                    self.link_create_node_to_filter(id, filter_id).await?;
-                } else {
-                    self.link_create_filter_to_filter(id, filter_id).await?;
-                }
-                return Ok(());
+                // Mixyard: checked, like the rest of the chain.
+                return self
+                    .link_create_type_to_type_checked(source, LinkType::Filter(filter_id))
+                    .await;
             }
         }
 
@@ -169,13 +172,8 @@ impl FilterManagement for PipewireManager {
             .get(&id)
             .expect("No pass-through filter found for source");
 
-        if is_node {
-            self.link_create_node_to_filter(id, *pass_id).await?;
-        } else {
-            self.link_create_filter_to_filter(id, *pass_id).await?;
-        }
-
-        Ok(())
+        self.link_create_type_to_type_checked(source, LinkType::Filter(*pass_id))
+            .await
     }
 
     async fn channel_load_filters(&mut self, id: Ulid) -> Result<()> {
@@ -219,8 +217,12 @@ impl FilterManagement for PipewireManager {
                 && filter_config.state == FilterState::Running
             {
                 if let Some(prev_filter_id) = previous_filter_id {
-                    self.link_create_filter_to_filter(prev_filter_id, filter_id)
-                        .await?;
+                    // Mixyard: checked, like the chain's end below.
+                    self.link_create_type_to_type_checked(
+                        LinkType::Filter(prev_filter_id),
+                        LinkType::Filter(filter_id),
+                    )
+                    .await?;
                 }
                 previous_filter_id = Some(filter_id);
 
@@ -232,11 +234,21 @@ impl FilterManagement for PipewireManager {
 
         // Link the last filter to the pass-through filter
         match (previous_filter_id, first_filter_id, node_type) {
+            // Mixyard: checked, so a chain PipeWire refuses fails to load
+            // (and the load reports it) instead of playing silence.
             (Some(last), _, NodeType::VirtualSource | NodeType::PhysicalSource) => {
-                self.link_create_filter_to_filter(last, pass).await?;
+                self.link_create_type_to_type_checked(
+                    LinkType::Filter(last),
+                    LinkType::Filter(pass),
+                )
+                .await?;
             }
             (_, Some(first), NodeType::VirtualTarget | NodeType::PhysicalTarget) => {
-                self.link_create_filter_to_filter(pass, first).await?;
+                self.link_create_type_to_type_checked(
+                    LinkType::Filter(pass),
+                    LinkType::Filter(first),
+                )
+                .await?;
             }
             _ => {
                 warn!("No Filters entered a Running State");
@@ -290,41 +302,70 @@ impl FilterManagement for PipewireManager {
                         // We need to attach the pass-through to the volume / meter ports..
                         let meter = self.meter_map[&target];
 
-                        if self.meter_enabled {
-                            self.link_create_filter_to_filter(pass_id, meter).await?;
+                        if self.meter_enabled
+                            && let Err(e) = self.link_create_filter_to_filter(pass_id, meter).await
+                        {
+                            // Mixyard: nothing was rewired yet; drop what was created.
+                            self.source_filter_end.remove(&device_id);
+                            let _ = self.filter_remove(pass_id).await;
+                            self.filter_config.remove(&filter.id);
+                            let _ = self.filter_remove(filter.id).await;
+                            return Err(e);
                         }
 
-                        // Now we need to link our node to the Mixes
-                        let mix_a = self.source_map[&target][Mix::A];
-                        let mix_b = self.source_map[&target][Mix::B];
-
-                        self.link_create_filter_to_filter(pass_id, mix_a).await?;
-                        self.link_create_filter_to_filter(pass_id, mix_b).await?;
-
-                        // Now we need to drop the original links
-                        if node_type == NodeType::VirtualSource {
+                        // The matrix input now comes from the pass-through
+                        if let Err(e) = self.matrix_rewire_source(device_id).await {
+                            // Mixyard: put the old path back, so the source still
+                            // plays and a retry starts from scratch.
+                            self.source_filter_end.remove(&device_id);
                             if self.meter_enabled {
-                                self.link_remove_node_to_filter(device_id, meter).await?;
+                                let _ = self.link_remove_filter_to_filter(pass_id, meter).await;
                             }
-                            self.link_remove_node_to_filter(device_id, mix_a).await?;
-                            self.link_remove_node_to_filter(device_id, mix_b).await?;
-                        } else {
-                            if self.meter_enabled {
+                            if let Err(restore) = self.matrix_attach_source(device_id).await {
+                                warn!(
+                                    "Could not restore the matrix input of {device_id}: {restore}"
+                                );
+                            }
+                            let _ = self.filter_remove(pass_id).await;
+                            // The new effect never joined the chain or the profile.
+                            self.filter_config.remove(&filter.id);
+                            let _ = self.filter_remove(filter.id).await;
+                            return Err(e);
+                        }
+
+                        // Now we need to drop the original meter link
+                        if self.meter_enabled {
+                            if node_type == NodeType::VirtualSource {
+                                self.link_remove_node_to_filter(device_id, meter).await?;
+                            } else {
                                 self.link_remove_filter_to_filter(device_id, meter).await?;
                             }
-                            self.link_remove_filter_to_filter(device_id, mix_a).await?;
-                            self.link_remove_filter_to_filter(device_id, mix_b).await?;
                         }
                     }
                     NodeType::PhysicalTarget | NodeType::VirtualTarget => {
-                        // We need reload the routing for this node..
-                        self.routing_clear_target(&target).await?;
-
-                        // Set our routing target
+                        // The mix now feeds the pass-through instead of the target
+                        if let Err(e) = self.matrix_detach_target(target).await {
+                            // Mixyard: the target keeps its mix (a failed detach
+                            // leaves it linked); drop what was created.
+                            let _ = self.filter_remove(pass_id).await;
+                            self.filter_config.remove(&filter.id);
+                            let _ = self.filter_remove(filter.id).await;
+                            return Err(e);
+                        }
                         self.target_filter_start.insert(device_id, pass_id);
-
-                        // Now reload the routing :)
-                        self.routing_load_target(&target).await?;
+                        if let Err(e) = self.matrix_attach_target(target).await {
+                            // Mixyard: put the old path back, so the target still
+                            // plays and a retry starts from scratch.
+                            self.target_filter_start.remove(&device_id);
+                            if let Err(restore) = self.matrix_attach_target(target).await {
+                                warn!("Could not restore the mix of {target}: {restore}");
+                            }
+                            let _ = self.filter_remove(pass_id).await;
+                            // The new effect never joined the chain or the profile.
+                            self.filter_config.remove(&filter.id);
+                            let _ = self.filter_remove(filter.id).await;
+                            return Err(e);
+                        }
                     }
                 }
 
@@ -332,75 +373,65 @@ impl FilterManagement for PipewireManager {
             }
         };
 
-        // Detach whatever is currently linked to the pass-through
-        match last_running {
-            Some(last_id) => match node_type {
-                NodeType::PhysicalSource | NodeType::VirtualSource => {
-                    self.link_remove_filter_to_filter(last_id, pass_id).await?
-                }
-                NodeType::PhysicalTarget => {
-                    // We need to detach the last running from the device filter
-                    self.link_remove_filter_to_filter(last_id, device_id)
-                        .await?
-                }
-                NodeType::VirtualTarget => {
-                    self.link_remove_filter_to_node(last_id, device_id).await?
-                }
-            },
-            None => match node_type {
-                // We don't have an existing last filter, so detach the passthrough
-                NodeType::PhysicalSource => {
-                    self.link_remove_filter_to_filter(device_id, pass_id)
-                        .await?
-                }
-                NodeType::VirtualSource => {
-                    self.link_remove_node_to_filter(device_id, pass_id).await?
-                }
-                NodeType::PhysicalTarget => {
-                    self.link_remove_filter_to_filter(pass_id, device_id)
-                        .await?
-                }
-                NodeType::VirtualTarget => {
-                    self.link_remove_filter_to_node(pass_id, device_id).await?
-                }
-            },
-        }
-
-        // Insert the new filter
-        match last_running {
-            Some(last_id) => {
-                self.link_create_filter_to_filter(last_id, filter.id)
-                    .await?
-            }
-            None => match node_type {
-                NodeType::PhysicalSource => {
-                    self.link_create_filter_to_filter(device_id, filter.id)
-                        .await?
-                }
-                NodeType::VirtualSource => {
-                    self.link_create_node_to_filter(device_id, filter.id)
-                        .await?
-                }
-                NodeType::PhysicalTarget | NodeType::VirtualTarget => {
-                    self.link_create_filter_to_filter(pass_id, filter.id)
-                        .await?;
-                }
-            },
-        }
-
-        match node_type {
+        // The edge the new filter replaces, and the two edges that insert it.
+        let device = match node_type {
+            NodeType::VirtualSource | NodeType::VirtualTarget => LinkType::Node(device_id),
+            NodeType::PhysicalSource | NodeType::PhysicalTarget => LinkType::Filter(device_id),
+        };
+        let last = last_running.map(LinkType::Filter);
+        let pass = LinkType::Filter(pass_id);
+        let effect = LinkType::Filter(filter.id);
+        let (old, into, out) = match node_type {
             NodeType::PhysicalSource | NodeType::VirtualSource => {
-                self.link_create_filter_to_filter(filter.id, pass_id)
-                    .await?;
+                // device (or the last effect) -> pass
+                let from = last.unwrap_or(device);
+                (
+                    (from.clone(), pass.clone()),
+                    (from, effect.clone()),
+                    (effect, pass),
+                )
             }
-            NodeType::PhysicalTarget => {
-                self.link_create_filter_to_filter(filter.id, device_id)
-                    .await?;
+            NodeType::PhysicalTarget | NodeType::VirtualTarget => {
+                // pass (or the last effect) -> device
+                let from = last.unwrap_or(pass);
+                (
+                    (from.clone(), device.clone()),
+                    (from, effect.clone()),
+                    (effect, device),
+                )
             }
-            NodeType::VirtualTarget => {
-                self.link_create_filter_to_node(filter.id, device_id)
-                    .await?;
+        };
+
+        // Detach whatever is currently linked to the pass-through
+        self.link_remove_type_to_type(old.0.clone(), old.1.clone())
+            .await?;
+
+        // Insert the new filter. Mixyard: checked, and a refused edge puts the
+        // old one back (for a new chain that wires the pass-through straight
+        // through, bypassing the effect) and drops the effect.
+        let mut inserted = self
+            .link_create_type_to_type_checked(into.0.clone(), into.1.clone())
+            .await;
+        if inserted.is_ok() {
+            inserted = self
+                .link_create_type_to_type_checked(out.0.clone(), out.1.clone())
+                .await;
+        }
+        if let Err(e) = inserted {
+            let _ = self.link_remove_type_to_type(into.0, into.1).await;
+            let _ = self.link_remove_type_to_type(out.0, out.1).await;
+            if let Err(restore) = self
+                .link_create_type_to_type_checked(old.0.clone(), old.1.clone())
+                .await
+            {
+                warn!(
+                    "Could not restore the link {:?} to {:?}: {restore}",
+                    old.0, old.1
+                );
             }
+            self.filter_config.remove(&filter.id);
+            let _ = self.filter_remove(filter.id).await;
+            return Err(e);
         }
 
         self.add_filter_to_profile(target, filter)?;

@@ -1,0 +1,282 @@
+{
+  "application_mapping": {
+    "Source": {},
+    "Target": {
+      "firefox": {
+        "Firefox": "01J000000000000000000000A3"
+      }
+    }
+  },
+  "audio_node_quantum": "Quantum256",
+  "devices": {
+    "physical_device_port_maps": {
+      "Source": [],
+      "Target": []
+    },
+    "sources": {
+      "device_order": {
+        "Default": [
+          "01J000000000000000000000A1",
+          "01J000000000000000000000A2",
+          "01J000000000000000000000A3"
+        ],
+        "Hidden": [],
+        "Pinned": []
+      },
+      "physical_devices": [
+        {
+          "attached_devices": [
+            {
+              "description": "USB Mic",
+              "name": "alsa_input.usb"
+            }
+          ],
+          "attached_port_maps": [],
+          "description": {
+            "colour": {
+              "blue": 30,
+              "green": 20,
+              "red": 10
+            },
+            "id": "01J000000000000000000000A1",
+            "name": "Mic"
+          },
+          "filters": [],
+          "mute_states": {
+            "mute_state": [],
+            "mute_targets": {
+              "TargetA": [],
+              "TargetB": []
+            }
+          },
+          "sync_with_devices": false
+        }
+      ],
+      "virtual_devices": [
+        {
+          "description": {
+            "colour": {
+              "blue": 30,
+              "green": 20,
+              "red": 10
+            },
+            "id": "01J000000000000000000000A2",
+            "name": "System"
+          },
+          "filters": [],
+          "mute_states": {
+            "mute_state": [],
+            "mute_targets": {
+              "TargetA": [],
+              "TargetB": []
+            }
+          },
+          "volume": 100
+        },
+        {
+          "description": {
+            "colour": {
+              "blue": 30,
+              "green": 20,
+              "red": 10
+            },
+            "id": "01J000000000000000000000A3",
+            "name": "Browser"
+          },
+          "filters": [],
+          "mute_states": {
+            "mute_state": [
+              "TargetA"
+            ],
+            "mute_targets": {
+              "TargetA": [
+                "00000000000000000000000003"
+              ],
+              "TargetB": []
+            }
+          },
+          "volume": 100
+        }
+      ]
+    },
+    "targets": {
+      "device_order": {
+        "Default": [
+          "01J000000000000000000000B1",
+          "01J000000000000000000000B2",
+          "01J000000000000000000000B3",
+          "01J000000000000000000000B4",
+          "01J000000000000000000000B5"
+        ],
+        "Hidden": [],
+        "Pinned": []
+      },
+      "physical_devices": [
+        {
+          "attached_devices": [],
+          "attached_port_maps": [],
+          "description": {
+            "colour": {
+              "blue": 30,
+              "green": 20,
+              "red": 10
+            },
+            "id": "01J000000000000000000000B1",
+            "name": "Headphones"
+          },
+          "filters": [],
+          "mix": "00000000000000000000000001",
+          "mute_state": "Unmuted",
+          "sync_with_devices": false,
+          "volume": 100
+        },
+        {
+          "attached_devices": [],
+          "attached_port_maps": [],
+          "description": {
+            "colour": {
+              "blue": 30,
+              "green": 20,
+              "red": 10
+            },
+            "id": "01J000000000000000000000B2",
+            "name": "Recorder"
+          },
+          "filters": [],
+          "mix": "00000000000000000000000002",
+          "mute_state": "Muted",
+          "sync_with_devices": false,
+          "volume": 70
+        }
+      ],
+      "virtual_devices": [
+        {
+          "attached_devices": [],
+          "attached_port_maps": [],
+          "description": {
+            "colour": {
+              "blue": 30,
+              "green": 20,
+              "red": 10
+            },
+            "id": "01J000000000000000000000B3",
+            "name": "Stream"
+          },
+          "filters": [],
+          "mix": "00000000000000000000000002",
+          "mute_state": "Unmuted",
+          "volume": 100
+        },
+        {
+          "attached_devices": [],
+          "attached_port_maps": [],
+          "description": {
+            "colour": {
+              "blue": 30,
+              "green": 20,
+              "red": 10
+            },
+            "id": "01J000000000000000000000B4",
+            "name": "VOD"
+          },
+          "filters": [],
+          "mix": "00000000000000000000000003",
+          "mute_state": "Unmuted",
+          "volume": 100
+        },
+        {
+          "attached_devices": [],
+          "attached_port_maps": [],
+          "description": {
+            "colour": {
+              "blue": 30,
+              "green": 20,
+              "red": 10
+            },
+            "id": "01J000000000000000000000B5",
+            "name": "Chat Mic"
+          },
+          "filters": [],
+          "mix": "00000000000000000000000004",
+          "mute_state": "Unmuted",
+          "volume": 100
+        }
+      ]
+    }
+  },
+  "mixes": [
+    {
+      "id": "00000000000000000000000001",
+      "name": "Headphones"
+    },
+    {
+      "id": "00000000000000000000000002",
+      "name": "Recorder + Stream"
+    },
+    {
+      "id": "00000000000000000000000003",
+      "name": "VOD"
+    },
+    {
+      "id": "00000000000000000000000004",
+      "name": "Chat Mic"
+    }
+  ],
+  "sends": [
+    {
+      "gain_db": 0.0,
+      "mix": "00000000000000000000000001",
+      "muted": false,
+      "source": "01J000000000000000000000A2"
+    },
+    {
+      "gain_db": -90.0,
+      "mix": "00000000000000000000000001",
+      "muted": true,
+      "source": "01J000000000000000000000A3"
+    },
+    {
+      "gain_db": -7.365160942077637,
+      "mix": "00000000000000000000000002",
+      "muted": false,
+      "source": "01J000000000000000000000A1"
+    },
+    {
+      "gain_db": -22.878278732299805,
+      "mix": "00000000000000000000000002",
+      "muted": false,
+      "source": "01J000000000000000000000A2"
+    },
+    {
+      "gain_db": 0.0,
+      "mix": "00000000000000000000000002",
+      "muted": false,
+      "source": "01J000000000000000000000A3"
+    },
+    {
+      "gain_db": -7.365160942077637,
+      "mix": "00000000000000000000000003",
+      "muted": false,
+      "source": "01J000000000000000000000A1"
+    },
+    {
+      "gain_db": -22.878278732299805,
+      "mix": "00000000000000000000000003",
+      "muted": false,
+      "source": "01J000000000000000000000A2"
+    },
+    {
+      "gain_db": 0.0,
+      "mix": "00000000000000000000000003",
+      "muted": false,
+      "source": "01J000000000000000000000A3"
+    },
+    {
+      "gain_db": -7.365160942077637,
+      "mix": "00000000000000000000000004",
+      "muted": false,
+      "source": "01J000000000000000000000A1"
+    }
+  ],
+  "version": 2
+}
