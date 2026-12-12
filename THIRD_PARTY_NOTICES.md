@@ -28,6 +28,64 @@ Pipeweaver Team, The GoXLR Utility Team, The FlorisBoard Contributors and
 Gusted, as listed in the file). It is kept unmodified as upstream history; it
 governs contributions to Pipeweaver, not to Mixyard.
 
+## GoXLR Utility (in the Pipeweaver import)
+
+Pipeweaver reuses code and assets from
+[GoXLR Utility](https://github.com/GoXLR-on-Linux/goxlr-utility), whose
+copyright holders differ from Pipeweaver's. Files in `engine/pipeweaver/` that
+are byte-identical to GoXLR Utility at
+`ea751d99e413e5e4d838a568bb4562c657b8f1ab`:
+
+- `ipc/src/clients/ipc/asynchronous/ipc_socket.rs`,
+  `ipc/src/clients/ipc/tokio/ipc_socket.rs` and
+  `ipc/src/clients/ipc/asynchronous/mod.rs` (from `ipc/src/clients/ipc/`);
+- `web/public/wheel.png` and the four `web/public/images/submix/`
+  `linked-*`/`unlinked-*` images (from `daemon/web-content/`);
+- `.github/FUNDING.yml`.
+
+Other parts of the engine may derive from GoXLR Utility without being
+identical. GoXLR Utility does not endorse or support Mixyard. Its license:
+
+```text
+MIT License
+
+Copyright (c) 2022 - 2024 Craig McLure, Nathan Adams
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+GoXLR Utility also carries a licence grant from Music Tribe
+([`LICENSE-3RD-PARTY`](https://github.com/GoXLR-on-Linux/goxlr-utility/blob/ea751d99e413e5e4d838a568bb4562c657b8f1ab/LICENSE-3RD-PARTY))
+that does not say which files it covers. The images listed above reached
+GoXLR Utility with its web UI and their origin is not confirmed, so that grant
+is reproduced here as well:
+
+```text
+Copyright 2022 Music Tribe Brands CA Ltd.
+
+This code and documentation contain information and intellectual property that is owned by MUSIC TRIBE. Permission is hereby granted to any person obtaining a copy of this software and associated documentation files to use the information without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and to permit persons to whom the software and documentation is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
 ## pipewire-rs (FrostyCoolSlug fork)
 
 The engine's PipeWire bindings (`pipewire`, `pipewire-sys`, `libspa`,

@@ -203,7 +203,7 @@ before the matrix, so the latency case measures from the source node.
 - **Upstream depends on one person.** 675 of its 685 commits are by one author.
   We take upstream fixes by cherry-picking them; we do not depend on upstream
   releases.
-- **Licences.** Pipeweaver and the pipewire-rs fork are MIT. The LV2 host and
-  the Qt app are not built.
+- **Licences.** Pipeweaver, the GoXLR Utility code it reuses, and the
+  pipewire-rs fork are MIT. The LV2 host and the Qt app are not built.
   [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) lists what we ship. A
   full dependency inventory is needed before the first binary release.

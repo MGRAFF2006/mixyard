@@ -85,7 +85,8 @@ pw_id() { pwh nodes --prop "node.name=$1" | json_get nodes.0.id; }
 pw_serial() { pwh nodes --prop "node.name=$1" 2> /dev/null | json_get nodes.0.serial 2> /dev/null; }
 
 daemon_start() {
-  "$BIN/mixyard-daemon" --background > "$CASE_OUT/daemon-$1.log" 2>&1 &
+  DAEMON_LOG=$CASE_OUT/daemon-$1.log
+  "$BIN/mixyard-daemon" --background > "$DAEMON_LOG" 2>&1 &
   DAEMON_PID=$!
   local _
   for _ in $(seq 150); do
@@ -100,14 +101,21 @@ daemon_start() {
   sleep 1 # let the daemon finish linking its filters
 }
 
-# daemon_stop: SIGTERM, then the graph must be free of Mixyard objects.
+# daemon_stop LABEL: SIGTERM; the daemon must exit by itself with status 0 and
+# remove its IPC socket ($SOCK, set and checked in case 2). A crash would also
+# free its graph objects, so the graph checks after a stop cannot tell a clean
+# shutdown from one. The daemon exits nonzero when its worker, its IPC server
+# or the audio engine fails to stop cleanly.
 daemon_stop() {
   kill -TERM "$DAEMON_PID"
-  local _
+  local _ rc=0
   for _ in $(seq 100); do kill -0 "$DAEMON_PID" 2> /dev/null || break; sleep 0.1; done
   kill -0 "$DAEMON_PID" 2> /dev/null && fail "daemon still running 10 s after SIGTERM"
-  wait "$DAEMON_PID" || true
+  wait "$DAEMON_PID" || rc=$?
   DAEMON_PID=""
+  [ "$rc" -eq 0 ] || fail "daemon exited with status $rc after SIGTERM ($1): $(tail -5 "$DAEMON_LOG")"
+  note "ok: daemon exited with status 0 after SIGTERM ($1)"
+  check "daemon removed its IPC socket after SIGTERM ($1)" test ! -e "$SOCK"
 }
 
 hw_untouched() {
@@ -152,7 +160,7 @@ if [ "$MATRIX_ONLY" = 1 ]; then
   note "matrix cases only, at $RATE Hz"
   daemon_start matrix
   matrix_cases
-  daemon_stop
+  daemon_stop matrix-only
   check "no Mixyard nodes or links after SIGTERM" pwh_ok no-owned-matrix-only assert-no-owned --wait 5
   exit 0
 fi
@@ -426,17 +434,22 @@ m_stop_players
 
 # ------------------------------------------------------------------------------
 note "== 10. SIGTERM teardown; restart keeps the matrix, does not re-attach real devices"
-daemon_stop
+daemon_stop first
 check "no Mixyard nodes or links after SIGTERM" pwh_ok no-owned-after-stop assert-no-owned --wait 5
 check "fake hardware unlinked after stop" hw_untouched after-stop
 # Seed an application assignment, as upstream's default profile had, so that
-# the restart checks below must actually clear one.
-python3 - "$PROFILE_FILE" "$ALPHA_ID" << 'EOF_PY' || fail "could not seed an application assignment"
+# the restart checks below must actually clear one. Also make Speakers sync
+# volume and mute with its devices (a profile-only setting) for the detach
+# check after the restart.
+python3 - "$PROFILE_FILE" "$ALPHA_ID" << 'EOF_PY' || fail "could not seed the profile"
 import json, sys
 path, target = sys.argv[1], sys.argv[2]
 with open(path) as f:
     profile = json.load(f)
 profile["application_mapping"]["Source"] = {"firefox": {"Firefox": target}}
+speakers = [x for x in profile["devices"]["targets"]["physical_devices"] if x["description"]["name"] == "Speakers"]
+assert len(speakers) == 1
+speakers[0]["sync_with_devices"] = True
 with open(path, "w") as f:
     json.dump(profile, f)
 EOF_PY
@@ -475,6 +488,48 @@ sys.exit(matrix(sys.argv[1]) != matrix(sys.argv[2]))' "$CASE_OUT/attached.status
 sleep 1
 check "restart leaves the fake hardware unlinked and defaults unchanged" hw_untouched after-restart
 check "default metadata unchanged after the restart" pwh_ok metadata-restart metadata --expect "$CASE_OUT/default-metadata-before.json"
+# A strip that syncs volume and mute with its devices controls an attached
+# device only while attached: after an engine reset (which replays the
+# attachment onto both strips) and a detach, it no longer changes the
+# device's volume or mute, and the other strip stays linked.
+check "Speakers syncs with its devices after the restart" python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))["audio"]["profile"]["devices"]["targets"]["physical_devices"]
+sys.exit(not any(x["description"]["name"] == "Speakers" and x["sync_with_devices"] for x in d))' "$CASE_OUT/restart.status.json"
+cli node create physical-target Speakers2
+cli node edit Speakers attach-physical-node "$(pw_id ci_hw_sink)"
+cli node edit Speakers2 attach-physical-node "$(pw_id ci_hw_sink)"
+ALPHA_SERIAL=$(pw_serial mixyard_alpha)
+[ -n "$ALPHA_SERIAL" ] || fail "no object.serial for mixyard_alpha before the sync reset"
+curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio-sync.json"
+check "engine reset with a synced strip recreates mixyard_alpha" recreated
+wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the sync reset"
+sleep 1
+check "after the reset Speakers and Speakers2 are linked into ci_hw_sink" \
+  pwh_ok hw-sink-sync-reset links --to ci_hw_sink --from-owned --expect-count 4
+# Positive control: while attached, the synced strip sets the device's controls.
+cli node edit Speakers set-volume 40
+for _ in $(seq 30); do pwh_ok sync-volume-40 controls ci_hw_sink --expect-volume 0.064 2> /dev/null && break; sleep 0.1; done
+check "the attached synced strip sets ci_hw_sink's volume" pwh_ok sync-volume-40 controls ci_hw_sink --expect-volume 0.064
+cli node edit Speakers set-target-mute-state muted
+for _ in $(seq 30); do pwh_ok sync-muted controls ci_hw_sink --expect-mute true 2> /dev/null && break; sleep 0.1; done
+check "the attached synced strip mutes ci_hw_sink" pwh_ok sync-muted controls ci_hw_sink --expect-mute true
+cli node edit Speakers set-target-mute-state unmuted
+for _ in $(seq 30); do pwh_ok sync-unmuted controls ci_hw_sink --expect-mute false 2> /dev/null && break; sleep 0.1; done
+check "the attached synced strip unmutes ci_hw_sink" pwh_ok sync-unmuted controls ci_hw_sink --expect-mute false
+cli node edit Speakers remove-physical-node 0
+sleep 0.5
+check "detaching ci_hw_sink from Speakers leaves Speakers2 linked" \
+  pwh_ok hw-sink-speakers2 links --to ci_hw_sink --from-owned --expect-count 2
+cli node edit Speakers set-volume 90
+cli node edit Speakers set-target-mute-state muted
+sleep 1
+check "the detached strip no longer changes ci_hw_sink's volume or mute" \
+  pwh_ok sync-detached controls ci_hw_sink --expect-volume 0.064 --expect-mute false
+cli node edit Speakers set-target-mute-state unmuted
+cli node edit Speakers2 remove
+sleep 0.5
+check "deleting Speakers2 leaves ci_hw_sink unlinked" pwh_ok hw-sink-none links --to ci_hw_sink --expect-count 0
 
 # ------------------------------------------------------------------------------
 note "== 11. no other output: the desktop's fallback ends when a real one returns"
@@ -547,7 +602,7 @@ check "default metadata: no change while another output existed, at most a fallb
   pwh_ok metadata-changes metadata-changes "$CASE_OUT/metadata-monitor.log" --baseline "$CASE_OUT/default-metadata-before.json" \
   --window-dump "$CASE_OUT/no-other-sink.pw-dump.json" --window-start "$WINDOW_START" --window-end "$WINDOW_END"
 check "default metadata as before" pwh_ok metadata-sink-back metadata --expect "$CASE_OUT/default-metadata-before.json"
-daemon_stop
+daemon_stop final
 check "no Mixyard nodes or links after the second SIGTERM" pwh_ok no-owned-final assert-no-owned --wait 5
 pwh node-names > "$CASE_OUT/final-nodes.txt" || fail "no final node list"
 check "graph nodes back to the baseline" diff "$CASE_OUT/baseline-nodes.txt" "$CASE_OUT/final-nodes.txt"

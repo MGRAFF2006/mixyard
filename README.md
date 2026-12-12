@@ -123,6 +123,7 @@ Changes are listed in the [changelog](CHANGELOG.md).
 
 ## License
 
-MIT. See [LICENSE](LICENSE). The engine is based on Pipeweaver and uses a
-fork of the pipewire-rs bindings, both under their own MIT licences; see
+MIT. See [LICENSE](LICENSE). The engine is based on Pipeweaver (including
+code and images it reuses from GoXLR Utility) and uses a fork of the
+pipewire-rs bindings, all under their own MIT licences; see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

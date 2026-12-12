@@ -714,8 +714,14 @@ impl PhysicalDevices for PipewireManager {
                 // Attempt to locate this node in our list
                 let pw_node = self.locate_node(descriptor);
                 if let Some(node) = pw_node {
-                    self.link_remove_filter_to_unmanaged(id, node.node_id)
-                        .await?;
+                    let node_id = node.node_id;
+                    // Mixyard: stop tracking the device for this strip too, so a strip
+                    // that syncs volume and mute with its devices no longer controls one
+                    // it has let go (upstream kept it in the list).
+                    if let Some(devices) = self.physical_target.get_mut(&id) {
+                        devices.retain(|device| *device != node_id);
+                    }
+                    self.link_remove_filter_to_unmanaged(id, node_id).await?;
                 }
             }
             NodeType::VirtualTarget => {
