@@ -1,0 +1,246 @@
+# Case 16 for run.sh: the product CLI (`mixyard`) against the running daemon.
+#
+# Expects from run.sh and lib.sh: BIN, CASE_OUT, RATE, AMP, SECONDS_PER_CAPTURE,
+# CAPTURE_FRAMES, DAEMON_PID, DAEMON_LOG, SOCK, M_TOL, M_FLOOR, check, fail, note,
+# pwh, pwh_ok, wait_node, json_get, play_into, record_start, record_stop, level_check.
+#
+# The oracle for `set` and `mute` is the audio: the tone of the source whose send
+# changed must be at AMP * 10^(dB/20) of the level the test asked for, the other
+# tone unchanged. What `mixyard status` reports is checked against what the test
+# did, not against the daemon's own account.
+
+CLI_STORE=$CASE_OUT/cli-store
+CLI_FREQ_A=300
+CLI_FREQ_B=1100
+
+# my LABEL ARGS...: run `mixyard ARGS`; stdout to mixyard-LABEL.json, stderr to
+# mixyard-LABEL.err. Returns its exit status.
+my() {
+  local label=$1
+  shift
+  "$BIN/mixyard" "$@" > "$CASE_OUT/mixyard-$label.json" 2> "$CASE_OUT/mixyard-$label.err"
+}
+
+# my_ok LABEL ARGS...: like my; a nonzero exit fails the run.
+my_ok() {
+  my "$@" || fail "mixyard ${*:2} exited $?: $(cat "$CASE_OUT/mixyard-$1.err")"
+}
+
+# my_field LABEL PATH: one field of mixyard-LABEL.json (json_get syntax).
+my_field() { json_get "$2" < "$CASE_OUT/mixyard-$1.json"; }
+
+# my_expect LABEL PATH=VALUE|PATH!=VALUE...: fields of mixyard-LABEL.json. VALUE is
+# the JSON text of the field (true, null, 3), a string's text without quotes, or
+# `absent` for a path that must not exist (e.g. no second list entry).
+my_expect() {
+  python3 - "$CASE_OUT/mixyard-$1.json" "${@:2}" << 'EOF_PY'
+import json, sys
+doc = json.load(open(sys.argv[1]))
+bad = []
+for spec in sys.argv[2:]:
+    negate = "!=" in spec
+    path, want = spec.split("!=" if negate else "=", 1)
+    v = doc
+    try:
+        for k in path.split("."):
+            v = v[int(k)] if isinstance(v, list) else v[k]
+    except (KeyError, IndexError, ValueError, TypeError):
+        if (want == "absent") == negate:
+            bad.append(f"{path}: absent")
+        continue
+    got = v if isinstance(v, str) else json.dumps(v)
+    if (got == want) == negate:
+        bad.append(f"{path} = {got}, expected {'not ' if negate else ''}{want}")
+if bad:
+    print("; ".join(bad), file=sys.stderr)
+sys.exit(1 if bad else 0)
+EOF_PY
+}
+
+cli_db_gain() { python3 -c "import sys; print($AMP * 10 ** (float(sys.argv[1]) / 20))" "$1"; }
+
+# cli_levels LABEL A_DB B_DB: record Out and check both tones (B_DB "-" for absent).
+cli_levels() {
+  local label=$1 a=$2 b=$3 expect_b
+  if [ "$b" = - ]; then expect_b=$CLI_FREQ_B=0; else expect_b=$CLI_FREQ_B=$(cli_db_gain "$b"); fi
+  record_start mixyard_cli-out "$CASE_OUT/cli-$label.wav" --monitor
+  record_stop "$CAPTURE_FRAMES"
+  LEVELS_JSON+=("$CASE_OUT/levels-cli-$label.json")
+  pwh_ok "levels-cli-$label" levels --captured "$CASE_OUT/cli-$label.wav" --rel-tol "$M_TOL" \
+    --floor "$M_FLOOR" --min-seconds "$SECONDS_PER_CAPTURE" \
+    --expect "$CLI_FREQ_A=$(cli_db_gain "$a")" --expect "$expect_b"
+}
+
+# cli_draft_send GAIN MUTE: the send cli-b -> cli-mix in the stored draft has this
+# linear gain (within 1e-6) and mute (True/False).
+cli_draft_send() {
+  "$BIN/mixyard" profiles --store "$CLI_STORE" show | python3 -c '
+import json, sys
+sends = json.load(sys.stdin)["result"]["draft"]["sends"]
+send = next(s for s in sends if s["source"] == "cli-b" and s["mix"] == "cli-mix")
+ok = abs(send["gain"] - float(sys.argv[1])) < 1e-6 and str(send.get("mute", False)) == sys.argv[2]
+if not ok:
+    print(send, file=sys.stderr)
+sys.exit(0 if ok else 1)' "$1" "$2"
+}
+
+cli_cases() {
+  note "== 16. product CLI: apply a profile, live set and mute, status, stop"
+  cat > "$CASE_OUT/cli-config.json" << 'EOF'
+{
+  "schemaVersion": 2, "revision": 1,
+  "sources": [
+    {"id": "cli-a", "selector": {"kind": "app", "applicationId": "harness:a"}},
+    {"id": "cli-b", "selector": {"kind": "app", "applicationId": "harness:b"}}
+  ],
+  "mixes": [
+    {"id": "cli-mix", "name": "CLI mix", "channels": 2},
+    {"id": "cli-other", "name": "CLI other", "channels": 2}
+  ],
+  "sends": [
+    {"source": "cli-a", "mix": "cli-mix", "gain": 1},
+    {"source": "cli-b", "mix": "cli-mix", "gain": 0.5011872336272722},
+    {"source": "cli-a", "mix": "cli-other", "gain": 0.25118864315095796}
+  ],
+  "outputs": [
+    {"id": "cli-out", "mix": "cli-mix", "target": {"kind": "virtual-input", "endpointId": "harness:out"}, "gain": 1},
+    {"id": "cli-out2", "mix": "cli-other", "target": {"kind": "virtual-input", "endpointId": "harness:out2"}, "gain": 1}
+  ]
+}
+EOF
+
+  my_ok status-before status --store "$CLI_STORE"
+  check "status without a profile: daemon running, nothing claimed applied" \
+    my_expect status-before daemon.running=true matchesDesired=null audioApplied=false
+
+  # Recording inputs are sensitive paths: apply needs --reviewed and changes nothing without it.
+  local rc=0
+  my apply-unreviewed apply --store "$CLI_STORE" "$CASE_OUT/cli-config.json" || rc=$?
+  check "apply without --reviewed exits 3 (review-required)" test "$rc" = 3
+  check "apply without --reviewed names the reason" grep -q review-required "$CASE_OUT/mixyard-apply-unreviewed.err"
+  my_ok list-unreviewed profiles --store "$CLI_STORE" list
+  check "the refused apply saved no draft" my_expect list-unreviewed result.draftRevision=null
+  check "the refused apply left the engine as it was" \
+    pwh_ok cli-alpha-kept nodes --prop node.name=mixyard_alpha --expect-count 1
+
+  # A dry run lists what apply would do and changes nothing.
+  my_ok dry-run apply --store "$CLI_STORE" --dry-run "$CASE_OUT/cli-config.json"
+  check "apply --dry-run lists steps" my_expect dry-run dryRun=true steps.0.action!=absent
+  my_ok list-dry profiles --store "$CLI_STORE" list
+  check "apply --dry-run saved no draft" my_expect list-dry result.draftRevision=null
+  check "apply --dry-run left the engine as it was" \
+    pwh_ok cli-alpha-dry nodes --prop node.name=mixyard_alpha --expect-count 1
+
+  my_ok apply apply --store "$CLI_STORE" --reviewed "$CASE_OUT/cli-config.json"
+  check "apply reports the engine at the desired state" my_expect apply matchesDesired=true audioApplied=true
+  local revision
+  revision=$(my_field apply desiredRevision)
+  for node in mixyard_cli-a mixyard_cli-b mixyard_cli-out mixyard_cli-out2; do
+    wait_node "$node" > /dev/null || fail "$node did not appear after apply"
+  done
+  check "apply removed the strips the profile does not name" \
+    pwh_ok cli-no-alpha nodes --prop node.name=mixyard_alpha --expect-count 0
+  my_ok status-applied status --store "$CLI_STORE"
+  check "status after apply: matches the desired revision" \
+    my_expect status-applied matchesDesired=true audioApplied=true "desiredRevision=$revision"
+
+  pwh tone "$CASE_OUT/tone-cli-a.wav" --tone "$CLI_FREQ_A=$AMP" --seconds $((6 * SECONDS_PER_CAPTURE + 30)) \
+    --rate "$RATE" > /dev/null
+  pwh tone "$CASE_OUT/tone-cli-b.wav" --tone "$CLI_FREQ_B=$AMP" --seconds $((6 * SECONDS_PER_CAPTURE + 30)) \
+    --rate "$RATE" > /dev/null
+  play_into mixyard_cli-a "$CASE_OUT/tone-cli-a.wav"
+  local play_a=$PLAY_PID
+  play_into mixyard_cli-b "$CASE_OUT/tone-cli-b.wav"
+  local play_b=$PLAY_PID
+  sleep 0.5
+  level_check "the applied profile plays A at 0 dB and B at -6 dB in cli-mix" cli_levels applied 0 -6
+
+  my_ok set set --store "$CLI_STORE" cli-b cli-mix -20
+  sleep 0.2
+  level_check "mixyard set moves B to -20 dB and leaves A" cli_levels set 0 -20
+  check "set saved the send in the desired draft at a gain of 0.1, unmuted" cli_draft_send 0.1 False
+  check "set made a new desired revision" my_expect set "desiredRevision!=$revision"
+
+  my_ok mute mute --store "$CLI_STORE" cli-b cli-mix
+  sleep 0.2
+  level_check "mixyard mute silences B in cli-mix and leaves A" cli_levels muted 0 -
+  my_ok unmute unmute --store "$CLI_STORE" cli-b cli-mix
+  sleep 0.2
+  level_check "mixyard unmute brings B back at -20 dB" cli_levels unmuted 0 -20
+  kill "$play_a" "$play_b" 2> /dev/null || true
+  wait "$play_a" "$play_b" 2> /dev/null || true
+
+  my_ok status-live status --store "$CLI_STORE"
+  check "status after live changes: matches the newest desired revision" \
+    my_expect status-live matchesDesired=true "desiredRevision=$(my_field unmute desiredRevision)"
+
+  # A change made outside the profile (the web UI, or mixyard-client) is a difference.
+  cli mix set-send-gain cli-b cli-mix -3
+  my_ok status-drift status --store "$CLI_STORE"
+  check "status reports the send changed outside the profile" my_expect status-drift \
+    matchesDesired=false audioApplied=false differences.0.action=set-send \
+    "differences.0.subject=cli-b -> cli-mix" differences.1.action=absent
+  # A live change elsewhere is refused while the engine differs, and saves nothing.
+  local drift_rc=0
+  my set-drifted set --store "$CLI_STORE" cli-a cli-mix -10 || drift_rc=$?
+  check "set on an engine that differs elsewhere exits 6" test "$drift_rc" -eq 6
+  check "set on a differing engine names the reason" grep -q engine-differs "$CASE_OUT/mixyard-set-drifted.err"
+  my_ok list-drifted profiles --store "$CLI_STORE" list
+  check "the refused set saved no draft" \
+    my_expect list-drifted "result.draftRevision=$(my_field status-drift desiredRevision)"
+  my_ok reapply apply --store "$CLI_STORE" --reviewed
+  my_ok status-reapplied status --store "$CLI_STORE"
+  check "apply restores the send, and only it" my_expect reapply steps.0.action=set-send \
+    "steps.0.subject=cli-b -> cli-mix" steps.1.action=absent
+  check "status after the re-apply matches the desired draft" my_expect status-reapplied matchesDesired=true
+
+  # Any local user can reach the HTTP API, so it must not stop the daemon.
+  curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"Stop"}' \
+    "$API/api/command" > "$CASE_OUT/http-stop.json"
+  check "the HTTP API refuses to stop the daemon" grep -q 'local socket only' "$CASE_OUT/http-stop.json"
+  sleep 1
+  check "the daemon still runs after the refused HTTP stop" kill -0 "$DAEMON_PID"
+  # Stop over the socket: the same clean shutdown as SIGTERM (daemon_stop's checks). It
+  # runs while an engine reset has the PipeWire manager down (the daemon waits 2 s before
+  # starting the next one): a stop must be honoured then too, on a fresh connection.
+  # A request sent before the manager stops waits for the next one, so wait for the
+  # daemon's log to say it is down, then ask.
+  local restarts
+  restarts=$(grep -c "Restarting Pipewire Manager in" "$DAEMON_LOG" || true)
+  curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' \
+    "$API/api/command" > "$CASE_OUT/reset-before-stop.json"
+  local manager_down=""
+  for _ in $(seq 100); do
+    if [ "$(grep -c "Restarting Pipewire Manager in" "$DAEMON_LOG" || true)" -gt "$restarts" ]; then
+      my status-resetting status --store "$CLI_STORE" || true
+      [ "$(my_field status-resetting daemon.reason)" = unreachable ] && manager_down=1
+      break
+    fi
+    sleep 0.05
+  done
+  check "status reports the engine down during a reset" test -n "$manager_down"
+  my_ok stop stop
+  check "mixyard stop reports the daemon stopped" my_expect stop wasRunning=true stopped=true
+  local _ stop_rc=0
+  for _ in $(seq 100); do kill -0 "$DAEMON_PID" 2> /dev/null || break; sleep 0.1; done
+  kill -0 "$DAEMON_PID" 2> /dev/null && fail "daemon still running 10 s after mixyard stop"
+  wait "$DAEMON_PID" || stop_rc=$?
+  DAEMON_PID=""
+  [ "$stop_rc" -eq 0 ] || fail "daemon exited with status $stop_rc after mixyard stop: $(tail -5 "$DAEMON_LOG")"
+  note "ok: daemon exited with status 0 after mixyard stop"
+  check "daemon removed its IPC socket after mixyard stop" test ! -e "$SOCK"
+  check "daemon logged no panic (mixyard stop)" sh -c 'grep -q "panicked at" "$1"; [ "$?" -eq 1 ]' _ "$DAEMON_LOG"
+  my_ok status-stopped status --store "$CLI_STORE"
+  check "status without a daemon: not running, nothing applied, desired revision kept" \
+    my_expect status-stopped daemon.running=false daemon.reason=not-running audioApplied=false \
+    "desiredRevision=$(my_field unmute desiredRevision)"
+  my_ok stop-again stop
+  check "a second mixyard stop finds no daemon and succeeds" my_expect stop-again wasRunning=false
+  rc=0
+  my set-stopped set --store "$CLI_STORE" cli-b cli-mix 0 || rc=$?
+  check "set without a daemon exits 4" test "$rc" = 4
+  check "set without a daemon names the reason" grep -q daemon-not-running "$CASE_OUT/mixyard-set-stopped.err"
+  my_ok list-stopped profiles --store "$CLI_STORE" list
+  check "set without a daemon changes no draft" \
+    my_expect list-stopped "result.draftRevision=$(my_field unmute desiredRevision)"
+}
