@@ -141,10 +141,13 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       code. The Tauri desktop prototype (`apps/desktop`) went with them: it
       only attached to that runtime, and the desktop app comes back on the
       fork (Toward 1.0).
-- [ ] Complete the third-party license inventory before any binary is
-      published ([#186](https://github.com/MGRAFF2006/mixyard/issues/186));
-      the release workflow refuses a tag until `THIRD_PARTY_NOTICES.md` carries
-      the `<!-- license-inventory: complete -->` marker that change adds.
+- [x] Complete the third-party license inventory before any binary is
+      published ([#186](https://github.com/MGRAFF2006/mixyard/issues/186)):
+      `scripts/license-inventory.sh` generates `THIRD_PARTY_LICENSES.md` from
+      the lockfiles and fails CI on drift, an unreviewed license, an
+      unrecorded asset or a missing copyright notice; `THIRD_PARTY_NOTICES.md`
+      carries the `<!-- license-inventory: complete -->` marker the release
+      workflow requires.
 - [x] A preview to run from source on a desktop: `scripts/preview.sh` checks
       the prerequisites, builds with `--locked`, runs the daemon in a
       terminal or as a systemd user service and uninstalls it (settings,

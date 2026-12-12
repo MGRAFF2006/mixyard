@@ -1,5 +1,7 @@
 # Third-party notices
 
+<!-- license-inventory: complete -->
+
 Mixyard is MIT-licensed (see [LICENSE](LICENSE)). It includes or depends on
 the following third-party work, whose notices must travel with copies of
 Mixyard. This file covers upstream code, images and system libraries;
@@ -42,7 +44,7 @@ are byte-identical to GoXLR Utility at
 - `ipc/src/clients/ipc/asynchronous/ipc_socket.rs`,
   `ipc/src/clients/ipc/tokio/ipc_socket.rs` and
   `ipc/src/clients/ipc/asynchronous/mod.rs` (from `ipc/src/clients/ipc/`);
-- `web/public/wheel.png` (from `daemon/web-content/`);
+- `web/public/wheel.png` (from `daemon/web-content/`; see also below);
 - `.github/FUNDING.yml`.
 
 Other parts of the engine may derive from GoXLR Utility without being
@@ -88,6 +90,39 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
+### The GoXLR UI's colour wheel
+
+`web/public/wheel.png` is also byte-identical (Git blob
+`c8f82870f525ad4df91c1f3c972daf30f1b2ea23`) to the image that the GoXLR UI
+([GoXLR-on-Linux/goxlr-ui](https://github.com/GoXLR-on-Linux/goxlr-ui))
+added in commit `1e276bbb15fd7e69d62d10c4fd6ab3d2acfe8fb0` (2022-10-02,
+"Replaced the OS Colour Selector with a Colour Wheel"), under that project's
+license at that commit:
+
+```text
+MIT License
+
+Copyright (c) 2022 Craig McLure
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## pipewire-rs (FrostyCoolSlug fork)
 
 The engine's PipeWire bindings (`pipewire`, `pipewire-sys`, `libspa`,
@@ -122,15 +157,16 @@ DEALINGS IN THE SOFTWARE.
 ## Files the daemon ships
 
 `mixyard-daemon` embeds its web UI (`engine/pipeweaver/web`, built by Vite)
-and a tray icon. Every file in `web/public/`, every image or font in
-`web/src/` and every file the daemon includes with `include_bytes!` is
+and a tray icon. Every file in `web/public/`, every file in `web/src/` that
+is not source code, and every file the Rust code includes with
+`include_bytes!` (or `include_str!`, apart from code and configuration) is
 listed here with its origin; `scripts/license-inventory.sh --check` fails on
 one that is not.
 
 | File (in `engine/pipeweaver/`) | Origin | License |
 | --- | --- | --- |
 | `web/public/favicon.ico` | Mixyard's own (replaced Pipeweaver's) | MIT ([LICENSE](LICENSE)) |
-| `web/public/wheel.png` | GoXLR Utility, byte-identical (above) | GoXLR Utility's MIT license and the Music Tribe grant (above) |
+| `web/public/wheel.png` | GoXLR UI (2022), via GoXLR Utility; byte-identical (above) | The GoXLR UI's and GoXLR Utility's MIT licenses and the Music Tribe grant (above) |
 | `daemon/resources/icons/mixyard-large.png` | Mixyard's own (tray icon) | MIT ([LICENSE](LICENSE)) |
 
 The UI ships no font files; its CSS names fonts that the browser takes from
@@ -158,14 +194,25 @@ need a note:
   THIRD_PARTY_LICENSES.md.
 - **option-ext 0.2.0** (MPL-2.0), used through `directories`: shipped
   unmodified, compiled into `mixyard-daemon`. Its source code is available at
-  <https://github.com/soc/option-ext> and
-  <https://crates.io/crates/option-ext/0.2.0>; the MPL-2.0 text is in
-  THIRD_PARTY_LICENSES.md. Mixyard's license does not limit or alter
+  <https://github.com/soc/option-ext>, <https://crates.io/crates/option-ext/0.2.0>
+  and as the exact published package at
+  <https://static.crates.io/crates/option-ext/option-ext-0.2.0.crate>; the MPL-2.0 text is in
+  THIRD_PARTY_LICENSES.md. `scripts/license-inventory.sh` fails if another
+  MPL-2.0 crate or another option-ext version or source appears, until this
+  notice is reviewed. Mixyard's license does not limit or alter
   anyone's rights under the MPL-2.0 to option-ext's source code.
 - **ksni** (Unlicense): a public-domain dedication. **doctest-file**
   (0BSD): a permissive license without conditions.
 - **nnnoiseless** (BSD-3-Clause) includes the RNNoise model weights under
   the same license.
+
+## Rust standard library (compiled in)
+
+The Rust standard library is compiled into all three binaries. Its copyright
+notices, with those of the crates it includes, are in
+`rust-std-licenses/COPYRIGHT-library.html` and the license texts in
+`rust-std-licenses/licenses/` in the release archive, copied from the Rust
+toolchain that built it (the version CI pins in `.github/workflows/release.yml`).
 
 ## PipeWire SPA headers (compiled in)
 

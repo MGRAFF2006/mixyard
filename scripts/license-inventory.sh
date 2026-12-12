@@ -46,32 +46,30 @@ version=$("$CARGO_ABOUT" --version 2> /dev/null | awk '{print $2}') ||
   die "cargo-about not found; install $ABOUT_VERSION or set CARGO_ABOUT"
 [ "$version" = "$ABOUT_VERSION" ] || die "cargo-about $version found, $ABOUT_VERSION required"
 
-# Every asset file the binaries embed must be named in THIRD_PARTY_NOTICES.md: the web
-# UI's public/ files and src/ images and fonts (the rest of the Vite output that the
-# daemon embeds with include_dir! is covered by the npm inventory), and every file
-# that Rust code outside tests/ includes with include_bytes!, or with include_str!
-# unless it is code or JSON configuration. Paths in the notices are relative to
-# engine/pipeweaver, or to the repository for files outside it. Any failure here
-# fails the check (no process substitution, whose errors set -e cannot see).
+# Every asset file the binaries embed must be named in THIRD_PARTY_NOTICES.md: every
+# file in the web UI's public/ (tracked or not: Vite copies them all), every file in
+# its src/ that is not source code, and every file that Rust code outside tests/
+# includes with include_bytes!, or with include_str! unless it is code or JSON or
+# TOML configuration (the macro may span lines). The rest of the Vite output, which
+# the daemon embeds with include_dir!, is covered by the npm inventory. Paths in the
+# notices are relative to engine/pipeweaver, or to the repository for files outside
+# it.
 shipped_assets() {
-  local public matches line file macro target
-  public=$(git -C "$ROOT" ls-files engine/pipeweaver/web/public)
-  [ -n "$public" ] || die "git lists no files in engine/pipeweaver/web/public; the asset scan is broken"
+  local public
+  public=$(cd "$ROOT" && find engine/pipeweaver/web/public -type f | LC_ALL=C sort)
+  [ -n "$public" ] || die "found no files in engine/pipeweaver/web/public; the asset scan is broken"
   printf '%s\n' "$public"
-  git -C "$ROOT" ls-files engine/pipeweaver/web/src | { grep -Ei '\.(png|jpe?g|gif|svg|ico|webp|woff2?|ttf|otf)$' || true; }
-  matches=$(cd "$ROOT" && grep -rnoE --include='*.rs' --exclude-dir=target --exclude-dir=node_modules \
-    --exclude-dir=tests 'include_(bytes|str)!\("[^"]+"' src engine/pipeweaver) || [ $? = 1 ] ||
-    die "scanning the Rust sources for include_bytes!/include_str! failed"
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    file=${line%%:*}
-    macro=$(sed -E 's/.*include_(bytes|str)!.*/\1/' <<< "$line")
-    target=$(sed -E 's/.*include_(bytes|str)!\("([^"]+)"$/\2/' <<< "$line")
-    if [ "$macro" = str ]; then
-      case $target in *.rs | *.json | *.toml) continue ;; esac
-    fi
-    realpath -m --relative-to="$ROOT" "$ROOT/$(dirname "$file")/$target"
-  done <<< "$matches"
+  (cd "$ROOT" && find engine/pipeweaver/web/src -type f) |
+    { grep -Ev '\.(vue|js|mjs|cjs|ts|css|scss|json|html|d\.ts)$' || true; }
+  # shellcheck disable=SC2016 # Perl code, not shell.
+  (cd "$ROOT" && find src engine/pipeweaver -name '*.rs' -not -path '*/target/*' \
+    -not -path '*/node_modules/*' -not -path '*/tests/*' -print0 |
+    xargs -0 perl -0777 -ne 'while (/include_(bytes|str)!\s*\(\s*"([^"]+)"/g) {
+      my ($m, $t) = ($1, $2);
+      next if $m eq "str" && $t =~ /\.(rs|json|toml)$/;
+      (my $d = $ARGV) =~ s{/[^/]+$}{};
+      print "$d/$t\n";
+    }') | while IFS= read -r path; do realpath -m --relative-to="$ROOT" "$ROOT/$path"; done
 }
 assets=$(shipped_assets)
 missing=()
@@ -88,7 +86,10 @@ cargo fetch --locked --manifest-path "$ENGINE/Cargo.toml" > /dev/null
 (cd "$ENGINE/web" && npm ci --ignore-scripts --no-audit --no-fund > /dev/null)
 
 out=$(mktemp)
-trap 'rm -f "$out"' EXIT
+rust=$(mktemp)
+trap 'rm -f "$out" "$rust"' EXIT
+"$CARGO_ABOUT" generate --frozen --manifest-path "$ENGINE/Cargo.toml" \
+  -c "$ROOT/scripts/licenses/about.toml" "$ROOT/scripts/licenses/rust.hbs" > "$rust"
 {
   cat << EOF
 # Third-party licenses
@@ -99,8 +100,9 @@ do not edit by hand. Upstream code, images and system libraries are in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 EOF
-  "$CARGO_ABOUT" generate --frozen --manifest-path "$ENGINE/Cargo.toml" \
-    -c "$ROOT/scripts/licenses/about.toml" "$ROOT/scripts/licenses/rust.hbs"
+  cat "$rust"
+  echo
+  node "$ROOT/scripts/licenses/crate-notices.mjs" "$rust" "$ENGINE/Cargo.toml"
   echo
   node "$ROOT/scripts/licenses/web-licenses.mjs" "$ENGINE/web"
 } > "$out"
@@ -115,6 +117,18 @@ while IFS=' ' read -r name version; do
   [ -n "$name" ] || continue
   grep -qF "\`$name $version\`" "$out" || die "$name $version (from git) is missing from the inventory"
 done <<< "$git_crates"
+
+# MPL-2.0 is accepted for option-ext 0.2.0 from crates.io only: THIRD_PARTY_NOTICES.md
+# names that version's source. Another MPL-2.0 crate or version fails until its notice
+# is reviewed.
+mpl=$(awk '/^### .*\(MPL-2\.0\)/ { on = 1; next } /^### / { on = 0 } on && /^Used by:/' "$out")
+# shellcheck disable=SC2016 # literal backticks
+[ "$mpl" = 'Used by: [`option-ext 0.2.0`](https://github.com/soc/option-ext.git)' ] ||
+  die "MPL-2.0 crates changed (THIRD_PARTY_NOTICES.md names option-ext 0.2.0 only): $mpl"
+grep -A2 '^name = "option-ext"$' "$ENGINE/Cargo.lock" | grep -qxF 'source = "registry+https://github.com/rust-lang/crates.io-index"' ||
+  die "option-ext no longer comes from crates.io; review its MPL-2.0 source notice"
+grep -A1 '^name = "option-ext"$' "$ENGINE/Cargo.lock" | grep -qxF 'version = "0.2.0"' ||
+  die "option-ext is no longer 0.2.0; review its MPL-2.0 source notice"
 
 if [ $check = 1 ]; then
   if ! diff -u "$LICENSES" "$out" > /dev/null 2>&1; then

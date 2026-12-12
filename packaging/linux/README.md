@@ -22,17 +22,25 @@ else is needed to run the binaries.
 
 ## Start
 
+In a terminal, in this directory:
+
 ```sh
 mkdir -p ~/.local/bin
 cp mixyard mixyard-daemon mixyard-client ~/.local/bin/
-export PATH="$HOME/.local/bin:$PATH"
-mixyard-daemon --background
+cp starter.json ~/my-profile.json
+~/.local/bin/mixyard-daemon --background
 ```
 
-Open <http://127.0.0.1:6498>. Mixyard adds only its own virtual devices to
-your session; it uses none of your real microphones or outputs until you
-attach and allow them, and never changes your default devices. Stop it with
-Ctrl-C or `mixyard stop`; that removes everything it created.
+The daemon keeps running in this terminal; leave it open. Open
+<http://127.0.0.1:6498>. Mixyard adds only its own virtual devices to your
+session; it uses none of your real microphones or outputs until you attach
+and allow them, and never changes your default devices. Stop it with Ctrl-C
+here or `mixyard stop`; that removes everything it created. Closing the
+terminal kills it without that cleanup.
+
+The commands below go in a **second terminal**. If `~/.local/bin` is not on
+your `PATH` there (`command -v mixyard` prints nothing), run
+`export PATH="$HOME/.local/bin:$PATH"` first.
 
 ## First setup
 
@@ -43,8 +51,9 @@ stream-mic**, and a `monitor` mix on your headphones.
 1. Find your devices' names: `wpctl status`, then
    `wpctl inspect <number> | grep node.name` for your microphone and your
    headphones.
-2. Copy `starter.json` and replace `REPLACE-WITH-YOUR-MICROPHONE` and
-   `REPLACE-WITH-YOUR-HEADPHONES` with those names.
+2. In `~/my-profile.json` (copied above), replace
+   `REPLACE-WITH-YOUR-MICROPHONE` and `REPLACE-WITH-YOUR-HEADPHONES` with
+   those names, and `cd ~`.
 3. Apply it and look at the result:
 
    ```sh
@@ -75,7 +84,8 @@ and `mixyard disarm` take a device back at once.
 
 ## Remove
 
-`mixyard stop`, then delete this directory. Mixyard's own files elsewhere:
+`mixyard stop`, then delete this directory, the three programs in
+`~/.local/bin` and `~/my-profile.json`. Mixyard's own files elsewhere:
 `~/.config/mixyard-daemon` (settings), `~/.local/share/mixyard-daemon`
 (logs), `~/.local/share/mixyard/profiles` (profiles) and, if you turned on
 "start on login" in the UI, `~/.config/autostart/io.mixyard.daemon.desktop`.
