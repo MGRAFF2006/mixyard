@@ -4,7 +4,21 @@
 //   alloc  malloc, calloc, realloc, free and the aligned variants
 //   wait   a futex wait through syscall(2) (how Rust's std and parking_lot
 //          block on a contended lock or a channel), sched_yield (parking_lot
-//          spinning on a held lock), and nanosleep/clock_nanosleep/usleep
+//          spinning on a held lock), nanosleep/clock_nanosleep/usleep, a
+//          pthread mutex, rwlock or semaphore another thread holds (tried
+//          first; only a failed try counts), and any pthread condition wait
+//   wake   a futex wake or requeue through syscall(2): how Rust's std, and
+//          the channels and task wakers built on it, hand work to a waiting
+//          thread, so a channel send that wakes its receiver shows here even
+//          when it neither allocates nor blocks
+//
+// What it cannot see: glibc's own futex calls (made inside glibc, not through
+// the hooked symbols, other than the pthread calls above), lock-free code that
+// spins without yielding, other system calls (write, read, ioctl: PipeWire's
+// own graph signalling uses them), and anything uncontended: a lock that is
+// free when taken costs an atomic operation and leaves no trace. A lock the
+// callback shares with the control side is therefore found by contention
+// (case 15 forces it), not by its mere use.
 //
 // It does not know which code made the call: everything on the thread counts,
 // PipeWire's own work included. It is a test instrument for the headless
@@ -16,10 +30,11 @@
 //
 //   event KIND MONOTONIC_NS TID ADDR ADDR ...   (return addresses, at most 24)
 //
-// plus "rt-thread TID NAME" when a data thread is named, and every second per
-// data thread "alive TID MONOTONIC_NS EPOLL_WAITS", so the suite can tell a
-// running thread from one the audit cannot see. Only the first 200 events of
-// a thread carry a backtrace; all are counted.
+// plus "ready PID" when the library loads (the suite checks it is the daemon's
+// and the only one), "rt-thread INDEX NAME" when a data thread is named, and
+// every second per data thread "alive TID MONOTONIC_NS EPOLL_WAITS", so the
+// suite can tell a running thread from one the audit cannot see. Only the
+// first 200 events of a thread carry a backtrace; all are counted.
 //
 // Build: cc -O2 -shared -fPIC -o rt-audit.so rt-audit.c -ldl -lpthread
 #define _GNU_SOURCE
@@ -30,6 +45,7 @@
 #include <linux/futex.h>
 #include <pthread.h>
 #include <sched.h>
+#include <semaphore.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -63,6 +79,21 @@ static int (*real_clock_nanosleep)(clockid_t, int, const struct timespec *, stru
 static int (*real_usleep)(useconds_t);
 static int (*real_setname)(pthread_t, const char *);
 static int (*real_epoll_wait)(int, struct epoll_event *, int, int);
+static int (*real_mutex_lock)(pthread_mutex_t *);
+static int (*real_mutex_trylock)(pthread_mutex_t *);
+static int (*real_rdlock)(pthread_rwlock_t *);
+static int (*real_tryrdlock)(pthread_rwlock_t *);
+static int (*real_wrlock)(pthread_rwlock_t *);
+static int (*real_trywrlock)(pthread_rwlock_t *);
+static int (*real_cond_wait)(pthread_cond_t *, pthread_mutex_t *);
+static int (*real_cond_timedwait)(pthread_cond_t *, pthread_mutex_t *, const struct timespec *);
+static int (*real_sem_wait)(sem_t *);
+static int (*real_sem_trywait)(sem_t *);
+
+// The next definition of NAME, looked up on first use: a hook may run before
+// the constructor (another library's constructor taking a lock).
+#define REAL(var, name) \
+    do { if (!var) var = dlsym(RTLD_NEXT, name); } while (0)
 
 static __thread int in_hook;
 static __thread int rt_cached; // 1 once this thread is known to be a data thread
@@ -198,6 +229,10 @@ long syscall(long number, ...) {
         if (op == FUTEX_WAIT || op == FUTEX_WAIT_BITSET || op == FUTEX_LOCK_PI ||
             op == FUTEX_WAIT_REQUEUE_PI)
             CHECK("wait");
+        else if (op == FUTEX_WAKE || op == FUTEX_WAKE_BITSET || op == FUTEX_WAKE_OP ||
+                 op == FUTEX_REQUEUE || op == FUTEX_CMP_REQUEUE || op == FUTEX_UNLOCK_PI ||
+                 op == FUTEX_CMP_REQUEUE_PI)
+            CHECK("wake");
     }
     return real_syscall(number, a[0], a[1], a[2], a[3], a[4], a[5]);
 }
@@ -220,6 +255,63 @@ int clock_nanosleep(clockid_t clock, int flags, const struct timespec *req, stru
 int usleep(useconds_t usec) {
     CHECK("wait");
     return real_usleep(usec);
+}
+
+// The pthread locks: try first, and count only a lock another thread holds.
+int pthread_mutex_lock(pthread_mutex_t *m) {
+    REAL(real_mutex_lock, "pthread_mutex_lock");
+    if (!in_hook && is_rt()) {
+        REAL(real_mutex_trylock, "pthread_mutex_trylock");
+        int r = real_mutex_trylock(m);
+        if (r != EBUSY) return r;
+        record("wait");
+    }
+    return real_mutex_lock(m);
+}
+
+int pthread_rwlock_rdlock(pthread_rwlock_t *l) {
+    REAL(real_rdlock, "pthread_rwlock_rdlock");
+    if (!in_hook && is_rt()) {
+        REAL(real_tryrdlock, "pthread_rwlock_tryrdlock");
+        int r = real_tryrdlock(l);
+        if (r != EBUSY) return r;
+        record("wait");
+    }
+    return real_rdlock(l);
+}
+
+int pthread_rwlock_wrlock(pthread_rwlock_t *l) {
+    REAL(real_wrlock, "pthread_rwlock_wrlock");
+    if (!in_hook && is_rt()) {
+        REAL(real_trywrlock, "pthread_rwlock_trywrlock");
+        int r = real_trywrlock(l);
+        if (r != EBUSY) return r;
+        record("wait");
+    }
+    return real_wrlock(l);
+}
+
+int sem_wait(sem_t *sem) {
+    REAL(real_sem_wait, "sem_wait");
+    if (!in_hook && is_rt()) {
+        REAL(real_sem_trywait, "sem_trywait");
+        if (real_sem_trywait(sem) == 0) return 0;
+        record("wait");
+    }
+    return real_sem_wait(sem);
+}
+
+// A condition wait always blocks.
+int pthread_cond_wait(pthread_cond_t *c, pthread_mutex_t *m) {
+    REAL(real_cond_wait, "pthread_cond_wait");
+    CHECK("wait");
+    return real_cond_wait(c, m);
+}
+
+int pthread_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *t) {
+    REAL(real_cond_timedwait, "pthread_cond_timedwait");
+    CHECK("wait");
+    return real_cond_timedwait(c, m, t);
 }
 
 // The data loop waits here once per iteration: the "alive" lines prove the

@@ -105,9 +105,12 @@ daemon_start() {
   DAEMON_LOG=$CASE_OUT/daemon-$1.log
   DAEMON_RT_LOG=$CASE_OUT/rt-audit-$1.log
   DAEMON_MAPS=$CASE_OUT/daemon-$1.maps
+  # A fresh audit log: rt_audit_check accepts only this daemon's lines.
+  rm -f "$DAEMON_RT_LOG"
   LD_PRELOAD=$RT_AUDIT_SO MIXYARD_RT_AUDIT_LOG=$DAEMON_RT_LOG \
     "$BIN/mixyard-daemon" --background > "$DAEMON_LOG" 2>&1 &
   DAEMON_PID=$!
+  DAEMON_AUDIT_PID=$DAEMON_PID
   local _
   for _ in $(seq 150); do
     curl -sf -o /dev/null "$API/api/get-devices" && break

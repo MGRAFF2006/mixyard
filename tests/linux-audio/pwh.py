@@ -1388,14 +1388,18 @@ def symbolize(addresses, maps):
 
 
 def cmd_rt_audit(args):
-    """No allocation, lock wait or sleep on a PipeWire data thread (rt-audit.c's log)."""
-    events, alive, threads = [], 0, 0
+    """No allocation, lock wait, wake or sleep on a PipeWire data thread
+    (rt-audit.c's log). With --pid, the log must come from that process alone:
+    one that also holds an earlier run's or another process's lines fails."""
+    events, alive, threads, ready = [], 0, 0, []
     with open(args.log) as f:
         for line in f:
             cols = line.split()
             if not cols:
                 continue
-            if cols[0] == "rt-thread":
+            if cols[0] == "ready":
+                ready.append(int(cols[1]))
+            elif cols[0] == "rt-thread":
                 threads += 1
             elif cols[0] == "alive" and args.since <= int(cols[2]) <= args.until:
                 alive += 1
@@ -1406,8 +1410,8 @@ def cmd_rt_audit(args):
     counts = {}
     for kind, _, _ in events:
         counts[kind] = counts.get(kind, 0) + 1
-    res = {"check": "rt-audit", "log": args.log, "data_threads": threads, "alive_reports": alive,
-           "events": counts}
+    res = {"check": "rt-audit", "log": args.log, "processes": ready, "data_threads": threads,
+           "alive_reports": alive, "events": counts}
     if events:
         # Only a thread's first 200 events carry a backtrace (rt-audit.c).
         traced = [e for e in events if e[2]]
@@ -1415,13 +1419,15 @@ def cmd_rt_audit(args):
         res["first"] = [{"kind": k, "stack": symbolize(trace, maps)[:12]} for k, _, trace in traced[:3]]
         if not traced:
             res["first"] = "no backtrace: the thread's first 200 events came before this window"
-    if threads == 0:
+    if args.pid is not None and ready != [args.pid]:
+        res["error"] = f"the log holds processes {ready}, expected only {args.pid}"
+    elif threads == 0:
         res["error"] = "the audit saw no PipeWire data thread (is rt-audit.so preloaded?)"
     elif alive < args.min_alive:
         res["error"] = f"{alive} reports from a running data thread, expected at least {args.min_alive}"
     elif events:
         res["error"] = f"{len(events)} forbidden calls on a PipeWire data thread"
-    return out(res, threads > 0 and alive >= args.min_alive and not events)
+    return out(res, "error" not in res)
 
 
 def cmd_ulid(args):
@@ -1481,10 +1487,15 @@ def cmd_hammer(args):
         t.start()
     for t in threads:
         t.join()
+    rate = totals["values"] / args.seconds
     res = {"check": "hammer", "clients": args.clients, "requests": totals["requests"],
-           "values": totals["values"], "errors": errors[:3],
-           "rate_per_s": round(totals["values"] / args.seconds)}
-    return out(res, not errors and totals["requests"] > 0)
+           "values": totals["values"], "errors": errors[:3], "rate_per_s": round(rate)}
+    if errors:
+        res["error"] = "a request failed"
+    elif rate < args.min_rate:
+        # Too few edits to expose a lock the callback shares with them.
+        res["error"] = f"{round(rate)} values/s applied, expected at least {args.min_rate:g}"
+    return out(res, "error" not in res and totals["requests"] > 0)
 
 
 def ws_frames(sock):
@@ -1521,8 +1532,9 @@ def ws_frames(sock):
 
 def cmd_meter_ws(args):
     """Meter events from the daemon's meter WebSocket for --seconds: the node --id
-    must report at least --min-percent, and events must keep coming (at least
-    --min-rate per second for that node)."""
+    must report at least --min-percent in every whole second of the window, at
+    least --min-rate events per second overall, and the socket must stay open
+    to the end."""
     import base64
     import socket
     sock = socket.create_connection(("127.0.0.1", args.port), timeout=args.seconds + 5)
@@ -1538,9 +1550,12 @@ def cmd_meter_ws(args):
         head += chunk
     if b" 101 " not in head.split(b"\r\n")[0]:
         return out({"check": "meter-ws", "error": head.split(b"\r\n")[0].decode()}, False)
-    end = time.monotonic() + args.seconds
+    start = time.monotonic()
+    end = start + args.seconds
     sock.settimeout(1)
-    events, peak = 0, 0
+    events, closed = 0, False
+    # The highest reading in each whole second of the window.
+    per_second = [0] * max(1, int(args.seconds))
     frames = ws_frames(sock)
     while time.monotonic() < end:
         try:
@@ -1548,15 +1563,24 @@ def cmd_meter_ws(args):
         except socket.timeout:
             continue
         except StopIteration:
+            closed = True
             break
         event = json.loads(text)
         if event.get("id") == args.id:
             events += 1
-            peak = max(peak, event.get("percent", 0))
+            second = min(int(time.monotonic() - start), len(per_second) - 1)
+            per_second[second] = max(per_second[second], event.get("percent", 0))
     sock.close()
     rate = events / args.seconds
-    res = {"check": "meter-ws", "id": args.id, "events": events, "rate_per_s": round(rate, 1), "peak": peak}
-    return out(res, peak >= args.min_percent and rate >= args.min_rate)
+    res = {"check": "meter-ws", "id": args.id, "events": events, "rate_per_s": round(rate, 1),
+           "per_second": per_second}
+    if closed:
+        res["error"] = "the daemon closed the meter socket during the window"
+    elif min(per_second) < args.min_percent:
+        res["error"] = f"a second without a reading of at least {args.min_percent} %"
+    elif rate < args.min_rate:
+        res["error"] = f"{rate:.1f} events/s, expected at least {args.min_rate:g}"
+    return out(res, "error" not in res)
 
 
 # ---------------------------------------------------------------- CLI
@@ -1786,8 +1810,9 @@ def main():
     p.add_argument("--since", type=int, default=0, help="CLOCK_MONOTONIC ns; earlier events are ignored")
     p.add_argument("--until", type=int, default=2**63, help="CLOCK_MONOTONIC ns; later events are ignored")
     p.add_argument("--min-alive", type=int, default=1,
-                   help="data-thread reports (one per 5 s) required inside the window")
+                   help="data-thread reports (one per second per thread) required inside the window")
     p.add_argument("--maps", help="/proc/PID/maps of the audited process, to name the code in a backtrace")
+    p.add_argument("--pid", type=int, help="the audited process: the only one the log may come from")
     p.set_defaults(fn=cmd_rt_audit)
 
     p = sub.add_parser("ulid", help="print a new ULID")
@@ -1800,6 +1825,7 @@ def main():
     p.add_argument("--clients", type=int, default=1, help="connections sending at the same time")
     p.add_argument("--set", action="append", required=True,
                    help='FILTER_ULID:PROPERTY_ID=VALUE_JSON, e.g. 01J...:1={"Float32": -6.0}')
+    p.add_argument("--min-rate", type=float, default=0, help="values applied per second, at least")
     p.set_defaults(fn=cmd_hammer)
 
     p = sub.add_parser("meter-ws", help="meter events for a node from the meter WebSocket")
