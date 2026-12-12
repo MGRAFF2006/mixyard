@@ -264,17 +264,28 @@ impl PipewireRunner {
     }
 }
 
-impl Drop for PipewireRunner {
-    fn drop(&mut self) {
+impl PipewireRunner {
+    /// Mixyard: stops the PipeWire and messaging threads and reports whether both ended
+    /// normally (false if either panicked), so a failed teardown is not taken for a clean one.
+    pub fn stop(mut self) -> bool {
+        self.shutdown()
+    }
+
+    fn shutdown(&mut self) -> bool {
+        if self.pipewire_thread.is_none() && self.messaging_thread.is_none() {
+            return true;
+        }
         info!("[PIPEWIRE] Stopping");
         // Send an exit message
         let _ = self.send_message(PipewireMessage::Quit(true));
+        let mut clean = true;
 
         // Wait on the threads to exit..
         if let Some(pipewire_thread) = self.pipewire_thread.take()
             && let Err(e) = pipewire_thread.join()
         {
             warn!("Unable to Join Pipewire Thread: {:?}", e);
+            clean = false;
         }
 
         info!("[PIPEWIRE] Main Thread Stopped");
@@ -283,10 +294,18 @@ impl Drop for PipewireRunner {
             && let Err(e) = messaging_thread.join()
         {
             warn!("Unable to Join Message Thread: {:?}", e);
+            clean = false;
         }
 
         info!("[PIPEWIRE] Message Thread Stopped");
         info!("[PIPEWIRE] Stopped");
+        clean
+    }
+}
+
+impl Drop for PipewireRunner {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
