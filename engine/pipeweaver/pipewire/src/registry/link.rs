@@ -3,13 +3,20 @@ use anyhow::anyhow;
 use pipewire::keys::{
     CLIENT_ID, LINK_INPUT_NODE, LINK_INPUT_PORT, LINK_OUTPUT_NODE, LINK_OUTPUT_PORT, OBJECT_SERIAL,
 };
-use pipewire::registry::GlobalObject;
+use pipewire::registry::{GlobalObject, RegistryRc};
 use pipewire::spa::utils::dict::DictRef;
 
-pub fn handle_link(id: u32, global: &GlobalObject<&DictRef>, store: &mut Store) {
+pub fn handle_link(
+    id: u32,
+    global: &GlobalObject<&DictRef>,
+    registry: &RegistryRc,
+    store: &mut Store,
+) {
     if let Some(props) = global.props
         && let Ok(link) = RegistryLink::try_from(props)
     {
+        // Mixyard: a link of Mixyard's that joins ends it did not ask for goes at once (#163).
+        store.link_global_add(id, &link, registry);
         store.unmanaged_link_add(id, link);
     }
 }

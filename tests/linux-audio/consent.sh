@@ -1,4 +1,4 @@
-# Microphone consent, output arming and foreign links (cases 12-14), for run.sh.
+# Microphone consent, output arming, foreign links and link endpoints (cases 12-15), for run.sh.
 #
 # Expects from run.sh, lib.sh and matrix.sh: RATE, SECONDS_PER_CAPTURE, CAPTURE_FRAMES, CASE_OUT,
 # BIN, API, cli, status_json, pw_id, pw_serial, recreated, capture_level, record_start,
@@ -14,6 +14,11 @@
 C_DEADLINE_MS=1000
 C_DEADLINE_FRAMES=$((RATE * C_DEADLINE_MS / 1000))
 C_FRAMES=$((SECONDS_PER_CAPTURE * RATE))
+# Case 15: how much sound a link that landed on the wrong device may carry before Mixyard destroys
+# it. Mixyard destroys it when it handles the link's registry global, and otherwise within one
+# foreign-link pass (FOREIGN_LINK_TICK, 50 ms).
+E_BOUND_MS=50
+E_BOUND_FRAMES=$((RATE * E_BOUND_MS / 1000))
 
 # c_link_ids FROM TO: ids of the links between two nodes, each named by node.name or, with a
 # "desc:" prefix, by node.description (strip filters share their node.name).
@@ -154,6 +159,54 @@ c_no_app_reports() {
 import json, sys
 r = json.load(sys.stdin)["audio"]["foreign_links"]["links"]
 sys.exit(any((x["from_name"] or "").startswith("harness.") for x in r))'
+}
+
+# c_misdirected KIND STRIP: case 15 for one kind of output strip. STRIP plays Alpha into
+# ci_hw_decoy; arming the decoy makes a link that lands on ci_hw_victim (the fault hook).
+c_misdirected() {
+  local kind=$1 strip=$2 label=e-$2 victim from
+  victim=$(pw_id ci_hw_victim)
+  cli node create "$kind" "$strip"
+  if [ "$kind" = virtual-target ]; then
+    wait_node "mixyard_${strip,,}" > /dev/null || fail "mixyard_${strip,,} did not appear"
+  fi
+  cli mix add-send Alpha "$strip" 0
+  cli node edit "$strip" attach-physical-node "$(pw_id ci_hw_decoy)"
+  sleep 0.5
+  check "$strip: before arming nothing is linked into ci_hw_victim" \
+    pwh_ok "$label-before" links --to ci_hw_victim --expect-count 0
+  # Only what the daemon logs from here on counts.
+  from=$(($(wc -l < "$DAEMON_LOG") + 1))
+  record_start ci_hw_victim "$CASE_OUT/$label.wav" --monitor
+  sleep 1
+  C_T0=$(date +%s%3N)
+  # The destroyed link fails the arming, so the command reports an error (checked below).
+  "$BIN/mixyard-client" arm ci_hw_decoy > "$CASE_OUT/$label-arm.log" 2>&1 || true
+  check "$strip: no link into ci_hw_victim within ${C_DEADLINE_MS} ms of arming" c_unlinked_within "" ci_hw_victim
+  record_stop "$CAPTURE_FRAMES"
+  tail -n +"$from" "$DAEMON_LOG" > "$CASE_OUT/$label.log"
+  # The graph check alone would pass if the link never existed: the log shows it was made, and
+  # destroyed for joining the victim.
+  check "$strip: the daemon asked PipeWire for ci_hw_victim's port" \
+    grep -q "Fault injection: asking PipeWire for ci_hw_victim's port" "$CASE_OUT/$label.log"
+  check "$strip: and destroyed the link that landed on ci_hw_victim (node $victim)" \
+    grep -Eq "Destroying link [0-9]+: it joins ActualEnds \{.*input_node: $victim," "$CASE_OUT/$label.log"
+  check "$strip: ci_hw_victim got at most ${E_BOUND_MS} ms of sound" \
+    pwh_ok "$label" sound-frames --captured "$CASE_OUT/$label.wav" --max-frames "$E_BOUND_FRAMES" \
+    --min-frames "$C_FRAMES"
+  expect_fail "a capture of an armed output has more than ${E_BOUND_MS} ms of sound" \
+    pwh_quiet "$label-control" sound-frames --captured "$CASE_OUT/a-armed.wav" \
+    --max-frames "$E_BOUND_FRAMES" --min-frames 1
+  sleep 0.5
+  check "$strip: afterwards nothing is linked into ci_hw_victim" \
+    pwh_ok "$label-after" links --to ci_hw_victim --expect-count 0
+  check "$strip: ci_hw_victim gets exact silence" c_silent ci_hw_victim "$label-after"
+  # The failed link withdraws the decoy's arming, as any failed link to a real device does.
+  check "$strip: arming reports the failed link" \
+    grep -q "ci_hw_decoy\") failed, so it was disarmed again" "$CASE_OUT/$label-arm.log"
+  check "$strip: status says ci_hw_decoy is disarmed" c_device_flag Target ci_hw_decoy armed false
+  check "$strip: nothing is linked into ci_hw_decoy" pwh_ok "$label-decoy" links --to ci_hw_decoy --expect-count 0
+  cli node edit "$strip" remove
 }
 
 consent_cases() {
@@ -348,4 +401,23 @@ consent_cases() {
   pwh_ok f-mic-unlink unlink ci_hw_source mixyard_bravo || fail "could not unlink ci_hw_source -> mixyard_bravo"
   sleep 0.5
   check "once gone, it is no longer reported" c_foreign links ci_hw_source mixyard_bravo -
+
+  note "== 15. link endpoints: a link that lands on another device is destroyed (#163)"
+  # The daemon's fault hook (run.sh) asks PipeWire for ci_hw_victim's ports whenever Mixyard links
+  # ci_hw_decoy, as PipeWire 1.0 does when the decoy's port ids passed to another device before
+  # it handled the request. Mixyard checks the decoy's grant and serial; the link lands on the
+  # victim, which is attached nowhere and never armed.
+  check "the daemon runs with the fault hook" grep -q "Fault injection enabled" "$DAEMON_LOG"
+  local sink
+  for sink in ci_hw_decoy ci_hw_victim; do
+    pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=$sink
+      node.description=$sink media.class=Audio/Sink audio.position=[FL FR] object.linger=true }" > /dev/null
+    wait_node "$sink" > /dev/null || fail "$sink did not appear"
+    c_listed Target "$sink" || fail "the daemon did not list $sink"
+  done
+  # A physical output's filter runs in the daemon; a virtual output's node runs in the PipeWire
+  # server, so its link can start before the daemon has seen it.
+  c_misdirected physical-target Cdecoy
+  c_misdirected virtual-target Cvdecoy
+  for sink in ci_hw_decoy ci_hw_victim; do pw-cli destroy "$(pw_id "$sink")" > /dev/null; done
 }

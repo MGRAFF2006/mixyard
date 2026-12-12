@@ -52,6 +52,8 @@ impl Store {
     ) -> Result<Ulid> {
         // Fetch the details of the links that need creating
         let mut group = self.prepare_links(source, dest, sender, registry)?;
+        #[cfg(feature = "fault-injection")]
+        self.fault_misdirect(&mut group);
 
         // Create a Parent ID for this link set
         let parent_id = Ulid::generate();
@@ -149,6 +151,9 @@ impl Store {
 
                 source_port: (src_id, src_index),
                 destination_port: (tgt_id, tgt_index),
+
+                #[cfg(feature = "fault-injection")]
+                misdirect: None,
             };
 
             port_map[port] = Some(store);
@@ -397,6 +402,8 @@ impl Store {
                     break;
                 }
             }
+            // Mixyard: the next pass checks the link's ends against this port link (#163).
+            self.foreign_links_dirty();
             self.managed_link_ready_check(id);
         }
     }
@@ -555,6 +562,11 @@ pub(crate) fn create_port_link(
     let id = map.internal_id;
     let (src_node, src_port) = map.source_port.clone();
     let (dest_node, dest_port) = map.destination_port.clone();
+    #[cfg(feature = "fault-injection")]
+    let (dest_node, dest_port) = match map.misdirect {
+        Some((node, port)) => (node, PortRef::Id(port)),
+        None => (dest_node, dest_port),
+    };
 
     let listener_info_store = listener_store;
     let link = core

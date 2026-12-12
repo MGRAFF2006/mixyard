@@ -9,7 +9,7 @@
 # daemon_start. It counts what the daemon cannot hide: every malloc family
 # call, futex wait or wake, contended pthread lock, sched_yield and sleep made
 # on a thread PipeWire names data-loop (rt-audit.c lists what it cannot see).
-# daemon_stop checks the whole run; case 15 checks its own windows.
+# daemon_stop checks the whole run; case 16 checks its own windows.
 
 # rt_audit_build DIR: compiles the shim into DIR. Sets RT_AUDIT_SO.
 rt_audit_build() {
@@ -77,7 +77,7 @@ rt_hammer() {
 }
 
 rt_cases() {
-  note "== 15. real-time safety: every filter type, parameters hammered while audio plays"
+  note "== 16. real-time safety: every filter type, parameters hammered while audio plays"
   local fx gain rnnoise bleep since play meter hammer rc=0 i id cycles min_cycles
   cli node create virtual-source Fx
   cli node create virtual-target FxOut

@@ -25,10 +25,11 @@ graph:
 | 12. Microphone consent | (Runs after case 8.) An attached microphone without consent is not linked, has no capture bridge, and its strip's mix is exact zeros; with consent the mix is an exact copy of the microphone's index-coded signal; a revoke unlinks it within 1 s and the mix is exact zeros from 1 s after the command; a microphone that comes back (same name, new node) has no consent, and a grant naming the old node's serial is refused; a drop of the bridge's link to a strip and a detach of that strip handled before the queued recovery (#153) leave the strip unlinked and silent, while the other strip keeps the microphone; a drop and a revoke where the bridge goes with its last strip leave nothing linked from the microphone, the mix silent and no panic in the daemon log | `pw-dump`, monitor capture (`silence`, `compare`), daemon status |
 | 13. Output arming | An attached output that is not armed gets no link and exact zeros; armed, it plays its mix at the send level; a disarm unlinks it within 1 s with exact zeros from 1 s after the command; a drop and a disarm handled before the queued recovery leave it unlinked and silent; an output that comes back is disarmed; an engine reset forgets consent and arming | `pw-dump`, monitor capture (`levels`, `silence`), daemon status |
 | 14. Foreign links | A foreign link from Mon's monitor into Alpha (a loop through the matrix) is removed within 1 s and reported as removed; a foreign link from the microphone into Bravo stays and is reported; application streams are not reported; a removed foreign link is no longer reported | `pw-dump`, daemon status |
-| 15. Real-time safety | (Runs after case 14.) PipeWire's data threads make no malloc-family call, futex wait, `sched_yield` or sleep: over each daemon's whole run, teardown included (checked at every stop, in the full suite and in `--matrix-only`), and in three windows of this case, which puts every effect (gain, RNNoise, bleep) on one source: all of them running while their parameters change; edit batches (2000 values each, from four connections) back to back while the source's tone reaches a target at exactly −6 dB in every 10 ms block; and the same edits at a 64-frame quantum, where a lock the callback shared with the edits would be hit many times a second. A meter WebSocket client receives the source's level | `rt-audit.so` (`LD_PRELOAD`) and `pwh.py rt-audit`, `levels`, `pwh.py meter-ws` |
+| 15. Link endpoints | (Test-only hook, see Run it.) Arming a sink makes Mixyard's link land on another sink that was never armed, as PipeWire 1.0 does when the armed sink's port id passed to another device before it handled the request (#163): for a physical and a virtual output, the daemon logs that it destroyed the link that joined the other sink, the other sink has no link within 1 s and hears at most 50 ms of sound (exact zeros afterwards), and the armed sink ends disarmed and unlinked | daemon log, `pw-dump`, monitor capture (`pwh.py sound-frames`, `silence`), daemon status |
+| 16. Real-time safety | (Runs after case 15.) PipeWire's data threads make no malloc-family call, futex wait or wake, contended pthread lock wait, condition wait, `sched_yield` or sleep: over each daemon's whole run, teardown included (checked at every stop, in the full suite and in `--matrix-only`), and in three windows of this case, which puts every effect (gain, RNNoise, bleep) on one source. First each effect shows in the target's audio: RNNoise takes a steady tone at least 10 dB below the gain's −6 dB, the bleep replaces it with its own tone. Then the windows: all effects running while their parameters change, with a meter WebSocket reading the source in every second; edit batches (2000 values each, from four connections, at least 10 000 values/s applied) back to back while the source's tone reaches the target at exactly −6 dB in every 10 ms block; and the same edits at a 64-frame quantum, where a lock the callback shared with the edits would be hit many times a second. Each effect's callback cycle count, logged when it is removed, shows the 64-frame window ran | `rt-audit.so` (`LD_PRELOAD`) and `pwh.py rt-audit`, `levels`, `hammer`, `meter-ws`, daemon log |
 
 Expected levels come from the dB values the test sets, not from the daemon.
-Cases 3–8 and 15 also run on their own at 44.1 kHz (`--rate 44100 --matrix-only`).
+Cases 3–8 and 16 also run on their own at 44.1 kHz (`--rate 44100 --matrix-only`).
 
 `levels` checks each tone in every second and in every 10 ms block: the
 signal must be exactly the expected tones, without silence, clicks or a phase
@@ -81,7 +82,7 @@ no data thread at all. It counts everything on the thread, PipeWire's own
 work included.
 
 Its limit: a lock taken without contention is a single atomic instruction
-and invisible to it. Case 15 therefore makes contention likely: while edit
+and invisible to it. Case 16 therefore makes contention likely: while edit
 batches run, a shared lock is held for well under 1 % of the time, so at
 CI's quantum (2048) the callback rarely meets it; at 64 frames it does many
 times a second. Checked by mutants on a Boat VM (PipeWire 1.0.5): one
@@ -104,10 +105,18 @@ The session refuses to start outside CI or a container, so it cannot touch
 your own audio. In a throwaway container or VM:
 
 ```sh
-cargo build --locked --release --manifest-path engine/pipeweaver/Cargo.toml
+cargo build --locked --release --manifest-path engine/pipeweaver/Cargo.toml \
+  --features mixyard-daemon/fault-injection
 tests/linux-audio/install-deps.sh
 tests/linux-audio/run.sh --bin engine/pipeweaver/target/release --out linux-audio-out
 ```
+
+The `fault-injection` feature builds in a test-only hook that case 15 needs:
+with `MIXYARD_FAULT_LINK_LANDS_ON=<decoy>:<victim>` (run.sh sets it), every
+link Mixyard asks for into the device `<decoy>` is requested from PipeWire
+with `<victim>`'s ports (`engine/pipeweaver/pipewire/src/store/fault.rs`).
+CI's audio lanes build with it; release builds never do. Without it, case 15
+fails at its first check.
 
 `MIXYARD_HARNESS_ALLOW_HOST=1` overrides the container check on a disposable
 machine. Logs, captures, `pw-dump` snapshots and each check's JSON land in
@@ -123,10 +132,10 @@ machine. Logs, captures, `pw-dump` snapshots and each check's JSON land in
   1 (fail) or 2 (error).
 - `lib.sh`: shell helpers for playing, recording and checks.
 - `matrix.sh`: the mix matrix cases (3–8).
-- `consent.sh`: microphone consent, output arming and foreign links (12–14),
-  run after case 8.
-- `rt.sh`, `rt-audit.c`: the real-time audit and case 15. The audit needs a C
+- `consent.sh`: microphone consent, output arming, foreign links and link
+  endpoints (12–15), run after case 8.
+- `rt.sh`, `rt-audit.c`: the real-time audit and case 16. The audit needs a C
   compiler (`install-deps.sh` installs `gcc`) and `addr2line` (binutils) to
   name the code in a backtrace.
 - `run.sh`: the cases above; `--rate HZ` sets the graph rate and
-  `--matrix-only` runs cases 3–8 and 15 alone.
+  `--matrix-only` runs cases 3–8 and 16 alone.
