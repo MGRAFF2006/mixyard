@@ -47,11 +47,20 @@ for var in XDG_CONFIG_HOME XDG_DATA_HOME; do
     die "$var=$value is not an absolute path; set it to one or unset it"
 done
 INSTALL_DIR=$HOME/.local/bin
-# Without duplicate or trailing slashes, as systemd spells unit paths. Nothing else
-# changes: "dir/.." keeps its meaning through symbolic links.
-squeeze_slashes() { sed -E 's#/+#/#g; s#(.)/$#\1#' <<< "$1"; }
-CONFIG_HOME=$(squeeze_slashes "${XDG_CONFIG_HOME:-$HOME/.config}")
-DATA_HOME=$(squeeze_slashes "${XDG_DATA_HOME:-$HOME/.local/share}")
+# simplify_path VAR PATH: set VAR to the absolute PATH as systemd spells unit paths,
+# without duplicate slashes, "." components or a trailing slash. Each step names the
+# same directory; ".." stays, since it would not through a symbolic link. Plain
+# string operations, so any character in a name, newlines too, is kept.
+simplify_path() {
+  local p=$2
+  while [[ $p == *//* ]]; do p=${p//\/\//\/}; done
+  while [[ $p == */./* ]]; do p=${p//\/.\//\/}; done
+  [[ $p == */. ]] && p=${p%.}
+  [[ $p == ?*/ ]] && p=${p%/}
+  printf -v "$1" '%s' "$p"
+}
+simplify_path CONFIG_HOME "${XDG_CONFIG_HOME:-$HOME/.config}"
+simplify_path DATA_HOME "${XDG_DATA_HOME:-$HOME/.local/share}"
 STORE=$DATA_HOME/mixyard/profiles
 AUTOSTART_FILES=("$CONFIG_HOME/autostart/io.mixyard.daemon.desktop"
   "$CONFIG_HOME/autostart/io.mixyard.daemon.mixyard.desktop")
