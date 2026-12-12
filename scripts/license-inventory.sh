@@ -6,6 +6,9 @@
 #                                          the daemon ships is missing from
 #                                          THIRD_PARTY_NOTICES.md
 #
+# The asset check reads source text. It catches ordinary assets and include macros,
+# not source written to evade it; a compiler-based cross-check is tracked in #199.
+#
 # THIRD_PARTY_LICENSES.md lists every Rust crate in the engine's dependency graph
 # for x86_64 Linux (normal and build dependencies; the root crate `mixyard` is part
 # of that graph) and every production npm package of the embedded web UI, each with
@@ -50,8 +53,9 @@ version=$("$CARGO_ABOUT" --version 2> /dev/null | awk '{print $2}') ||
 
 # Every asset file the binaries embed must have a row in the "Files the daemon ships"
 # table of THIRD_PARTY_NOTICES.md:
-#   - every file or symlink in the web UI's public/ (tracked or not: Vite copies them
-#     all, following links);
+#   - every file in the web UI's public/ (tracked or not: Vite copies them all);
+#   - no symlink anywhere under engine/pipeweaver/web: Vite follows links, into files
+#     this check would not see;
 #   - every other file under engine/pipeweaver/web (outside node_modules and Vite's
 #     dist/ output), wherever index.html or the sources may reference it from (Vite
 #     also imports any file as text with ?raw), except source code (.vue, .js, .mjs,
@@ -69,7 +73,10 @@ version=$("$CARGO_ABOUT" --version 2> /dev/null | awk '{print $2}') ||
 WEB_CONTENT="engine/pipeweaver/daemon/src/servers/http_server.rs ./daemon/web-content/"
 WEB_PROJECT_FILES='^engine/pipeweaver/web/(\.editorconfig|\.gitattributes|\.gitignore|\.vscode/extensions\.json|README\.md|index\.html|jsconfig\.json|package\.json|package-lock\.json)$'
 shipped_assets() {
-  local public
+  local public links
+  links=$(cd "$ROOT" && find engine/pipeweaver/web \( -path engine/pipeweaver/web/node_modules \
+    -o -path engine/pipeweaver/web/dist \) -prune -o -type l -print)
+  [ -z "$links" ] || die "symlink under engine/pipeweaver/web, which the asset check cannot follow: ${links//$'\n'/, }"
   public=$(cd "$ROOT" && find engine/pipeweaver/web/public ! -type d | LC_ALL=C sort)
   [ -n "$public" ] || die "found no files in engine/pipeweaver/web/public; the asset scan is broken"
   printf '%s\n' "$public"
@@ -91,10 +98,20 @@ shipped_assets() {
     realpath -m --relative-to="$ROOT" "$ROOT/$path"
   done
 }
-# The first column of the "Files the daemon ships" table: `path` per row.
+# The first column of the "Files the daemon ships" table: `path` per row. A row
+# without an origin or a license fails.
 recorded_assets() {
   awk '/^## Files the daemon ships/ { on = 1; next } /^## / { on = 0 }
-    on && /^\| `/ { split($0, cell, "`"); print cell[2] }' "$NOTICES"
+    on && /^\| `/ {
+      split($0, cell, "`"); n = split($0, col, "|")
+      origin = col[3]; license = col[4]; gsub(/^[ \t]+|[ \t]+$/, "", origin); gsub(/^[ \t]+|[ \t]+$/, "", license)
+      if (n != 5 || origin == "" || license == "") {
+        print "license-inventory: THIRD_PARTY_NOTICES.md row without an origin or a license: " cell[2] > "/dev/stderr"
+        bad = 1
+      }
+      print cell[2]
+    }
+    END { exit bad }' "$NOTICES"
 }
 recorded=$(recorded_assets)
 [ -n "$recorded" ] || die "THIRD_PARTY_NOTICES.md has no rows in its \"Files the daemon ships\" table"

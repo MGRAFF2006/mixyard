@@ -85,10 +85,19 @@ function stripComments(src) {
   return out;
 }
 
+// Rust drops a leading byte order mark, then a first line starting with #! unless
+// the #! begins an inner attribute (#![..], with only whitespace or comments between).
+function dropShebang(src) {
+  const text = src.startsWith("\uFEFF") ? src.slice(1) : src;
+  if (!text.startsWith("#!") || new RegExp(`^${WS}*\\[`).test(stripComments(text.slice(2)))) return text;
+  const nl = text.indexOf("\n");
+  return nl === -1 ? "" : text.slice(nl);
+}
+
 const MACRO = new RegExp(`\\binclude_(bytes|str|dir)${WS}*!${WS}*[([{]${WS}*`, "g");
 const RENAMED = new RegExp(`\\binclude_(bytes|str|dir)${WS}+as\\b`);
 for (const file of process.argv.slice(2)) {
-  const code = stripComments(readFileSync(file, "utf8"));
+  const code = stripComments(dropShebang(readFileSync(file, "utf8")));
   if (RENAMED.test(code)) console.log(`UNSUPPORTED ${file}`);
   for (const m of code.matchAll(MACRO)) {
     const literal = /^"([^"\\]+)"/.exec(code.slice(m.index + m[0].length));
