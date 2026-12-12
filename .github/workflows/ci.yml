@@ -1,7 +1,8 @@
 name: CI
-# Fast pull-request gate on GitHub-hosted runners. Job names are stable so they
-# can be required status checks: rust, engine, consoles. Slower lanes (other
-# operating systems, browser tests, desktop shell) run in nightly.yml.
+# Fast pull-request gate for the root crate (planner, profiles, PCM and DSP
+# core) on GitHub-hosted runners. The job name is stable so it can be a
+# required status check: rust. The engine and the mixyard CLI are checked in
+# linux-audio.yml; other operating systems and toolchains run in nightly.yml.
 'on':
   pull_request: null
   push:
@@ -33,86 +34,7 @@ jobs:
       run: cargo clippy --locked --all-targets -- -D warnings
     - name: Test
       run: cargo test --locked
-    - name: Portable core compiles without desktop services
+    - name: Portable core compiles without the profile store
       run: cargo check --locked --no-default-features --lib
     - name: PCM analyzer self-check
       run: python3 -B tests/oracles/selfcheck.py
-    - name: Linux adapter model tests (no PipeWire routing)
-      run: |
-        python3 -B adapters/linux/mixyard_linux.py --help > /dev/null
-        python3 -B adapters/linux/test_linux.py
-
-  engine:
-    name: engine
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-    - uses: actions/checkout@v5
-    - uses: dtolnay/rust-toolchain@stable
-      with:
-        components: rustfmt, clippy
-    - uses: Swatinem/rust-cache@v2
-      with:
-        workspaces: adapters/engine
-    - name: Format
-      run: cargo fmt --check --manifest-path adapters/engine/Cargo.toml
-    - name: Clippy
-      run: cargo clippy --locked --manifest-path adapters/engine/Cargo.toml --all-targets -- -D warnings
-    - name: Test
-      run: cargo test --locked --manifest-path adapters/engine/Cargo.toml
-    - name: Static C ABI sample and callback heap oracle
-      run: |
-        cargo build --locked --manifest-path adapters/engine/Cargo.toml --release
-        g++ -std=c++17 -O1 -g0 -Wall -Wextra -Werror -I adapters/engine/include \
-          adapters/engine/tests/abi_oracle.cpp adapters/engine/target/release/libmixyard_host.a \
-          -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free \
-          -ldl -lpthread -lm -o "$RUNNER_TEMP/abi-oracle"
-        "$RUNNER_TEMP/abi-oracle" adapters/engine/fixtures/owned-common-clock.json
-
-  consoles:
-    name: consoles
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-    - uses: actions/checkout@v5
-    - uses: pnpm/action-setup@v6
-      with:
-        version: 11.10.0
-        run_install: false
-    - uses: actions/setup-node@v7
-      with:
-        node-version: 24.13.1
-        cache: pnpm
-        cache-dependency-path: |
-          apps/web/pnpm-lock.yaml
-          apps/desktop/pnpm-lock.yaml
-    - name: Web console typecheck, unit tests and build
-      working-directory: apps/web
-      run: |
-        pnpm install --frozen-lockfile
-        pnpm check
-        pnpm build
-    - name: Desktop frontend typecheck, unit tests and build
-      working-directory: apps/desktop
-      run: |
-        pnpm install --frozen-lockfile
-        pnpm check
-        pnpm build
-    - uses: dtolnay/rust-toolchain@stable
-      with:
-        components: rustfmt
-    - uses: Swatinem/rust-cache@v2
-      with:
-        workspaces: |
-          tests/desktop-inspection
-          tests/desktop-profiles
-    - name: Desktop boundary crates (no Tauri or SDKs)
-      run: |
-        for crate in tests/desktop-inspection tests/desktop-profiles; do
-          cargo fmt --check --manifest-path "$crate/Cargo.toml"
-          cargo test --locked --manifest-path "$crate/Cargo.toml"
-        done
-    - name: Desktop native HTTP boundary tests (std only)
-      run: |
-        rustc --edition 2021 --test -C debuginfo=0 apps/desktop/src-tauri/src/control_http.rs -o "$RUNNER_TEMP/desktop-control-tests"
-        "$RUNNER_TEMP/desktop-control-tests"

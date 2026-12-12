@@ -4,7 +4,8 @@ Mixyard is a free, open-source audio router for Linux, Windows and macOS. You
 take your inputs (microphones, applications, the other side of a call), build
 several independent mixes from them (one for the call, one for the recording,
 one for your headphones) and send each mix to its own outputs at its own levels.
-You set it up in a local web console or in plain JSON files.
+You set it up in the engine's web UI, or as a JSON profile that the `mixyard`
+command applies.
 
 Mixyard's Linux audio engine in [`engine/`](engine/README.md) is an
 independently maintained, AI-assisted fork of
@@ -24,15 +25,12 @@ repository only, never to Pipeweaver.
 | --- | --- | --- |
 | Linux audio engine | Virtual inputs and outputs on your PipeWire session, a mix matrix (up to 32 mixes, each source sent into each mix at −90 to +12 dB with mute, mix-minus by leaving a send out), volume and mute per source, a mix and a mute per output, Mixyard links real microphones and outputs only with consent and arming per session, feedback loops through Mixyard broken, a web UI on `127.0.0.1` and a CLI | Mix management in the web UI, an access token for the local API |
 | Routing setups | Define sources, mixes, sends and outputs in JSON; validate them, plan them against a device inventory and explain each route; apply them to the engine with `mixyard apply`, change sends live with `mixyard set` and `mute`, and see with `mixyard status` what is applied and why not | Moving applications into Mixyard devices from Mixyard (choose the output in your sound settings) |
-| Web console | Edit and save routing drafts, manage named profiles, inspect plans in the browser on your own machine | Controlling live audio (use the engine's UI for that); access from other machines |
-| Audio processing | Gain, EQ (biquads), delay, compressor, expander, FIR and channel matrices, previewed offline with real meters and latency measurement | Processing live audio |
-| Runtime | A background service with private local IPC and read-only device discovery on Linux (PipeWire); superseded by the engine and retired next | — |
-| Desktop app | Tauri prototype that connects read-only to a running runtime | A packaged, finished desktop app and tray controls |
+| Audio processing | Gain, EQ (biquads), delay, compressor, expander, FIR and channel matrices in the core library, rendered offline with real meters and latency measurement | Processing live audio |
 
 The [roadmap](docs/ROADMAP.md) explains what comes next and in which order;
 the [foundation decision](docs/foundation-decision.md) explains why the engine
-is a Pipeweaver fork. [docs/STATUS.md](docs/STATUS.md) records older detailed
-evidence.
+is a Pipeweaver fork. [docs/STATUS.md](docs/STATUS.md) is a one-page summary of
+where things stand.
 
 ## Try it
 
@@ -55,26 +53,6 @@ and never writes your default output or input. While you have no other
 output at all (headphones unplugged, say), your desktop may use a Mixyard
 device as the default until a real one is back; Mixyard saves no default.
 Stopping it (Ctrl-C) removes everything it created. Details: [engine/README.md](engine/README.md).
-
-### Web console
-
-Nothing in this section opens audio devices or changes your system's audio
-settings.
-
-**Prerequisites:** [Rust](https://rustup.rs/) (stable), [Node.js](https://nodejs.org/) 24
-and [pnpm](https://pnpm.io/installation) 11.
-
-```sh
-git clone https://github.com/MGRAFF2006/mixyard.git
-cd mixyard
-./scripts/run-web.sh
-```
-
-The script installs and builds the web console, then starts the local service.
-Open the URL it prints (`Mixyard web: http://127.0.0.1:…`). The console starts
-empty: import a config or load the labelled simulated example. Options such as
-`--port PORT` and `--store DIRECTORY` are passed through, for example
-`./scripts/run-web.sh --port 9000`. See the [web console guide](apps/web/README.md).
 
 ### Command line
 
@@ -120,15 +98,12 @@ offline commands.
 | Path | What it is |
 | --- | --- |
 | [`engine/pipeweaver/`](engine/README.md) | Linux audio engine, a fork of Pipeweaver: `mixyard-daemon` (PipeWire graph, control API and web UI), the `mixyard` [CLI](docs/cli.md) and `mixyard-client` (low-level engine tool) |
-| [`src/`](src) | Rust core crate `mixyard`: routing policy and planner, PCM and Float64 DSP engine, profiles, runtime, and the local web service. Binaries: `mixyard-runtime`, `mixyard-web` |
-| [`apps/web/`](apps/web) | Vue web console served by `mixyard-web` on loopback |
-| [`apps/desktop/`](apps/desktop) | Tauri desktop prototype |
-| [`adapters/`](adapters) | The earlier [Linux](adapters/linux/README.md) (PipeWire) adapter and native [engine](adapters/engine) C ABI, to be retired (see the [roadmap](docs/ROADMAP.md)) |
-| [`tests/`](tests) | Integration tests, independent policy and PCM [oracles](tests/oracles/README.md), desktop check crates, and the headless [Linux audio suite](tests/linux-audio/README.md) for the engine |
+| [`src/`](src) | Rust core library `mixyard`: routing policy and planner, profile store, PCM and Float64 DSP core, diagnostics. No binaries; the engine and the CLI build on it |
+| [`tests/`](tests) | Core integration tests, independent policy and PCM [oracles](tests/oracles/README.md), and the headless [Linux audio suite](tests/linux-audio/README.md) for the engine |
 
 Design documents live in [`docs/`](docs): start with the
 [roadmap](docs/ROADMAP.md), the [foundation decision](docs/foundation-decision.md)
-and the [web service contract](docs/web-service.md).
+and the [CLI guide](docs/cli.md).
 
 ## Contributing
 

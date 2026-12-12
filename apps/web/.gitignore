@@ -1,3 +1,0 @@
-# Isolated browser evidence stays local / in CI artifacts.
-test-results/
-playwright-report/

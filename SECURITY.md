@@ -15,8 +15,8 @@ Report privately through GitHub's
 button is not available, open a public issue that only asks for a private
 contact channel, without any vulnerability details. Include in your report:
 
-- the affected component (CLI, `mixyard-runtime`, `mixyard-web`, web console,
-  desktop app, a platform adapter)
+- the affected component (`mixyard-daemon` and its web UI or API, the
+  `mixyard` CLI, `mixyard-client`, the core library)
 - the commit or version, your OS, and steps or a proof of concept
 - the impact you expect (for example, access from another local user or from
   the network)
@@ -27,13 +27,16 @@ otherwise.
 
 ## Security model in brief
 
-- **`mixyard-web` listens on loopback (`127.0.0.1`) only.** Its per-start
-  session token and strict `Origin` checks defend against cross-site requests
-  from web pages. They are **not** user authentication: any local process can
-  use the service. Do not expose the port to other machines through a reverse
-  proxy, port forward or tunnel.
-- `mixyard-runtime` exposes a private local IPC endpoint (Unix socket or Windows
-  named pipe) restricted to the current user.
+- **The engine's control API listens on loopback (`127.0.0.1:6498`) only.**
+  Its `Host` and `Origin` checks defend against DNS rebinding and cross-site
+  requests from web pages. They are **not** user authentication: any local
+  process can use the API until the API requires an access token (see the
+  [roadmap](docs/ROADMAP.md)). Do not expose the port to other machines
+  through a reverse proxy, port forward or tunnel.
+- The engine's local socket (`$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket`)
+  is restricted to the current user; `mixyard stop` works only there.
+- Real microphones are captured only after consent and real outputs play only
+  while armed, per device and per engine session.
 - No release binaries have been published yet. Build from source as described
   in the [README](README.md); when releases exist, verify downloads against the
   `SHA256SUMS` file attached to the release. Binaries are not code-signed yet.
