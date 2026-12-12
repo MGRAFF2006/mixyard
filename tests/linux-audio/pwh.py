@@ -643,6 +643,28 @@ def cmd_nodes(args):
                args.expect_count is None or len(found) == args.expect_count)
 
 
+def cmd_controls(args):
+    """NODE's volume and mute as its Props report them (channelVolumes, mute).
+    --expect-volume V: every channel within 0.001 of V (linear gain);
+    --expect-mute true|false: the mute flag. Fails if the node or a value is missing."""
+    found = [o for o in nodes(load_dump(args.dump)) if props(o).get("node.name") == args.node]
+    if len(found) != 1:
+        return out({"check": "controls", "node": args.node, "found": len(found)}, False)
+    volumes, mute = None, None
+    for entry in ((found[0].get("info") or {}).get("params") or {}).get("Props") or []:
+        if volumes is None and isinstance(entry.get("channelVolumes"), list):
+            volumes = entry["channelVolumes"]
+        if mute is None and isinstance(entry.get("mute"), bool):
+            mute = entry["mute"]
+    ok = volumes is not None and mute is not None
+    if ok and args.expect_volume is not None:
+        ok = bool(volumes) and all(abs(v - args.expect_volume) <= 0.001 for v in volumes)
+    if ok and args.expect_mute is not None:
+        ok = mute == (args.expect_mute == "true")
+    return out({"check": "controls", "node": args.node, "channelVolumes": volumes, "mute": mute,
+                "expect_volume": args.expect_volume, "expect_mute": args.expect_mute}, ok)
+
+
 def cmd_owned_names(args):
     """Every node the daemon created through its PipeWire connection is named
     `mixyard_<name>` (devices) or `mixyard.<filter>` (filters, bridges), so
@@ -808,12 +830,14 @@ def cmd_metadata_changes(args):
     the restore that fresh reads showed, so the harness asserts the restore
     with fresh reads instead. A missed entry can only hide a change, never
     invent one.
-    So no client wrote another sink, the default source, a configured default
-    or a stream target at any point. The writer is not attributed: metadata
-    records none, so a fallback in the window is accepted whoever wrote it
-    (Mixyard's own writes are ruled out by its compiled-in gates; see #154). When Mixyard sinks are no longer picked as
-    the fallback (ROADMAP), the evidence check needs another transition to look
-    for. Not seen: a rewrite of an entry to its baseline value."""
+    So the monitor recorded no write of another sink, the default source, a
+    configured default or a stream target; the fresh reads confirm the end
+    state. The writer is not attributed: metadata records none, so a fallback
+    in the window is accepted whoever wrote it (Mixyard's own writes are ruled
+    out by its compiled-in gates; see #154). When Mixyard sinks are no longer
+    picked as the fallback (ROADMAP), the evidence check needs another
+    transition to look for. Not seen: a rewrite of an entry to its baseline
+    value."""
     with open(args.log, "rb") as f:
         raw = f.read()
     log = raw.decode("utf-8", errors="replace")
@@ -1150,7 +1174,8 @@ def main():
                                ("owned-names", cmd_owned_names, "the daemon's nodes all have Mixyard names"),
                                ("assert-no-owned", cmd_assert_no_owned, "no Mixyard-owned objects or links remain"),
                                ("assert-not-linked", cmd_assert_not_linked, "no owned node links into NODE"),
-                               ("defaults", cmd_defaults, "default sink/source are not owned (and as expected)")):
+                               ("defaults", cmd_defaults, "default sink/source are not owned (and as expected)"),
+                               ("controls", cmd_controls, "NODE's volume and mute (Props), as expected")):
         p = sub.add_parser(name, help=helptext)
         p.add_argument("--dump", help="read this pw-dump JSON instead of the live session")
         p.set_defaults(fn=fn)
@@ -1167,6 +1192,10 @@ def main():
             p.add_argument("--wait", type=float, default=0)
         if name == "assert-not-linked":
             p.add_argument("node")
+        if name == "controls":
+            p.add_argument("node")
+            p.add_argument("--expect-volume", type=float)
+            p.add_argument("--expect-mute", choices=("true", "false"))
         if name == "defaults":
             p.add_argument("--expect-sink")
             p.add_argument("--expect-source")

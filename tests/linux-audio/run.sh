@@ -497,13 +497,18 @@ daemon_stop
 check "no Mixyard nodes or links after SIGTERM" pwh_ok no-owned-after-stop assert-no-owned --wait 5
 check "fake hardware unlinked after stop" hw_untouched after-stop
 # Seed an application assignment, as upstream's default profile had, so that
-# the restart checks below must actually clear one.
-python3 - "$PROFILE_FILE" "$MUSIC_ID" << 'EOF_PY' || fail "could not seed an application assignment"
+# the restart checks below must actually clear one. Also make Speakers sync
+# volume and mute with its devices (a profile-only setting) for the detach
+# check after the restart.
+python3 - "$PROFILE_FILE" "$MUSIC_ID" << 'EOF_PY' || fail "could not seed the profile"
 import json, sys
 path, target = sys.argv[1], sys.argv[2]
 with open(path) as f:
     profile = json.load(f)
 profile["application_mapping"]["Source"] = {"firefox": {"Firefox": target}}
+speakers = [x for x in profile["devices"]["targets"]["physical_devices"] if x["description"]["name"] == "Speakers"]
+assert len(speakers) == 1
+speakers[0]["sync_with_devices"] = True
 with open(path, "w") as f:
     json.dump(profile, f)
 EOF_PY
@@ -533,6 +538,48 @@ sys.exit(not all(n in names and names[n] == [] for n in ("Speakers", "Mic", "Cal
 sleep 1
 check "restart leaves the fake hardware unlinked and defaults unchanged" hw_untouched after-restart
 check "default metadata unchanged after the restart" pwh_ok metadata-restart metadata --expect "$CASE_OUT/default-metadata-before.json"
+# A strip that syncs volume and mute with its devices controls an attached
+# device only while attached: after an engine reset (which replays the
+# attachment onto both strips) and a detach, it no longer changes the
+# device's volume or mute, and the other strip stays linked.
+check "Speakers syncs with its devices after the restart" python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))["audio"]["profile"]["devices"]["targets"]["physical_devices"]
+sys.exit(not any(x["description"]["name"] == "Speakers" and x["sync_with_devices"] for x in d))' "$CASE_OUT/restart.status.json"
+cli node create physical-target Speakers2
+cli node edit Speakers attach-physical-node "$(pw_id ci_hw_sink)"
+cli node edit Speakers2 attach-physical-node "$(pw_id ci_hw_sink)"
+MUSIC_SERIAL=$(pw_serial mixyard_music)
+[ -n "$MUSIC_SERIAL" ] || fail "no object.serial for mixyard_music before the sync reset"
+curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio-sync.json"
+check "engine reset with a synced strip recreates mixyard_music" recreated
+wait_node mixyard_music > /dev/null || fail "mixyard_music not back after the sync reset"
+sleep 1
+check "after the reset Speakers and Speakers2 are linked into ci_hw_sink" \
+  pwh_ok hw-sink-sync-reset links --to ci_hw_sink --from-owned --expect-count 4
+# Positive control: while attached, the synced strip sets the device's controls.
+cli node edit Speakers set-volume 40
+for _ in $(seq 30); do pwh_ok sync-volume-40 controls ci_hw_sink --expect-volume 0.064 2> /dev/null && break; sleep 0.1; done
+check "the attached synced strip sets ci_hw_sink's volume" pwh_ok sync-volume-40 controls ci_hw_sink --expect-volume 0.064
+cli node edit Speakers set-target-mute-state muted
+for _ in $(seq 30); do pwh_ok sync-muted controls ci_hw_sink --expect-mute true 2> /dev/null && break; sleep 0.1; done
+check "the attached synced strip mutes ci_hw_sink" pwh_ok sync-muted controls ci_hw_sink --expect-mute true
+cli node edit Speakers set-target-mute-state unmuted
+for _ in $(seq 30); do pwh_ok sync-unmuted controls ci_hw_sink --expect-mute false 2> /dev/null && break; sleep 0.1; done
+check "the attached synced strip unmutes ci_hw_sink" pwh_ok sync-unmuted controls ci_hw_sink --expect-mute false
+cli node edit Speakers remove-physical-node 0
+sleep 0.5
+check "detaching ci_hw_sink from Speakers leaves Speakers2 linked" \
+  pwh_ok hw-sink-speakers2 links --to ci_hw_sink --from-owned --expect-count 2
+cli node edit Speakers set-volume 90
+cli node edit Speakers set-target-mute-state muted
+sleep 1
+check "the detached strip no longer changes ci_hw_sink's volume or mute" \
+  pwh_ok sync-detached controls ci_hw_sink --expect-volume 0.064 --expect-mute false
+cli node edit Speakers set-target-mute-state unmuted
+cli node edit Speakers2 remove
+sleep 0.5
+check "deleting Speakers2 leaves ci_hw_sink unlinked" pwh_ok hw-sink-none links --to ci_hw_sink --expect-count 0
 
 # ------------------------------------------------------------------------------
 note "== 7. no other output: the desktop's fallback ends when a real one returns"
