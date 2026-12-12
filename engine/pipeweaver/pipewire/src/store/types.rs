@@ -123,7 +123,6 @@ pub struct ManagedFilter {
 }
 
 /// Counters a filter's process callback keeps (see `ManagedFilter::close`).
-#[derive(Default)]
 pub(crate) struct FilterStats {
     /// Cycles processed.
     pub(crate) cycles: AtomicU64,
@@ -132,10 +131,22 @@ pub(crate) struct FilterStats {
     /// Input ports that had no buffer, or a short one, in a cycle: read as
     /// silence (or padded with it).
     pub(crate) missing_inputs: AtomicU64,
-    /// The shortest and longest cycle in frames (0: none yet). Only the
-    /// process callback writes them.
+    /// The shortest cycle in frames (`u32::MAX`: none yet) and the longest
+    /// (0: none yet). Only the process callback writes them.
     pub(crate) min_frames: AtomicU32,
     pub(crate) max_frames: AtomicU32,
+}
+
+impl FilterStats {
+    pub(crate) fn new() -> Self {
+        Self {
+            cycles: AtomicU64::new(0),
+            held_outputs: AtomicU64::new(0),
+            missing_inputs: AtomicU64::new(0),
+            min_frames: AtomicU32::new(u32::MAX),
+            max_frames: AtomicU32::new(0),
+        }
+    }
 }
 
 impl ManagedFilter {

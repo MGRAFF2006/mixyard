@@ -164,10 +164,16 @@ rt_cases() {
   # readings in every second.
   rt_set "$rnnoise" 0 '{"Bool":false}' || fail "could not disable RNNoise"
   sleep 1
-  pwh meter-ws --port "$PORT" --id "$fx" --seconds 11 --min-percent 0 --log "$CASE_OUT/meter-steps.jsonl" \
+  rm -f "$CASE_OUT/meter-steps.jsonl"
+  pwh meter-ws --port "$PORT" --id "$fx" --seconds 14 --min-percent 0 --log "$CASE_OUT/meter-steps.jsonl" \
     > "$CASE_OUT/meter-ws-steps.json" &
   meter=$!
-  sleep 1
+  # The steps start once the first Fx reading is in (the socket is open).
+  for i in $(seq 50); do
+    [ -s "$CASE_OUT/meter-steps.jsonl" ] && break
+    sleep 0.1
+  done
+  [ -s "$CASE_OUT/meter-steps.jsonl" ] || fail "no Fx meter reading within 5 s"
   local m6a m6b m26a m26b m0a m0b
   m6a=$(pwh now); sleep 2; m6b=$(pwh now)
   rt_set "$gain" 1 '{"Float32":-26.0}' || fail "could not set the gain to -26 dB"

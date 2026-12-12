@@ -154,11 +154,10 @@ impl FilterRt {
 
 impl FilterStats {
     /// Called from the process callback, the only writer: a load and a store,
-    /// no read-modify-write.
+    /// no read-modify-write. A zero-frame cycle counts too.
     fn record_frames(&self, frames: usize) {
         let frames = u32::try_from(frames).unwrap_or(u32::MAX);
-        let min = self.min_frames.load(Ordering::Relaxed);
-        if min == 0 || frames < min {
+        if frames < self.min_frames.load(Ordering::Relaxed) {
             self.min_frames.store(frames, Ordering::Relaxed);
         }
         if frames > self.max_frames.load(Ordering::Relaxed) {
@@ -200,15 +199,6 @@ impl ManagedFilter {
             return true;
         }
         self.closed = true;
-        debug!(
-            "[{}] Filter closing: cycles {}, frames {} to {}, held outputs {}, inputs read as silence {}",
-            self.id,
-            self.stats.cycles.load(Ordering::Relaxed),
-            self.stats.min_frames.load(Ordering::Relaxed),
-            self.stats.max_frames.load(Ordering::Relaxed),
-            self.stats.held_outputs.load(Ordering::Relaxed),
-            self.stats.missing_inputs.load(Ordering::Relaxed),
-        );
         // pw_filter_disconnect takes the node off the data loop (a blocking
         // invoke on it), so the callback is not running and will not run when
         // the process listener, with the processor, is freed.
@@ -222,6 +212,22 @@ impl ManagedFilter {
             std::mem::forget(self.filter.clone());
             return false;
         }
+        // The callback no longer runs, so these are its final counts.
+        let stats = &self.stats;
+        let min_frames = stats.min_frames.load(Ordering::Relaxed);
+        debug!(
+            "[{}] Filter closing: cycles {}, frames {} to {}, held outputs {}, inputs read as silence {}",
+            self.id,
+            stats.cycles.load(Ordering::Relaxed),
+            if min_frames == u32::MAX {
+                0
+            } else {
+                min_frames
+            },
+            stats.max_frames.load(Ordering::Relaxed),
+            stats.held_outputs.load(Ordering::Relaxed),
+            stats.missing_inputs.load(Ordering::Relaxed),
+        );
         self.process_listener.take();
         self.io_hook.take();
         self.state_listener.take();
@@ -314,7 +320,7 @@ impl Store {
         // Mixyard: the process callback owns the processor, its ports and its
         // scratch buffers outright. Parameters reach it through atomics the
         // control side shares (see FilterHandler), never through a lock.
-        let stats = Arc::new(FilterStats::default());
+        let stats = Arc::new(FilterStats::new());
         let mut rt = FilterRt::new(input_ports, output_ports, props.processor, stats.clone());
 
         debug!("[{}] Registering Filter Listeners", props.filter_id);
@@ -523,5 +529,17 @@ mod tests {
         );
         assert_eq!(output.len(), 4);
         assert_eq!(short.map(|buffer| buffer.len()), Some(2));
+    }
+
+    #[test]
+    fn the_frame_range_keeps_every_cycle_a_zero_frame_one_too() {
+        let stats = FilterStats::new();
+        for frames in [64, 0, 64] {
+            stats.record_frames(frames);
+        }
+        assert_eq!(stats.min_frames.load(Ordering::Relaxed), 0);
+        assert_eq!(stats.max_frames.load(Ordering::Relaxed), 64);
+        stats.record_frames(128);
+        assert_eq!(stats.max_frames.load(Ordering::Relaxed), 128);
     }
 }

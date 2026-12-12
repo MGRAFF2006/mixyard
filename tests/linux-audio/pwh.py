@@ -1476,7 +1476,8 @@ def cmd_hammer(args):
     values applied must reach --min-rate in every whole second (a reply comes
     once the daemon applied the batch), with at least --min-filter-requests
     replies for every filter in every whole second, so one stalled filter
-    shows. No request starts after the deadline."""
+    shows. No request starts after the deadline, and the last reply must come
+    within --max-overrun seconds of it, so the edits span the whole window."""
     import http.client
     import threading
     bodies = []  # (filter, body, values it applies)
@@ -1502,7 +1503,7 @@ def cmd_hammer(args):
     errors = []
 
     def client():
-        conn = http.client.HTTPConnection("127.0.0.1", args.port, timeout=30)
+        conn = http.client.HTTPConnection("127.0.0.1", args.port, timeout=args.seconds + 5)
         while time.monotonic() < end and not errors:
             for filt, body, count in bodies:
                 if time.monotonic() >= end:
@@ -1544,6 +1545,8 @@ def cmd_hammer(args):
     elif min(per_second) < args.min_rate:
         # A second with too few edits leaves a lock the callback shares with them unexposed.
         res["error"] = f"a second with {min(per_second)} values applied, expected at least {args.min_rate:g}"
+    elif res["overrun_s"] > args.max_overrun:
+        res["error"] = f"the last reply came {res['overrun_s']} s after the deadline, at most {args.max_overrun:g}"
     elif slowest and min(slowest[1]) < args.min_filter_requests:
         res["error"] = (f"a second with {min(slowest[1])} replies for {slowest[0]}, "
                         f"expected at least {args.min_filter_requests}")
@@ -1614,9 +1617,14 @@ def cmd_meter_ws(args):
                   f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
     head = b""
     while b"\r\n\r\n" not in head:
-        if time.monotonic() >= upgrade_end:
+        left = upgrade_end - time.monotonic()
+        if left <= 0:
             return out({"check": "meter-ws", "error": "no upgrade reply within 5 s"}, False)
-        chunk = sock.recv(1)
+        sock.settimeout(left)
+        try:
+            chunk = sock.recv(1)
+        except socket.timeout:
+            continue
         if not chunk:
             return out({"check": "meter-ws", "error": "connection closed during the upgrade"}, False)
         head += chunk
@@ -1628,7 +1636,7 @@ def cmd_meter_ws(args):
     # The highest reading and the number of readings in each whole second of the window.
     per_second = [0] * max(1, int(args.seconds))
     counts = [0] * len(per_second)
-    log = open(args.log, "w") if args.log else None
+    log = open(args.log, "w", buffering=1) if args.log else None  # line by line: rt.sh waits for the first
     frames = ws_frames(sock, end)
     while time.monotonic() < end:
         try:
@@ -1671,18 +1679,23 @@ def cmd_meter_ws(args):
 
 def cmd_meter_steps(args):
     """Judges stretches of a meter-ws --log: for each --step START_NS:END_NS:MIN:MAX,
-    every whole second from START has at least --min-per-second readings and
-    every reading from START to END is within MIN..MAX %."""
+    every reading from START to END is within MIN..MAX %, and every whole
+    second from START that ends by END has at least --min-per-second readings."""
     readings = [json.loads(line) for line in open(args.log) if line.strip()]
     res = {"check": "meter-steps", "log": args.log, "steps": []}
     errors = []
     for step in args.step:
         start, end, low, high = (int(x) for x in step.split(":"))
-        seconds = max(1, (end - start) // 1_000_000_000)
-        inside = [r for r in readings if start <= r["t"] < start + seconds * 1_000_000_000]
+        seconds = (end - start) // 1_000_000_000
+        if seconds < 1:
+            errors.append(f"a step of {(end - start) / 1e9:.3f} s, shorter than a second")
+            continue
+        inside = [r for r in readings if start <= r["t"] < end]
         counts = [0] * seconds
         for r in inside:
-            counts[(r["t"] - start) // 1_000_000_000] += 1
+            second = (r["t"] - start) // 1_000_000_000
+            if second < seconds:
+                counts[second] += 1
         outside = [r["percent"] for r in inside if not low <= r["percent"] <= high]
         res["steps"].append({"band": [low, high], "counts": counts,
                              "percent": sorted({r["percent"] for r in inside}), "outside": outside[:10]})
@@ -1954,6 +1967,8 @@ def main():
     p.add_argument("--min-rate", type=float, default=0, help="values applied in every whole second, at least")
     p.add_argument("--min-filter-requests", type=int, default=0,
                    help="replies for every filter in every whole second, at least")
+    p.add_argument("--max-overrun", type=float, default=0.5,
+                   help="seconds the last reply may come after the deadline")
     p.set_defaults(fn=cmd_hammer)
 
     p = sub.add_parser("meter-ws", help="meter events for a node from the meter WebSocket")
