@@ -7,11 +7,15 @@
 //! behind; nothing removes it automatically. A profile that is a symlink is replaced by a regular
 //! file on the first save; the file it pointed to is left as it was.
 //!
-//! A profile from before the mix matrix (A/B mixes) is kept once as `<file>.ab-backup` and
-//! migrated; the caller saves the result so the old file is only ever read once. The backup is
-//! written to a synced temporary file first and only then given its name, so the name never
-//! holds a partial copy. If the backup cannot be written, or a file already at its name is not
-//! a readable A/B profile, reading fails and the old file stays.
+//! A profile from before the mix matrix (A/B mixes) that migrates is kept once as
+//! `<file>.ab-backup`; the caller saves the result so the old file is only ever read once. The
+//! backup is written to a new synced temporary file first and only then given its name, so the
+//! name never holds a partial copy and nothing already on disk is removed. If an earlier start
+//! left a backup holding other bytes (it stopped before saving, and the file was edited since),
+//! the current bytes are kept as well, as `<file>.ab-backup-<unix seconds>[-<n>]`. If a backup
+//! cannot be written, or a file already at its name is not a readable A/B profile, reading
+//! fails and the old file stays. An A/B profile that does not fit the matrix gets no backup: it
+//! stays as it is.
 
 use anyhow::{Context, Result, anyhow, bail};
 use log::{info, warn};
@@ -29,14 +33,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// (including a symlink to a missing target, or a profile from a newer Mixyard) is first
 /// preserved as `<stem>.unreadable-<unix seconds>[-<n>].json`; if that fails, this returns an
 /// error and the caller must not save over `path`. An A/B profile that cannot be backed up, or
-/// does not fit the mix matrix, is also an error, and stays where it is (with its backup).
+/// does not fit the mix matrix, is also an error, and stays where it is.
 pub fn read_profile(path: &Path) -> Result<(Profile, bool)> {
     let error = match fs::read(path) {
         Ok(bytes) => {
-            // Parsed first: only a readable A/B profile gets the backup name, so a broken
-            // file set aside below cannot block a later migration of a good one.
+            // Parsed first: only an A/B profile that migrates gets the backup name, so a
+            // broken file set aside below cannot block a later migration of a good one, and
+            // one refused for its size stays untouched until it fits.
             let parsed = parse_profile(&bytes);
-            if !matches!(parsed, Err(ParseError::Unreadable(_))) {
+            if matches!(parsed, Ok((_, true))) {
                 keep_ab_backup(path, &bytes)
                     .context("unable to back up the A/B profile before migrating it")?;
             }
@@ -71,10 +76,10 @@ pub fn read_profile(path: &Path) -> Result<(Profile, bool)> {
     Ok((Profile::base_settings(), false))
 }
 
-/// Keeps the original bytes of a profile older than the mix matrix as `<path>.ab-backup`,
-/// unless that file already holds a readable A/B profile (an earlier start's backup). Returns
-/// whether a backup was written. Bytes that are not JSON are left to the parser, which reports
-/// them.
+/// Keeps the original bytes of a profile older than the mix matrix as `<path>.ab-backup`. If
+/// that file already holds a readable A/B profile (an earlier start's backup) with other bytes,
+/// these bytes are kept next to it too. Returns whether a backup was written. Bytes that are not
+/// JSON are left to the parser, which reports them.
 fn keep_ab_backup(path: &Path, bytes: &[u8]) -> Result<bool> {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
         return Ok(false);
@@ -88,53 +93,72 @@ fn keep_ab_backup(path: &Path, bytes: &[u8]) -> Result<bool> {
     let backup = PathBuf::from(backup);
     // An earlier start wrote it, completely (see below). Anything but a readable A/B profile
     // there is not a backup, and migrating without one would lose the A/B profile.
-    match fs::symlink_metadata(&backup) {
-        Ok(_) => {
-            check_ab_backup(&backup)?;
-            // The earlier start may have stopped before it synced the directory.
-            sync_parent(path)?;
-            return Ok(false);
-        }
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
+    let exists = match fs::symlink_metadata(&backup) {
+        Ok(_) => true,
+        Err(e) if e.kind() == ErrorKind::NotFound => false,
         Err(e) => return Err(e).with_context(|| format!("checking {:?}", backup)),
-    }
-    let mut tmp = backup.clone().into_os_string();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-
-    // A temporary file left by an interrupted start is replaced; create_new (O_EXCL) never
-    // follows a symlink left at `tmp`.
-    match fs::remove_file(&tmp) {
-        Ok(()) => {}
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => return Err(e).with_context(|| format!("removing {:?}", tmp)),
-    }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .with_context(|| format!("creating {:?}", tmp))?;
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .with_context(|| format!("writing {:?}", tmp))?;
-    drop(file);
-    // hard_link() never replaces a backup that appeared meanwhile.
-    let written = match fs::hard_link(&tmp, &backup) {
-        Ok(()) => true,
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
-        Err(e) => return Err(e).with_context(|| format!("linking {:?}", backup)),
     };
-    fs::remove_file(&tmp).with_context(|| format!("removing {:?}", tmp))?;
+    let written = if exists { false } else { write_new(&backup, bytes)? };
     if !written {
+        // An earlier start wrote it, completely (see write_new), or one appeared meanwhile.
+        // Anything but a readable A/B profile there is not a backup, and migrating without one
+        // would lose the A/B profile.
         check_ab_backup(&backup)?;
+        if fs::read(&backup).with_context(|| format!("reading {:?}", backup))? != bytes {
+            // That start stopped before saving, and the file changed since: keep this too.
+            let kept = keep_also(&backup, bytes)?;
+            info!("[Profile] Saved the changed A/B profile to {:?}", kept);
+        }
     }
-    // The backup must be durable before the migrated profile replaces the A/B file.
+    // The backup must be durable before the migrated profile replaces the A/B file (and the
+    // earlier start may have stopped before it synced the directory).
     sync_parent(path)?;
     if written {
         info!("[Profile] Saved the A/B profile to {:?}", backup);
     }
     Ok(written)
+}
+
+/// Gives `bytes` the name `target` unless something is there: written to a new synced
+/// temporary file (create_temporary never removes or follows anything), then hard-linked,
+/// which never replaces a file. Only the temporary file this call created is removed.
+fn write_new(target: &Path, bytes: &[u8]) -> Result<bool> {
+    let (mut file, tmp) = create_temporary(target)?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .with_context(|| format!("writing {:?}", tmp))
+        .and_then(|()| match fs::hard_link(&tmp, target) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(e).with_context(|| format!("linking {:?}", target)),
+        });
+    drop(file);
+    let removed = fs::remove_file(&tmp).with_context(|| format!("removing {:?}", tmp));
+    let written = written?;
+    removed?;
+    Ok(written)
+}
+
+/// Keeps `bytes` next to `backup` as `<backup>-<unix seconds>[-<n>]`.
+fn keep_also(backup: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    for n in 0..100 {
+        let mut name = backup.as_os_str().to_owned();
+        if n == 0 {
+            name.push(format!("-{seconds}"));
+        } else {
+            name.push(format!("-{seconds}-{n}"));
+        }
+        let kept = PathBuf::from(name);
+        if write_new(&kept, bytes)? {
+            return Ok(kept);
+        }
+    }
+    bail!("no free name next to {:?}", backup)
 }
 
 /// Fails unless `backup` is a regular file holding a readable A/B profile.
@@ -489,8 +513,10 @@ mod tests {
             "reading never writes the profile"
         );
 
-        // A later A/B file (say, restored by hand) is migrated, but the first backup stays.
-        fs::write(&path, V1.replace("Headphones", "Phones")).unwrap();
+        // A later A/B file (say, edited after a start that stopped before saving, or restored
+        // by hand) is migrated; the first backup stays, and the new bytes are kept too.
+        let changed = V1.replace("Headphones", "Phones");
+        fs::write(&path, &changed).unwrap();
         let (_, migrated) = read_profile(&path).unwrap();
         assert!(migrated);
         assert_eq!(
@@ -498,23 +524,45 @@ mod tests {
             V1,
             "an existing backup is kept"
         );
+        let also: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().contains(".ab-backup-"))
+            .collect();
+        assert_eq!(also.len(), 1, "the changed A/B profile is kept as well");
+        assert_eq!(fs::read_to_string(&also[0]).unwrap(), changed);
+
+        // The same bytes again need nothing new.
+        read_profile(&path).unwrap();
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
         fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn an_interrupted_backup_is_redone_in_full() {
+    fn the_backup_neither_removes_nor_follows_what_is_at_a_temporary_name() {
         let dir = scratch_dir("ab-interrupted");
         let path = dir.join("mixyard-profile.json");
         let backup = dir.join("mixyard-profile.json.ab-backup");
-        let tmp = dir.join("mixyard-profile.json.ab-backup.tmp");
+        // Part of a copy an interrupted start left, or a file that is not ours at all.
+        let old_tmp = dir.join("mixyard-profile.json.ab-backup.tmp");
+        let ours = dir.join(format!(
+            "mixyard-profile.json.ab-backup.tmp-{}-0",
+            std::process::id()
+        ));
         fs::write(&path, V1).unwrap();
-        // A start that stopped while writing left only part of the copy.
-        fs::write(&tmp, &V1[..V1.len() / 2]).unwrap();
+        fs::write(&old_tmp, &V1[..V1.len() / 2]).unwrap();
+        fs::write(&ours, "not ours").unwrap();
 
         let (_, migrated) = read_profile(&path).unwrap();
         assert!(migrated);
         assert_eq!(fs::read_to_string(&backup).unwrap(), V1);
-        assert!(!tmp.exists(), "the temporary copy is removed");
+        assert_eq!(fs::read_to_string(&old_tmp).unwrap(), &V1[..V1.len() / 2]);
+        assert_eq!(fs::read_to_string(&ours).unwrap(), "not ours");
+        assert_eq!(
+            fs::read_dir(&dir).unwrap().count(),
+            4,
+            "only the temporary copy it made is gone"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -535,8 +583,9 @@ mod tests {
         assert!(read_profile(&path).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), v1, "not set aside");
         assert_eq!(
-            fs::read_to_string(dir.join("mixyard-profile.json.ab-backup")).unwrap(),
-            v1
+            fs::read_dir(&dir).unwrap().count(),
+            1,
+            "no backup until it fits"
         );
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -605,8 +654,14 @@ mod tests {
         let dir = scratch_dir("ab-backup-fails");
         let path = dir.join("mixyard-profile.json");
         fs::write(&path, V1).unwrap();
-        // A directory where the temporary copy would go makes the backup fail.
-        fs::create_dir(dir.join("mixyard-profile.json.ab-backup.tmp")).unwrap();
+        // Every name the temporary copy could take is in use, so the backup fails.
+        for n in 0..100 {
+            fs::create_dir(dir.join(format!(
+                "mixyard-profile.json.ab-backup.tmp-{}-{n}",
+                std::process::id()
+            )))
+            .unwrap();
+        }
 
         assert!(read_profile(&path).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), V1);

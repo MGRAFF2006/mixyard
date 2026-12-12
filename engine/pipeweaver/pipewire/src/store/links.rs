@@ -4,7 +4,7 @@
 //! the managed link ready, so most of this module is bookkeeping around
 //! `pending_link_syncs` until that's true.
 
-use super::{ManagedLink, ManagedLinkMap, PendingLinkSync, PortLocation, Store};
+use super::{ManagedLink, ManagedLinkMap, PendingLinkSync, PortLocation, PortRef, Store};
 use crate::{Direction, LinkType, PipewireReceiver};
 use anyhow::{Result, anyhow, bail};
 use log::{debug, error, warn};
@@ -87,7 +87,7 @@ impl Store {
         for port in PortLocation::iter() {
             let (_, src_index) = self.get_port(&source, Direction::Out, port)?;
             let (_, tgt_index) = self.get_port(&dest, Direction::In, port)?;
-            port_pairs.push((src_index, tgt_index));
+            port_pairs.push((src_index.id(), tgt_index.id()));
         }
 
         // Find and destroy any unmanaged links between these exact ports
@@ -96,7 +96,7 @@ impl Store {
             .iter()
             .filter_map(|(id, link)| {
                 let should_remove = port_pairs.iter().any(|(out_port, in_port)| {
-                    link.output_port == *out_port && link.input_port == *in_port
+                    Some(link.output_port) == *out_port && Some(link.input_port) == *in_port
                 });
                 if should_remove { Some(*id) } else { None }
             })
@@ -156,7 +156,7 @@ impl Store {
         link: &LinkType,
         direction: Direction,
         location: PortLocation,
-    ) -> Result<(u32, u32)> {
+    ) -> Result<(u32, PortRef)> {
         // Ok, simple enough, pull out the relevant type, and get the port at location
         match link {
             LinkType::Node(id) => {
@@ -167,7 +167,7 @@ impl Store {
                 let id = node.pw_id.unwrap();
                 let port = node.port_map[location].unwrap();
 
-                Ok((id, port))
+                Ok((id, PortRef::Id(port)))
             }
             LinkType::Filter(id) => {
                 let filter = self.managed_filter_get(*id).unwrap();
@@ -175,7 +175,7 @@ impl Store {
                 let id = filter.pw_id.unwrap();
                 let port = filter.port_map[direction][location];
 
-                Ok((id, port))
+                Ok((id, PortRef::Id(port)))
             }
             LinkType::Matrix(id, slot) => self.matrix_port(*id, *slot, direction, location),
             LinkType::UnmanagedNode(id, port_map) => {
@@ -194,7 +194,7 @@ impl Store {
 
                     for (index, port) in ports.iter() {
                         if port.channel == *find {
-                            return Ok((*id, *index));
+                            return Ok((*id, PortRef::Id(*index)));
                         }
                     }
 
@@ -205,7 +205,7 @@ impl Store {
                 if ports.iter().count() == 1
                     && let Some(index) = ports.keys().next()
                 {
-                    return Ok((*id, *index));
+                    return Ok((*id, PortRef::Id(*index)));
                 }
 
                 // Iterate over the ports, try and find the location
@@ -213,7 +213,7 @@ impl Store {
                     if let Ok(port_location) = PortLocation::from_str(&port.channel)
                         && port_location == location
                     {
-                        return Ok((*id, *index));
+                        return Ok((*id, PortRef::Id(*index)));
                     }
                 }
 
@@ -441,8 +441,8 @@ pub(crate) fn create_port_link(
     listener_store: Weak<RefCell<Store>>,
 ) -> Result<()> {
     let id = map.internal_id;
-    let (src_node, src_port) = map.source_port;
-    let (dest_node, dest_port) = map.destination_port;
+    let (src_node, src_port) = map.source_port.clone();
+    let (dest_node, dest_port) = map.destination_port.clone();
 
     let listener_info_store = listener_store;
     let link = core
@@ -489,22 +489,34 @@ pub(crate) fn create_port_link(
     let listener_done_store = listener_info_store.clone();
     let listener_done_core = core.clone();
     let state_done = Cell::new(false);
+    let error_reported = Cell::new(false);
     let listener_state_store = listener_info_store.clone();
     let link_listener = link
         .add_listener_local()
         .info(move |info| {
             if info.change_mask().contains(LinkChangeMask::STATE) {
-                if state_done.get() {
-                    return;
-                }
                 // Mixyard: a link that failed reports it now, instead of the
-                // caller waiting for its timeout.
+                // caller waiting for its timeout; one that fails later, after
+                // it was confirmed, is dropped like a removed link (and the
+                // matrix wiring repairs it).
                 if let LinkState::Error(e) = info.state() {
-                    state_done.set(true);
+                    let confirmed = state_done.replace(true);
+                    if error_reported.replace(true) {
+                        return;
+                    }
                     warn!("[Link {}:{}] Link failed: {}", parent_id, id, e);
                     if let Some(store) = listener_state_store.upgrade() {
-                        store.borrow_mut().managed_link_error(parent_id, id);
+                        let mut store = store.borrow_mut();
+                        if confirmed {
+                            // Removing it here would free this listener while it runs.
+                            store.failed_links.push((parent_id, id));
+                        } else {
+                            store.managed_link_error(parent_id, id);
+                        }
                     }
+                    return;
+                }
+                if state_done.get() {
                     return;
                 }
                 if matches!(info.state(), LinkState::Active | LinkState::Paused) {

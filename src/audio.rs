@@ -11,10 +11,12 @@ pub mod pcm;
 
 /// Write every 4 KiB page of `buffer` once (its own value back, through a
 /// volatile write the compiler keeps), so lazily mapped zeroed memory is
-/// resident before a real-time thread uses it.
+/// resident before a real-time thread uses it. The last element is written
+/// too: an unaligned buffer can end on a page the stride steps over.
 pub fn touch_pages<T: Copy>(buffer: &mut [T]) {
     let step = (4096 / std::mem::size_of::<T>().max(1)).max(1);
-    for index in (0..buffer.len()).step_by(step) {
+    let last = buffer.len().checked_sub(1);
+    for index in (0..buffer.len()).step_by(step).chain(last) {
         let slot: *mut T = &mut buffer[index];
         // SAFETY: `slot` points to an initialized element of `buffer`.
         unsafe { slot.write_volatile(slot.read()) };

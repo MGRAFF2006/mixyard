@@ -10,7 +10,7 @@
 //! links address. A pair without a link costs PipeWire and the callback a
 //! skipped entry per cycle. A freed slot is reused by the next source or mix.
 
-use super::{PortLocation, Store};
+use super::{PortLocation, PortRef, Store};
 use crate::{Direction, MatrixProperties, MatrixSyncRequest};
 use anyhow::{Result, anyhow, bail};
 use log::{debug, warn};
@@ -101,8 +101,8 @@ pub(crate) struct ManagedMatrix {
     ready_sender: Option<Sender<()>>,
 
     // Dropped in Drop below: the filter is disconnected first, so the data
-    // thread no longer runs the process callback the listener owns (leaked if
-    // the disconnect fails).
+    // thread no longer runs the process callback the listener owns (both
+    // leaked if the disconnect fails).
     listener: Option<FilterListener<()>>,
     filter: FilterRc,
 }
@@ -113,13 +113,16 @@ impl Drop for ManagedMatrix {
         // invoke on it), so the callback is not running and will not run when
         // the listener, with the Rt and its cores, is freed.
         if let Err(e) = self.filter.disconnect() {
-            // The callback may still run: leak its state rather than free it
-            // under the data thread.
+            // The callback may still run: leak its state, and the filter and
+            // ports it points into, rather than free them under the data
+            // thread. (An extra reference that is never dropped keeps the
+            // pw_filter alive when the field drops.)
             warn!(
                 "[{}] Matrix disconnect failed, leaking its state: {e}",
                 self.id
             );
             std::mem::forget(self.listener.take());
+            std::mem::forget(self.filter.clone());
             return;
         }
         self.listener.take();
@@ -147,9 +150,9 @@ impl ManagedMatrix {
             return;
         }
         let control = &self.control;
-        // Loaded before `reached` below: a cycle that takes the mark's
-        // commands has not added its time yet, so the fade's start is never
-        // counted late. Time, not frames, so a rate change cannot cut it short.
+        // Loaded before `reached` below: the cycle that first renders the
+        // mark adds its time after publishing that, so the fade's start is
+        // never counted late. Time, not frames, so a rate change cannot cut it short.
         let rendered = control.shared().rendered_ns.load(Ordering::Acquire);
         let ramp = u64::from(RAMP_MS) * 1_000_000;
         let published = control.published();
@@ -218,11 +221,18 @@ impl ManagedMatrix {
 /// (pw_filter_add_port fails only beyond filter.c's 1024 ports, or out of
 /// memory, and the binding then panics); the matrix has 192 ports, so a lone
 /// port that would shift later slots' `slot * 2 + channel` ids cannot occur.
+/// The name of a matrix port: unique among the filter's ports of its
+/// direction, and what links to it name (see [`PortRef`]).
+fn port_name(input: bool, slot: Slot, location: PortLocation) -> String {
+    if input {
+        format!("source_{slot}_input_{location}")
+    } else {
+        format!("mix_{slot}_output_{location}")
+    }
+}
+
 fn add_pair(filter: &FilterRc, direction: utils::Direction, slot: Slot) -> Result<[MatrixPort; 2]> {
-    let (prefix, flow) = match direction {
-        utils::Direction::Input => ("source", "input"),
-        _ => ("mix", "output"),
-    };
+    let input = matches!(direction, utils::Direction::Input);
     let mut ports = vec![];
     for location in PortLocation::iter() {
         let port = filter
@@ -231,7 +241,7 @@ fn add_pair(filter: &FilterRc, direction: utils::Direction, slot: Slot) -> Resul
                 PortFlags::MAP_BUFFERS,
                 properties! {
                     *FORMAT_DSP => "32 bit float mono audio",
-                    *PORT_NAME => format!("{prefix}_{slot}_{flow}_{location}"),
+                    *PORT_NAME => port_name(input, slot, location),
                     *AUDIO_CHANNEL => format!("{location}")
                 },
                 &mut [],
@@ -295,10 +305,16 @@ impl Store {
             .process(move |filter, _, position| {
                 // Real-time thread: Rt::process takes no locks and never
                 // allocates, frees or panics.
-                let frames = position.clock.duration as u32;
+                let frames = usize::try_from(position.clock.duration).unwrap_or(usize::MAX);
                 let rate = position.clock.rate.denom;
-                let mut io = Io { filter, frames };
-                rt.process(rate, frames as usize, &mut io);
+                // Rt::process skips a cycle longer than MAX_FRAMES, but still
+                // zeroes the outputs: never ask PipeWire for more samples than
+                // a matrix buffer holds, whatever the clock reports.
+                let mut io = Io {
+                    filter,
+                    frames: frames.min(mixyard_engine_matrix::MAX_FRAMES) as u32,
+                };
+                rt.process(rate, frames, &mut io);
             })
             .register()
             .map_err(|e| anyhow!("Unable to register the matrix filter: {e:?}"))?;
@@ -384,9 +400,13 @@ impl Store {
             .map_err(|e| anyhow!("Matrix rejected the spec: {e}"))
     }
 
-    /// Periodic housekeeping: free returned cores, follow the graph rate and
-    /// retry anything a full ring held back.
+    /// Periodic housekeeping: handle links that failed after they were
+    /// confirmed, free returned cores, follow the graph rate and retry anything
+    /// a full ring held back.
     pub fn matrix_tick(&mut self) {
+        for (parent, link) in std::mem::take(&mut self.failed_links) {
+            self.managed_link_error(parent, link);
+        }
         let Some(matrix) = self.matrix.as_mut() else {
             return;
         };
@@ -400,31 +420,29 @@ impl Store {
         }
     }
 
-    /// The (node, local port id) of a matrix slot's channel.
+    /// The node and port name of a matrix slot's channel. Links name matrix
+    /// ports, never number them: PipeWire would read a node-local number as
+    /// another port's global id first (see [`PortRef`]).
     pub(crate) fn matrix_port(
         &self,
         id: Ulid,
         slot: Slot,
         direction: Direction,
         location: PortLocation,
-    ) -> Result<(u32, u32)> {
+    ) -> Result<(u32, PortRef)> {
         let matrix = self
             .matrix
             .as_ref()
             .filter(|m| m.id == id)
             .ok_or_else(|| anyhow!("Matrix {id} not found"))?;
         let pw_id = matrix.pw_id.ok_or_else(|| anyhow!("Matrix not ready"))?;
-        let pairs = match direction {
-            Direction::In => MAX_SOURCES,
-            Direction::Out => MAX_MIXES,
+        let (input, pairs) = match direction {
+            Direction::In => (true, MAX_SOURCES),
+            Direction::Out => (false, MAX_MIXES),
         };
         if slot as usize >= pairs {
             bail!("Matrix slot {slot} has no ports");
         }
-        let channel = match location {
-            PortLocation::Left => 0,
-            PortLocation::Right => 1,
-        };
-        Ok((pw_id, slot as u32 * 2 + channel))
+        Ok((pw_id, PortRef::Name(port_name(input, slot, location))))
     }
 }

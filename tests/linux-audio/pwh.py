@@ -57,13 +57,14 @@ def write_wav(path, samples, rate, channels=2):
         f.write(b"RIFF" + struct.pack("<I", len(body)) + body)
 
 
-def read_wav(path):
-    """Returns (rate, channels, samples as array('f'), interleaved)."""
+def read_wav(path, offset=False):
+    """Returns (rate, channels, samples as array('f'), interleaved), and with
+    offset=True also the data chunk's byte offset."""
     with open(path, "rb") as f:
         raw = f.read()
     if raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
         raise ValueError(f"{path}: not RIFF/WAVE")
-    pos, fmt, data = 12, None, None
+    pos, fmt, data, body = 12, None, None, None
     while pos + 8 <= len(raw):
         cid, size = raw[pos:pos + 4], struct.unpack("<I", raw[pos + 4:pos + 8])[0]
         body = pos + 8
@@ -87,7 +88,7 @@ def read_wav(path):
     samples.frombytes(data[:usable])
     if sys.byteorder != "little":
         samples.byteswap()
-    return rate, channels, samples
+    return (rate, channels, samples, body) if offset else (rate, channels, samples)
 
 
 def f32(x):
@@ -588,14 +589,23 @@ def cmd_click(args):
     the ramp (|sin| peaks within the first half period of a quarter), so the
     tone did fade (an unramped cut at a zero crossing passes the step bound,
     not this) and did not fade too early, too late or in another shape. All
-    channels end within a frame of each other, and there are --channels of them."""
-    rate, ch, samp = read_wav(args.captured)
+    channels end within a frame of each other, and there are --channels of them.
+
+    With --command-bytes (the capture file's size just before the command was
+    sent), the fade starts no earlier than that frame less --command-slack-ms:
+    the file lags the graph, so that frame is at or before the command."""
+    rate, ch, samp, data_at = read_wav(args.captured, offset=True)
     ramp = max(1, round(args.ramp_ms * rate / 1000))
     period = max(1, round(rate / args.freq))
     bound = args.amplitude * (2 * math.pi * args.freq / rate + 1 / ramp)
     res = {"check": "click", "captured": args.captured, "rate": rate, "ramp_frames": ramp, "bound": bound,
            "non_finite": non_finite(samp)}
     errors = []
+    earliest = command_frame = None
+    if args.command_bytes is not None:
+        command_frame = max(0, args.command_bytes - data_at) // (4 * ch)
+        earliest = command_frame - round(args.command_slack_ms * rate / 1000)
+        res.update(command_frame=command_frame, earliest_fade_frame=earliest)
     if ch != args.channels:
         errors.append(f"{ch} channels, not {args.channels}")
     channels = []
@@ -624,6 +634,9 @@ def cmd_click(args):
                 "max_step": step, "ratio": step / bound,
                 "level_before_fade": min(before, default=0.0), "quarter_peaks": quarters}
         channels.append(info)
+        if earliest is not None and fade_start < earliest:
+            errors.append(f"channel {c}: the fade starts at frame {fade_start}, before the command "
+                          f"at frame {command_frame} less {args.command_slack_ms} ms")
         if info["zero_tail_frames"] < args.min_zero_frames:
             errors.append(f"channel {c}: zero tail {info['zero_tail_frames']} < {args.min_zero_frames} frames")
         if step > args.max_ratio * bound:
@@ -1324,6 +1337,9 @@ def main():
     p.add_argument("--min-full-ms", type=float, default=500,
                    help="the tone is at full level this long before the fade")
     p.add_argument("--channels", type=int, default=2)
+    p.add_argument("--command-bytes", type=int,
+                   help="capture file size just before the command: the fade must start after it")
+    p.add_argument("--command-slack-ms", type=float, default=20)
     p.set_defaults(fn=cmd_click)
 
     p = sub.add_parser("zero-runs", help="no run of all-zero frames after the onset")

@@ -291,7 +291,15 @@ impl FilterManagement for PipewireManager {
                         let meter = self.meter_map[&target];
 
                         if self.meter_enabled {
-                            self.link_create_filter_to_filter(pass_id, meter).await?;
+                            if let Err(e) = self.link_create_filter_to_filter(pass_id, meter).await
+                            {
+                                // Mixyard: nothing was rewired yet; drop what was created.
+                                self.source_filter_end.remove(&device_id);
+                                let _ = self.filter_remove(pass_id).await;
+                                self.filter_config.remove(&filter.id);
+                                let _ = self.filter_remove(filter.id).await;
+                                return Err(e);
+                            }
                         }
 
                         // The matrix input now comes from the pass-through
@@ -325,7 +333,14 @@ impl FilterManagement for PipewireManager {
                     }
                     NodeType::PhysicalTarget | NodeType::VirtualTarget => {
                         // The mix now feeds the pass-through instead of the target
-                        self.matrix_detach_target(target).await?;
+                        if let Err(e) = self.matrix_detach_target(target).await {
+                            // Mixyard: the target keeps its mix (a failed detach
+                            // leaves it linked); drop what was created.
+                            let _ = self.filter_remove(pass_id).await;
+                            self.filter_config.remove(&filter.id);
+                            let _ = self.filter_remove(filter.id).await;
+                            return Err(e);
+                        }
                         self.target_filter_start.insert(device_id, pass_id);
                         if let Err(e) = self.matrix_attach_target(target).await {
                             // Mixyard: put the old path back, so the target still

@@ -59,8 +59,9 @@ branch provides today.
   feeds is silent in every mix (all sends muted, at −90 dB or absent) and
   unmuted when one becomes audible again. Only such a change touches the hardware, once the
   engine has rendered the 10 ms fade; other commands leave a device mute
-  alone. A microphone attached to a synced source takes its mute state at
-  once.
+  alone. A microphone newly attached to a synced source takes its mute state
+  at once; attaching it to another strip changes it only if its effective
+  state changes.
 - **Sends can boost by up to +12 dB,** in the planner and in the Linux
   engine. A mix whose peak can exceed full scale gets a warning, not an
   error; nothing limits it.
@@ -68,11 +69,15 @@ branch provides today.
   first start of this version. Every target keeps what it heard: targets that
   heard the same thing share a mix, and each A/B volume becomes the send level
   in dB that gives the same gain. The original file is kept as
-  `<profile>.ab-backup`, written completely before the profile is migrated;
-  if it cannot be written, or a file at that name is not a readable A/B
-  profile, the daemon does not start and both are left as they are. A profile that would need more than 64 sources or 32 mixes, or a
-  matrix profile with a target left without a mix and no room for another,
-  is refused and left as it is. Linked A/B volumes are not carried over. A profile
+  `<profile>.ab-backup`, written completely before the profile is migrated
+  (an earlier backup with other contents stays, and this original is kept
+  beside it as `<profile>.ab-backup-<time>`); if it cannot be written, or a
+  file at that name is not a readable A/B profile, the daemon does not start
+  and both are left as they are. A profile that would need more than 64
+  sources or 32 mixes, a matrix profile with a target left without a mix and
+  no room for another, or a file without a version that is not an A/B profile
+  (it has mixes or sends, or a target's mix is not A or B), is refused and left
+  as it is. Linked A/B volumes are not carried over. A profile
   from a newer version is set aside like any unreadable profile, as
   `<name>.unreadable-<time>.json`, before the defaults replace it.
 - **Desktop runtime diagnostics** show the runtime's own status at connect

@@ -119,30 +119,37 @@ m_stop_players() {
 
 # m_send_mute: Alpha is the only send in Solo; mute it mid-capture. The
 # recorder is linked before the 1.5 s wait, so the tone must be at full level
-# for 800 ms before the fade: a fade well before the command fails. The rest
-# of the wait covers the capture's start (a quantum or more of silence).
+# for 800 ms before the fade. The rest of the wait covers the capture's start
+# (a quantum or more of silence). The capture's size just before the command
+# anchors the fade: it may not start before that frame.
 m_send_mute() {
+  local bytes
   cli mix set-send-mute Alpha Solo false
   sleep 0.5
   record_start mixyard_solo "$CASE_OUT/send-mute.wav" --monitor
   sleep 1.5
+  bytes=$(stat -c %s "$REC_WAV")
   cli mix set-send-mute Alpha Solo true
   record_stop "$CAPTURE_FRAMES"
   pwh_ok "click-send-mute" click --captured "$CASE_OUT/send-mute.wav" --freq "$M_FREQ_alpha" \
-    --amplitude "$AMP" --ramp-ms 10 --max-ratio 2 --min-zero-frames "$RATE" --min-full-ms 800
+    --amplitude "$AMP" --ramp-ms 10 --max-ratio 2 --min-zero-frames "$RATE" --min-full-ms 800 \
+    --command-bytes "$bytes"
 }
 
 # m_send_remove: Alpha is the only send in Solo; remove the send mid-capture,
 # then add it back.
 m_send_remove() {
+  local bytes
   record_start mixyard_solo "$CASE_OUT/send-remove.wav" --monitor
   sleep 1.5
+  bytes=$(stat -c %s "$REC_WAV")
   cli mix remove-send Alpha Solo
   record_stop "$CAPTURE_FRAMES"
   cli mix add-send Alpha Solo 0
   sleep 0.5
   pwh_ok "click-send-remove" click --captured "$CASE_OUT/send-remove.wav" --freq "$M_FREQ_alpha" \
-    --amplitude "$AMP" --ramp-ms 10 --max-ratio 2 --min-zero-frames "$RATE" --min-full-ms 800
+    --amplitude "$AMP" --ramp-ms 10 --max-ratio 2 --min-zero-frames "$RATE" --min-full-ms 800 \
+    --command-bytes "$bytes"
 }
 
 # m_live_add: while Mon records, add a source with a send into Mon and a target
@@ -318,6 +325,17 @@ matrix_cases() {
   expect_fail "click detects a fade 300 ms before the mute command" \
     pwh_quiet negative-click-early click --captured "$CASE_OUT/early-fade.wav" --freq "$M_FREQ_alpha" \
     --amplitude "$AMP" --min-zero-frames "$RATE" --min-full-ms 800
+  # A fade with a full 800 ms before it, but 200 ms before the command: only
+  # the command anchor (here at 1.2 s past the 56-byte header) catches it.
+  pwh tone "$CASE_OUT/before-command.wav" --tone "$M_FREQ_alpha=$AMP" --seconds 3 --rate "$RATE" \
+    --cut-frame "$RATE" --fade-ms 10 > /dev/null
+  pwh_ok before-command-plain click --captured "$CASE_OUT/before-command.wav" --freq "$M_FREQ_alpha" \
+    --amplitude "$AMP" --min-zero-frames "$RATE" --min-full-ms 800 ||
+    fail "the fade before the command must pass without an anchor (control)"
+  expect_fail "click detects a fade before the command's capture frame" \
+    pwh_quiet negative-click-anchor click --captured "$CASE_OUT/before-command.wav" --freq "$M_FREQ_alpha" \
+    --amplitude "$AMP" --min-zero-frames "$RATE" --min-full-ms 800 \
+    --command-bytes $((56 + RATE * 12 / 10 * 8))
   pwh tone "$CASE_OUT/mono-fade.wav" --tone "$M_FREQ_alpha=$AMP" --seconds 3 --rate "$RATE" \
     --cut-frame $((RATE * 13 / 10)) --fade-ms 10 --channels 1 > /dev/null
   expect_fail "click detects a mono capture" \

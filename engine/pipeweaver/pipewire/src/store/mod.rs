@@ -33,7 +33,7 @@ pub(crate) mod utils;
 pub(crate) use links::create_port_link;
 pub(crate) use types::TargetType;
 pub use types::{ManagedFilter, ManagedLink, ManagedLinkMap, NodeStoreState, PendingLinkSync};
-pub(crate) use types::{ManagedNode, PortLocation};
+pub(crate) use types::{ManagedNode, PortLocation, PortRef};
 
 use crate::PipewireReceiver;
 use crate::default_device::DefaultDevice;
@@ -86,6 +86,9 @@ pub(crate) struct Store {
     // Pending Stuff
     pub(crate) pending_link_syncs: Vec<PendingLinkSync>,
     pub(crate) pending_device_syncs: HashMap<i32, u32>,
+    /// Mixyard: confirmed links (parent, link) that later entered the error
+    /// state, handled on the next tick rather than inside their own listener.
+    pub(crate) failed_links: Vec<(Ulid, Ulid)>,
 
     callback_tx: mpsc::Sender<PipewireReceiver>,
 }
@@ -117,6 +120,7 @@ impl Store {
 
             pending_link_syncs: vec![],
             pending_device_syncs: HashMap::new(),
+            failed_links: vec![],
 
             usable_client_nodes: vec![],
 

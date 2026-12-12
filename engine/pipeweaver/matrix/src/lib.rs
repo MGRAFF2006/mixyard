@@ -144,10 +144,12 @@ pub struct Shared {
     /// Of those, cycles longer than [`MAX_FRAMES`] (a graph quantum above it).
     pub oversized_cycles: AtomicU64,
     pub render_errors: AtomicU64,
-    /// Generation of the core the callback renders with.
-    adopted: AtomicU32,
     /// Gain commands the callback has taken off the ring, applied or superseded.
     taken: AtomicU64,
+    /// The core generation and `taken` as of the last cycle that rendered
+    /// (not skipped or silenced): what [`Control::reached`] waits for.
+    rendered_generation: AtomicU32,
+    rendered_taken: AtomicU64,
     /// Audio time the callback has rendered, in nanoseconds at the rate it
     /// rendered at. Skipped or silenced cycles do not count: ramps do not
     /// advance in them.
@@ -172,8 +174,9 @@ impl Shared {
             silent_cycles: AtomicU64::new(0),
             oversized_cycles: AtomicU64::new(0),
             render_errors: AtomicU64::new(0),
-            adopted: AtomicU32::new(0),
             taken: AtomicU64::new(0),
+            rendered_generation: AtomicU32::new(0),
+            rendered_taken: AtomicU64::new(0),
             rendered_ns: AtomicU64::new(0),
             leaked_cores: AtomicU64::new(0),
             missing_inputs: std::array::from_fn(|_| AtomicU64::new(0)),
@@ -496,9 +499,6 @@ impl<P> Rt<P> {
                 self.shared.leaked_cores.fetch_add(1, Ordering::Relaxed);
             }
             self.shared.swaps.fetch_add(1, Ordering::Relaxed);
-            self.shared
-                .adopted
-                .store(self.core.generation, Ordering::Release);
         }
     }
 
@@ -536,8 +536,17 @@ impl<P> Rt<P> {
     /// One graph cycle of `frames` frames at graph rate `rate`.
     pub fn process(&mut self, rate: u32, frames: usize, io: &mut impl PortIo<P>) {
         if self.render_cycle(rate, frames, io) {
-            // After the cycle: a reader that sees this time also sees the core
-            // and commands this cycle adopted. `rate` is the core's rate here.
+            // The core and commands this cycle rendered with. Only this thread
+            // writes `taken`, so its own Relaxed load is exact.
+            self.shared
+                .rendered_generation
+                .store(self.core.generation, Ordering::Release);
+            self.shared.rendered_taken.store(
+                self.shared.taken.load(Ordering::Relaxed),
+                Ordering::Release,
+            );
+            // After those: a reader that sees this time also sees them.
+            // `rate` is the core's rate here.
             let ns = (frames as u64 * 1_000_000_000)
                 .checked_div(rate as u64)
                 .unwrap_or(0);
@@ -750,12 +759,13 @@ impl<P: Clone> Control<P> {
         }
     }
 
-    /// Whether the callback has adopted the core and taken every command of
-    /// `mark` (or later ones).
+    /// Whether the callback has rendered a cycle with the core and every
+    /// command of `mark` (a cycle it skipped or silenced does not count:
+    /// adopting a core at the wrong rate plays nothing).
     pub fn reached(&self, mark: Mark) -> bool {
-        let adopted = self.shared.adopted.load(Ordering::Acquire);
-        adopted.wrapping_sub(mark.generation) < 1 << 31
-            && self.shared.taken.load(Ordering::Acquire) >= mark.pushed
+        let rendered = self.shared.rendered_generation.load(Ordering::Acquire);
+        rendered.wrapping_sub(mark.generation) < 1 << 31
+            && self.shared.rendered_taken.load(Ordering::Acquire) >= mark.pushed
     }
 
     /// Whether the callback renders exactly the desired matrix: published, and

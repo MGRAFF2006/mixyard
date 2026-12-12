@@ -128,11 +128,12 @@ impl PhysicalDevices for PipewireManager {
                             self.link_create_filter_to_filter(src, id).await?;
                             // Mixyard: record the use, so that removing this device from
                             // another node does not destroy the bridge this one still uses.
+                            let before = self.synced_device_mute(node_id);
                             let users = self.physical_source.entry(id).or_default();
                             if !users.contains(&node_id) {
                                 users.push(node_id);
                             }
-                            self.reconcile_device_mute(node_id);
+                            self.reconcile_device_mute(node_id, before);
                         }
                     }
                 }
@@ -200,11 +201,12 @@ impl PhysicalDevices for PipewireManager {
 
                         // Mixyard: record the use (see connect_for_node), also for a strip
                         // that has no entry yet.
+                        let before = self.synced_device_mute(node_id);
                         let users = self.physical_source.entry(dest_id).or_default();
                         if !users.contains(&node_id) {
                             users.push(node_id);
                         }
-                        self.reconcile_device_mute(node_id);
+                        self.reconcile_device_mute(node_id, before);
 
                         // We'll force upgrade the description regardless, just to ensure the
                         // node is accurately represented
@@ -235,12 +237,13 @@ impl PhysicalDevices for PipewireManager {
                         self.link_create_unmanaged_to_filter(node.node_id, device.description.id)
                             .await?;
 
+                        let before = self.synced_device_mute(node.node_id);
                         if let Some(devices) = self.physical_source.get_mut(&device.description.id)
                             && !devices.contains(&node.node_id)
                         {
                             devices.push(node.node_id);
                         }
-                        self.reconcile_device_mute(node.node_id);
+                        self.reconcile_device_mute(node.node_id, before);
 
                         debug!("Updating Profile Node to Name: {:?}", node.name);
 
@@ -582,11 +585,12 @@ impl PhysicalDevices for PipewireManager {
 
                     self.link_create_filter_to_filter(src, id).await?;
                     // Mixyard: record the use (see connect_for_node).
+                    let before = self.synced_device_mute(node_id);
                     let users = self.physical_source.entry(id).or_default();
                     if !users.contains(&node_id) {
                         users.push(node_id);
                     }
-                    self.reconcile_device_mute(node_id);
+                    self.reconcile_device_mute(node_id, before);
                 }
             }
             NodeType::PhysicalTarget => {
@@ -679,10 +683,11 @@ impl PhysicalDevices for PipewireManager {
                         self.link_remove_filter_to_filter(*output, id).await?;
 
                         // Ok, we need to remove the internal tracking of the mapping
+                        let before = self.synced_device_mute(node_id);
                         if let Some(src) = self.physical_source.get_mut(&id) {
                             src.retain(|id| *id != node_id);
                         }
-                        self.reconcile_device_mute(node_id);
+                        self.reconcile_device_mute(node_id, before);
 
                         // And finally, check whether this node is attached anywhere else
                         if !self

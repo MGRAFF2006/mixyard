@@ -22,6 +22,8 @@ export default {
       interacting: false,
       sending: false,
       pendingDb: null,
+      // The daemon's reason for refusing this cell's last command, if it did.
+      error: null,
     }
   },
 
@@ -62,8 +64,16 @@ export default {
   },
 
   methods: {
+    // Send a command; a refusal is shown on the cell. Resolves to whether the
+    // daemon accepted it.
     command(cmd) {
-      return websocket.send_command(cmd);
+      return websocket.send_command(cmd).then(() => {
+        this.error = null;
+        return true;
+      }, (reason) => {
+        this.error = typeof reason === "string" ? reason : JSON.stringify(reason);
+        return false;
+      });
     },
 
     addSend() {
@@ -91,12 +101,15 @@ export default {
       }
       this.sending = true;
       // SetSendGain(source, mix, gain_db)
-      this.command({"SetSendGain": [this.source.id, this.mix.id, db]}).finally(() => {
+      this.command({"SetSendGain": [this.source.id, this.mix.id, db]}).then((accepted) => {
         this.sending = false;
         if (this.pendingDb !== null) {
           const next = this.pendingDb;
           this.pendingDb = null;
           this.setGain(next);
+        } else if (!accepted && this.send) {
+          // Show the gain the daemon kept, not the refused one.
+          this.localDb = this.send.gain_db;
         }
       });
     },
@@ -133,6 +146,7 @@ export default {
             class="add" @click="addSend">
       <font-awesome-icon :icon="['fas', 'plus']"/>
     </button>
+    <div v-if="error" class="error" role="alert">{{ error }}</div>
   </td>
   <td v-else :class="{muted: send.muted}" class="present">
     <input :aria-label="`${description}, ${label} dB`" :max="travel" :value="position"
@@ -151,6 +165,7 @@ export default {
         <font-awesome-icon :icon="['fas', 'xmark']"/>
       </button>
     </div>
+    <div v-if="error" class="error" role="alert">{{ error }}</div>
   </td>
 </template>
 
@@ -207,6 +222,13 @@ button.mute.active {
   gap: 4px;
   justify-content: center;
   align-items: center;
+}
+
+.error {
+  margin-top: 4px;
+  color: #f66;
+  font-size: 11px;
+  white-space: normal;
 }
 
 .db {

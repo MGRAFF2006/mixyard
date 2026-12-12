@@ -65,6 +65,11 @@ pub fn migrate_to_current(
     new_id: &mut dyn FnMut() -> Ulid,
 ) -> Result<(Value, bool), MigrateError> {
     let version = match profile.get("version") {
+        // Version 1 had no mixes or sends: such a file lost its version, and
+        // migrating it again would drop them.
+        None if profile.get("mixes").is_some() || profile.get("sends").is_some() => {
+            return Err(malformed("version (missing, but the profile has mixes)"));
+        }
         None => 1,
         Some(v) => v.as_u64().ok_or_else(|| malformed("version"))?,
     };
@@ -116,6 +121,29 @@ fn devices<'a>(profile: &'a Value, side: &str) -> Vec<&'a Value> {
         .filter_map(Value::as_array)
         .flatten()
         .collect()
+}
+
+/// The A/B routes (source id → target ids). Missing or null means none; any
+/// other shape is malformed, so a migration never silently drops routing.
+fn read_routes(profile: &Value) -> Result<HashMap<String, HashSet<String>>, MigrateError> {
+    let routes = match profile.get("routes") {
+        None | Some(Value::Null) => return Ok(HashMap::new()),
+        Some(routes) => routes
+            .as_object()
+            .ok_or_else(|| malformed("routes is not an object"))?,
+    };
+    let mut result = HashMap::new();
+    for (source, targets) in routes {
+        let targets = targets
+            .as_array()
+            .ok_or_else(|| malformed("a route's targets are not a list"))?
+            .iter()
+            .map(|target| target.as_str().map(str::to_string))
+            .collect::<Option<HashSet<_>>>()
+            .ok_or_else(|| malformed("a route target is not an id"))?;
+        result.insert(source.clone(), targets);
+    }
+    Ok(result)
 }
 
 fn read_sources(profile: &Value) -> Result<Vec<Source>, MigrateError> {
@@ -193,35 +221,20 @@ fn v1_to_v2(profile: &mut Value, new_id: &mut dyn FnMut() -> Ulid) -> Result<(),
             sources.len()
         )));
     }
-    let routes: HashMap<String, HashSet<String>> = profile
-        .get("routes")
-        .and_then(Value::as_object)
-        .map(|routes| {
-            routes
-                .iter()
-                .map(|(source, targets)| {
-                    let targets = targets
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect();
-                    (source.clone(), targets)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let routes = read_routes(profile)?;
 
     // What every target hears, in profile order.
     let mut targets: Vec<(String, String, Hears)> = vec![];
     for device in devices(profile, "targets") {
         let id = id_of(device)?;
-        let bank = device
-            .get("mix")
-            .and_then(Value::as_str)
-            .unwrap_or("A")
-            .to_string();
+        // Version 1 banks are A and B; anything else (a version 2 mix id) is
+        // not a version 1 profile.
+        let bank = match device.get("mix") {
+            None | Some(Value::Null) => "A",
+            Some(Value::String(bank)) if bank == "A" || bank == "B" => bank,
+            Some(_) => return Err(malformed("target mix (not A or B)")),
+        }
+        .to_string();
         let routed = sources
             .iter()
             .filter(|s| routes.get(&s.id).is_some_and(|t| t.contains(&id)))
@@ -436,6 +449,54 @@ mod tests {
             migrate_to_current(json!([]), &mut ids),
             Err(MigrateError::Malformed(_))
         ));
+    }
+
+    #[test]
+    fn malformed_routes_are_refused_not_dropped() {
+        let mut ids = || Ulid::nil();
+        for routes in [
+            json!("A"),
+            json!({ "s": "t" }),
+            json!({ "s": [1] }),
+            json!({ "s": ["t", null] }),
+        ] {
+            assert!(
+                matches!(
+                    migrate_to_current(json!({ "version": 1, "routes": routes }), &mut ids),
+                    Err(MigrateError::Malformed(_))
+                ),
+                "routes {routes}"
+            );
+        }
+        for routes in [json!(null), json!({}), json!({ "s": [] })] {
+            assert!(
+                migrate_to_current(json!({ "version": 1, "routes": routes }), &mut ids).is_ok(),
+                "routes {routes}"
+            );
+        }
+    }
+
+    /// A version 2 profile that lost its version is refused, not migrated
+    /// again (which would drop its mixes and sends).
+    #[test]
+    fn a_v2_profile_without_a_version_is_refused() {
+        let mut ids = || Ulid::nil();
+        for profile in [
+            json!({ "mixes": [] }),
+            json!({ "sends": [] }),
+            json!({ "devices": { "targets": { "virtual_devices": [
+                { "description": { "id": "01H00000000000000000000000" },
+                  "mix": "01H00000000000000000000001" }
+            ] } } }),
+        ] {
+            assert!(
+                matches!(
+                    migrate_to_current(profile.clone(), &mut ids),
+                    Err(MigrateError::Malformed(_))
+                ),
+                "{profile}"
+            );
+        }
     }
 
     #[test]

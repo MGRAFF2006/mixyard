@@ -246,10 +246,30 @@ fn a_skipped_cycle_adds_no_rendered_time() {
     let before = rt_rendered(&rt);
     control.apply(spec(&[0], &[0], &[(0, 0, 0.0)])).unwrap();
     rt.process(RATE / 2, FRAMES, &mut io);
-    assert!(control.settled(), "the command was taken");
+    assert!(
+        !control.settled(),
+        "taken by a skipped cycle, not rendered"
+    );
     assert_eq!(rt_rendered(&rt), before, "a skipped cycle renders no time");
     rt.process(RATE, FRAMES, &mut io);
     assert!(rt_rendered(&rt) > before);
+    assert!(control.settled());
+}
+
+/// A newly published core counts as reached only once a cycle renders it: an
+/// oversized or empty cycle right after publication adopts it but plays
+/// nothing, so no sync may be acknowledged yet.
+#[test]
+fn only_a_rendered_cycle_reaches_a_mark() {
+    let (mut control, mut rt) = matrix(1, 1);
+    let mut io = Io::new(1, 1, FRAMES);
+    control.apply(spec(&[0], &[0], &[(0, 0, 1.0)])).unwrap();
+    let mark = control.mark();
+    rt.process(RATE, mixyard_engine_matrix::MAX_FRAMES + 1, &mut io);
+    rt.process(RATE, 0, &mut io);
+    assert!(!control.reached(mark), "adopted by skipped cycles only");
+    rt.process(RATE, FRAMES, &mut io);
+    assert!(control.reached(mark));
 }
 
 /// A NaN, infinite or huge sample drops only that source's block.

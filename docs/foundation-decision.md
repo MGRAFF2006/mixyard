@@ -185,9 +185,11 @@ before the matrix, so the latency case measures from the source node.
   fade to silence, as its callback reports it (cycles the engine skips, say
   at a graph rate change, do not count); if the callback does not confirm
   within 5 s, the device is muted anyway, since every source it feeds is
-  silent in every mix. A microphone attached to such a source takes its mute
-  state at once; one no synced source uses any more keeps the mute it has,
-  since Mixyard cannot tell who muted it.
+  silent in every mix. A microphone newly attached to such a source takes its
+  mute state at once; attaching or detaching it elsewhere changes it only if
+  its effective state changes, so a mute set from the desktop stays. One no
+  synced source uses any more keeps the mute it has, since Mixyard cannot
+  tell who muted it.
 - **Mix management in the UI is minimal.** The first matrix UI shows sends and
   lets each target choose its mix. Creating, renaming and deleting mixes from
   the UI, and sends on faders, follow in a separate PR; the CLI and the API

@@ -329,6 +329,11 @@ impl MatrixManagement for PipewireManager {
     }
 
     async fn matrix_link_repair(&mut self, source: LinkType, target: LinkType) -> Result<()> {
+        // Up to 3 attempts, but none started after REPAIR_BUDGET: an attempt
+        // PipeWire never answers takes the 5 s link timeout, and the manager
+        // handles nothing else meanwhile.
+        const REPAIR_BUDGET: Duration = Duration::from_secs(4);
+        let started = tokio::time::Instant::now();
         let mut wait = Duration::from_millis(200);
         let mut attempt = 1;
         loop {
@@ -342,7 +347,7 @@ impl MatrixManagement for PipewireManager {
             let _ = self
                 .link_remove_type_to_type(source.clone(), target.clone())
                 .await;
-            if attempt == 3 {
+            if attempt == 3 || started.elapsed() + wait >= REPAIR_BUDGET {
                 return Err(e);
             }
             warn!("[Matrix] Re-creating a dropped link failed ({e}); trying again");

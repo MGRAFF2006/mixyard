@@ -52,10 +52,16 @@ pub(crate) trait MuteManager {
     /// device no synced source uses any more keeps the mute it has (Mixyard
     /// cannot tell whether it or the user muted it; muted is the safe side).
     async fn sync_device_mutes(&mut self, before: &HashMap<u32, bool>) -> Result<()>;
-    /// After a device joined or left a physical source: if a synced source
-    /// uses it, mute or unmute it to match (a newly attached microphone must
-    /// not stay live behind a silent source).
-    fn reconcile_device_mute(&self, node: u32);
+    /// One device's entry of [`Self::synced_device_mutes`]: `None` while no
+    /// synced source uses it.
+    fn synced_device_mute(&self, node: u32) -> Option<bool>;
+    /// After a device joined or left a physical source, given its
+    /// [`Self::synced_device_mute`] from before: like
+    /// [`Self::sync_device_mutes`] for that one device. It changes only when
+    /// its effective mute changed or it newly joined a synced source (a newly
+    /// attached microphone must not stay live behind a silent source), so a
+    /// mute set from the desktop survives attaching it to another strip.
+    fn reconcile_device_mute(&self, node: u32, before: Option<bool>);
 }
 
 impl MuteManager for PipewireManager {
@@ -239,7 +245,7 @@ impl MuteManager for PipewireManager {
         Ok(())
     }
 
-    fn reconcile_device_mute(&self, node: u32) {
+    fn synced_device_mute(&self, node: u32) -> Option<bool> {
         let synced = self
             .physical_source
             .iter()
@@ -248,8 +254,14 @@ impl MuteManager for PipewireManager {
                 self.get_physical_source(*source)
                     .is_some_and(|device| device.sync_with_devices)
             });
-        if synced {
-            let muted = self.is_device_effectively_muted(node);
+        synced.then(|| self.is_device_effectively_muted(node))
+    }
+
+    fn reconcile_device_mute(&self, node: u32, before: Option<bool>) {
+        if let Some(muted) = self.synced_device_mute(node)
+            && before != Some(muted)
+        {
+            debug!("Device {node} effectively muted: {muted}");
             let _ = self
                 .pipewire()
                 .send_message(PipewireMessage::SetDeviceMute(node, muted));
