@@ -95,13 +95,19 @@ run (at least 10 000 values/s), a shared lock is held for well under 1 % of
 the time, so at CI's quantum (2048) the callback rarely meets it; at 64
 frames it does many times a second, and a probe filter's cycle count shows
 that window ran at that quantum. Checked by mutants on a Boat VM (PipeWire 1.0.5), one
-`--matrix-only` run each: one `Vec` allocated per cycle in the filter
-callback fails the first window (4880 allocations); upstream's per-filter
-lock, taken by the callback and by parameter edits, fails the quantum-64
-window (52 waits in `parking_lot`'s rwlock); a `try_send` per cycle on a
-channel whose receiver waits, which neither allocates nor blocks, fails the
-first window (2461 wakes). The lock mutant passed the windows at CI's
-quantum in earlier runs, which is why the 64-frame window exists. The audit found that
+`--matrix-only` run each from a clean build of the changed crates, after an
+unmutated run passed: one `Vec` allocated per cycle in the filter callback
+fails the first window (4920 allocations); a `try_send` per cycle on a
+channel whose receiver waits, which neither allocates nor blocks, fails it
+too (2452 wakes); upstream's per-filter lock, taken by the callback and by
+parameter edits, fails it once (1 wake), and in earlier runs failed only the
+64-frame window (52 waits in `parking_lot`'s rwlock), which is why that window
+exists; an RNNoise that never runs its network fails the speech check (the
+tone at 5e-5); a meter that publishes a constant peak fails the −26 dB step.
+A gain that reads its two values without `ParamSeq` passes the suite: a
+cycle would have to land between the two stores of one batch, nanoseconds
+apart, so the unit test `a_cycle_inside_a_batch_keeps_the_previous_settings`
+in `pwv/gain.rs` covers it instead and fails on that mutant. The audit found that
 RNNoise allocated in its first frame on every new data thread (nnnoiseless
 plans its FFTs lazily in thread-locals), now patched (see
 `engine/pipeweaver/vendor/nnnoiseless/MIXYARD.md`).

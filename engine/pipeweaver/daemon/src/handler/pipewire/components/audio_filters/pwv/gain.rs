@@ -228,3 +228,40 @@ impl TryFrom<u32> for GainProperties {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(processor: &mut GainProcessor) -> f32 {
+        let input = [0.25_f32; 4];
+        let mut output = [0.0_f32; 4];
+        processor.process_samples(&[&input], &mut [&mut output]);
+        output[0] / input[0]
+    }
+
+    #[test]
+    fn a_cycle_inside_a_batch_keeps_the_previous_settings() {
+        // Enabled at 0 dB, then the batch (+12 dB, disabled): both ends are unity,
+        // but half of it (+12 dB still enabled) is not.
+        let (mut filter, mut processor) = GainFilter::new(HashMap::new());
+        assert_eq!(run(&mut processor), 1.0);
+
+        let shared = filter.shared.clone();
+        let batch = shared.seq.write();
+        filter
+            .set_property(GainProperties::Amount as u32, FilterValue::Float32(12.0))
+            .unwrap();
+        assert_eq!(run(&mut processor), 1.0, "a cycle saw half a batch");
+        filter
+            .set_property(GainProperties::Enabled as u32, FilterValue::Bool(false))
+            .unwrap();
+        drop(batch);
+        assert_eq!(run(&mut processor), 1.0);
+
+        filter
+            .set_property(GainProperties::Enabled as u32, FilterValue::Bool(true))
+            .unwrap();
+        assert!((run(&mut processor) - db_to_gain(12.0)).abs() < 1e-6);
+    }
+}
