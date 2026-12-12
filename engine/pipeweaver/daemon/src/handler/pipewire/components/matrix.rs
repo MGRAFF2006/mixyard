@@ -151,7 +151,11 @@ pub(crate) trait MatrixManagement {
     fn matrix_link_wanted(&self, source: &LinkType, target: &LinkType) -> bool;
     /// Re-create a dropped link to or from the matrix, checked, retrying a
     /// refused one twice (after 200 and 400 ms) while the wiring still wants it.
+    /// Gives up on the link once the retries are spent: the source or target
+    /// no longer counts as wired.
     async fn matrix_link_repair(&mut self, source: LinkType, target: LinkType) -> Result<()>;
+    /// Drop the record of a matrix link that is gone for good.
+    fn matrix_forget_link(&mut self, source: &LinkType, target: &LinkType);
     async fn matrix_detach_target(&mut self, id: Ulid) -> Result<()>;
 
     /// Send the profile's sends, levels and mutes to the matrix.
@@ -353,6 +357,9 @@ impl MatrixManagement for PipewireManager {
                 .link_remove_type_to_type(source.clone(), target.clone())
                 .await;
             if attempt == 3 || started.elapsed() + wait >= REPAIR_BUDGET {
+                // No longer wired: attaching the source or target again (a
+                // rewire, or setting a target's mix) re-creates the link.
+                self.matrix_forget_link(&source, &target);
                 return Err(e);
             }
             warn!("[Matrix] Re-creating a dropped link failed ({e}); trying again");
@@ -362,6 +369,22 @@ impl MatrixManagement for PipewireManager {
             }
             wait *= 2;
             attempt += 1;
+        }
+    }
+
+    fn matrix_forget_link(&mut self, source: &LinkType, target: &LinkType) {
+        let matrix = &mut self.matrix;
+        if let LinkType::Matrix(_, slot) = source {
+            let mixes = &matrix.mixes;
+            matrix
+                .target_links
+                .retain(|_, (mix, start)| !(start == target && mixes.get(mix) == Some(slot)));
+        }
+        if let LinkType::Matrix(_, slot) = target {
+            let sources = &matrix.sources;
+            matrix
+                .source_links
+                .retain(|id, end| !(end == source && sources.get(id) == Some(slot)));
         }
     }
 

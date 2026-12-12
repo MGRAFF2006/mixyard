@@ -33,7 +33,10 @@ Cases 3–8 also run on their own at 44.1 kHz (`--rate 44100 --matrix-only`).
 signal must be exactly the expected tones, without silence, clicks or a phase
 jump (a skipped or repeated buffer), and an absent tone stays below its floor
 in every block, so a gain or routing fault of 10 ms fails. Only case 7 allows
-a few glitched blocks, where the removed source's tone stops. Its limit: every
+a few glitched blocks, where the removed source's tone stops; those blocks
+(up to two per channel) are not checked for the other tones' levels, so a
+gain fault of the surviving tones that lasts no longer than them passes. Its
+limit: every
 tone is a multiple of 100 Hz, so a skipped or repeated stretch of a whole
 number of 10 ms blocks keeps every phase and passes. The tones are the same on
 both channels; case 8 checks that each channel reaches its own side.

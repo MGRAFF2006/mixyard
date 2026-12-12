@@ -64,6 +64,12 @@ impl Store {
             return;
         };
 
+        // Mixyard: an unmuted report shows an unmute Mixyard sent has landed;
+        // a muted one may have been on its way before PipeWire applied it.
+        if !muted {
+            self.pending_unmutes.remove(&node_id);
+        }
+
         if let Some(node) = self.unmanaged_device_nodes.get_mut(&node_id)
             && node.muted != muted
         {

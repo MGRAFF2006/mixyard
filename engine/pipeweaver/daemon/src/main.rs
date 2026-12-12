@@ -191,7 +191,12 @@ async fn main() -> Result<()> {
         let (tx, rx) = oneshot::channel();
         let message = DaemonMessage::RunDaemon(DaemonCommand::OpenInterface, tx);
         let _ = manager_send.send(message).await;
-        let _ = rx.await;
+        // Mixyard: a stop during the start must not wait for an engine that never comes up.
+        let mut stop = shutdown.clone();
+        tokio::select! {
+            _ = rx => {}
+            _ = stop.recv() => {}
+        }
     }
 
     let tray_icon = task::spawn(spawn_tray(shutdown.clone(), manager_send.clone()));

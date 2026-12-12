@@ -30,6 +30,17 @@ type PWReceiver = pipewire::channel::Receiver<PipewireInternalMessage>;
 type Sender = mpsc::Sender<PipewireInternalMessage>;
 type Receiver = mpsc::Receiver<PipewireInternalMessage>;
 
+/// Mixyard: how the PipeWire side of the engine stopped. Ordered by severity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PipewireStop {
+    Clean,
+    /// A thread panicked or the engine failed to start.
+    Unclean,
+    /// PipeWire refused to disconnect the matrix filter, which was leaked:
+    /// its node may still be in the graph.
+    Leaked,
+}
+
 #[derive(Debug)]
 pub enum PipewireMessage {
     CreateDeviceNode(NodeProperties),
@@ -163,7 +174,7 @@ pub struct NamingScheme {
 
 // We'll use Options on the thread handles, so we can take them during drop
 pub struct PipewireRunner {
-    pipewire_thread: Option<JoinHandle<bool>>,
+    pipewire_thread: Option<JoinHandle<PipewireStop>>,
     messaging_thread: Option<JoinHandle<()>>,
     message_sender: Sender,
 }
@@ -314,31 +325,30 @@ impl PipewireRunner {
 }
 
 impl PipewireRunner {
-    /// Mixyard: stops the PipeWire and messaging threads and reports whether both ended
-    /// normally (false if either panicked or the matrix filter did not disconnect), so a
+    /// Mixyard: stops the PipeWire and messaging threads and reports how they ended
+    /// (unclean if either panicked, leaked if the matrix filter did not disconnect), so a
     /// failed teardown is not taken for a clean one.
-    pub fn stop(mut self) -> bool {
+    pub fn stop(mut self) -> PipewireStop {
         self.shutdown()
     }
 
-    fn shutdown(&mut self) -> bool {
+    fn shutdown(&mut self) -> PipewireStop {
         if self.pipewire_thread.is_none() && self.messaging_thread.is_none() {
-            return true;
+            return PipewireStop::Clean;
         }
         info!("[PIPEWIRE] Stopping");
         // Send an exit message
         let _ = self.send_message(PipewireMessage::Quit(true));
-        let mut clean = true;
+        let mut stop = PipewireStop::Clean;
 
         // Wait on the threads to exit..
         if let Some(pipewire_thread) = self.pipewire_thread.take() {
             match pipewire_thread.join() {
-                Ok(true) => {}
-                // Mixyard: the main loop ended, but its teardown failed.
-                Ok(false) => clean = false,
+                // Mixyard: the main loop ended, perhaps with a failed teardown.
+                Ok(ended) => stop = ended,
                 Err(e) => {
                     warn!("Unable to Join Pipewire Thread: {:?}", e);
-                    clean = false;
+                    stop = PipewireStop::Unclean;
                 }
             }
         }
@@ -349,12 +359,12 @@ impl PipewireRunner {
             && let Err(e) = messaging_thread.join()
         {
             warn!("Unable to Join Message Thread: {:?}", e);
-            clean = false;
+            stop = stop.max(PipewireStop::Unclean);
         }
 
         info!("[PIPEWIRE] Message Thread Stopped");
         info!("[PIPEWIRE] Stopped");
-        clean
+        stop
     }
 }
 

@@ -4,6 +4,11 @@ use crate::store::Store;
 use crate::{Direction, MediaClass, PipewireReceiver};
 use anyhow::bail;
 use log::{debug, warn};
+use std::time::{Duration, Instant};
+
+/// Mixyard: how long an unmute Mixyard sent waits for its report before a
+/// muted report counts as the device's state again.
+const PENDING_UNMUTE: Duration = Duration::from_secs(2);
 
 impl Store {
     pub fn unmanaged_device_node_add(&mut self, id: u32, node: RegistryDeviceNode) {
@@ -248,6 +253,12 @@ impl Store {
     }
 
     pub fn unmanaged_node_set_mute(&mut self, id: u32, muted: bool) -> anyhow::Result<()> {
+        self.send_node_mute(id, muted).map(|_| ())
+    }
+
+    /// Mixyard: set a device node's mute; whether anything was sent (a node
+    /// with a device but no active route for it gets nothing).
+    fn send_node_mute(&mut self, id: u32, muted: bool) -> anyhow::Result<bool> {
         let Some(node) = self.unmanaged_device_nodes.get(&id) else {
             bail!("Node not found")
         };
@@ -257,33 +268,48 @@ impl Store {
             .and_then(|pid| self.unmanaged_devices.get(&pid))
         else {
             // No parent, set directly on the node
+            // (PipeWire reports no route mute for it, so nothing is pending.)
             node.set_mute(muted);
-            return Ok(());
+            return Ok(true);
         };
 
         let Some(node_profile_port) = node.profile_port() else {
-            return Ok(());
+            return Ok(false);
         };
 
+        let mut sent = false;
         for (route_dev, route) in &parent.active_routes {
             if route_dev == &node_profile_port {
                 parent.set_mute(*route_dev, route.index, muted)?;
+                sent = true;
             }
         }
-        Ok(())
+        if sent && !muted {
+            self.pending_unmutes.insert(id, Instant::now());
+        } else if sent {
+            self.pending_unmutes.remove(&id);
+        }
+        Ok(sent)
     }
 
     /// Mixyard: mute the device node unless PipeWire last reported it muted
     /// (a report this thread has already handled, so newer than anything the
-    /// daemon has seen). Whether the mute was sent.
+    /// daemon has seen). A muted report while an unmute Mixyard sent is not
+    /// reported yet does not count: the device is Mixyard's to mute again.
+    /// Whether the mute was sent.
     pub fn unmanaged_node_mute_if_unmuted(&mut self, id: u32) -> anyhow::Result<bool> {
         let Some(node) = self.unmanaged_device_nodes.get(&id) else {
             bail!("Node not found")
         };
-        if node.muted {
+        if muted_outside(
+            node.muted,
+            self.pending_unmutes.get(&id).map(Instant::elapsed),
+        ) {
             return Ok(false);
         }
-        self.unmanaged_node_set_mute(id, true)?;
+        if !self.send_node_mute(id, true)? {
+            bail!("device node {id} has no active route to mute");
+        }
         Ok(true)
     }
 
@@ -299,5 +325,25 @@ impl Store {
                 .metadata
                 .set_property(id, &key, type_.as_deref(), value.as_deref())
         }
+    }
+}
+
+/// Mixyard: whether a device's last muted report is its own state rather than
+/// one that predates an unmute Mixyard sent `unmute_age` ago.
+fn muted_outside(muted: bool, unmute_age: Option<Duration>) -> bool {
+    muted && unmute_age.is_none_or(|age| age >= PENDING_UNMUTE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_muted_report_before_mixyards_unmute_is_not_the_desktops() {
+        assert!(!muted_outside(false, None));
+        assert!(muted_outside(true, None));
+        assert!(!muted_outside(true, Some(Duration::from_millis(10))));
+        assert!(muted_outside(true, Some(PENDING_UNMUTE)));
+        assert!(!muted_outside(false, Some(Duration::from_millis(10))));
     }
 }

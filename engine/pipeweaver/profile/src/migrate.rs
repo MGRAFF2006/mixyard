@@ -19,6 +19,7 @@
 
 use crate::{MAX_MIX_NAME_LENGTH, MAX_MIXES, MAX_SOURCES, MIN_SEND_DB, PROFILE_VERSION};
 use serde_json::{Map, Value, json};
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use ulid::Ulid;
@@ -150,10 +151,17 @@ fn read_routes(profile: &Value) -> Result<HashMap<String, HashSet<String>>, Migr
             .map(|target| target.as_str().map(canonical_id))
             .collect::<Option<HashSet<_>>>()
             .ok_or_else(|| malformed("a route target is not an id"))?;
-        result
-            .entry(canonical_id(source))
-            .or_insert_with(HashSet::new)
-            .extend(targets);
+        // Version 1 kept one of two keys naming the same source (which one
+        // depended on the map); refuse a profile where that choice matters.
+        match result.entry(canonical_id(source)) {
+            Entry::Vacant(entry) => {
+                entry.insert(targets);
+            }
+            Entry::Occupied(entry) if *entry.get() == targets => {}
+            Entry::Occupied(_) => {
+                return Err(malformed("two routes name the same source"));
+            }
+        }
     }
     Ok(result)
 }
@@ -509,6 +517,22 @@ mod tests {
                 "{profile}"
             );
         }
+    }
+
+    #[test]
+    fn case_variant_route_keys_must_agree() {
+        let mut ids = || Ulid::nil();
+        let source = "01H00000000000000000000AAA";
+        let lower = source.to_lowercase();
+        let t1 = "01H00000000000000000000BBB";
+        let t2 = "01H00000000000000000000CCC";
+        let conflicting = json!({ source: [t1], lower.clone(): [t2] });
+        assert!(matches!(
+            migrate_to_current(json!({ "version": 1, "routes": conflicting }), &mut ids),
+            Err(MigrateError::Malformed(_))
+        ));
+        let same = json!({ source: [t1], lower: [t1.to_lowercase()] });
+        assert!(migrate_to_current(json!({ "version": 1, "routes": same }), &mut ids).is_ok());
     }
 
     /// Version 1 read ids as ULIDs, in either case: a route or mute list that

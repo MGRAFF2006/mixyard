@@ -91,6 +91,9 @@ pub(crate) struct Store {
     // Pending Stuff
     pub(crate) pending_link_syncs: Vec<PendingLinkSync>,
     pub(crate) pending_device_syncs: HashMap<i32, u32>,
+    /// Mixyard: device nodes Mixyard unmuted whose report PipeWire has not
+    /// sent yet, and when the unmute was sent.
+    pub(crate) pending_unmutes: HashMap<u32, std::time::Instant>,
     /// Mixyard: confirmed links (parent, link) that later entered the error
     /// state, handled on the next tick rather than inside their own listener.
     pub(crate) failed_links: Vec<(Ulid, Ulid)>,
@@ -128,6 +131,7 @@ impl Store {
 
             pending_link_syncs: vec![],
             pending_device_syncs: HashMap::new(),
+            pending_unmutes: HashMap::new(),
             failed_links: vec![],
 
             usable_client_nodes: vec![],

@@ -19,6 +19,7 @@ use pipeweaver_ipc::commands::{
     APICommand, AudioConfiguration, DaemonCommand, DaemonResponse, DaemonStatus, GlobalSettings,
     PWCommandResponse,
 };
+use pipeweaver_pipewire::PipewireStop;
 use pipeweaver_profile::Profile;
 use pipeweaver_shared::Quantum;
 use std::collections::HashSet;
@@ -134,6 +135,9 @@ impl PrimaryWorker {
             let (stop_sender, stop_receiver) = oneshot::channel();
             let (ready_sender, ready_receiver) = oneshot::channel();
             let mut profile_tick = time::interval(Duration::from_secs(5));
+            // Mixyard: set once a reset asked the engine to stop; it must report that it stopped
+            // by then.
+            let mut reset_deadline: Option<time::Instant> = None;
 
             debug!("[PrimaryWorker] Spawning Pipewire Task..");
             let config = PipewireManagerConfig {
@@ -173,8 +177,10 @@ impl PrimaryWorker {
                     EngineStop::Clean => {}
                     EngineStop::Unclean => engine_stop_failed = true,
                     // Mixyard: never start a second engine beside one that may still run.
+                    // The daemon stops too, so its exit reports the failure.
                     EngineStop::Stuck => {
                         engine_stop_failed = true;
+                        self.shutdown.trigger();
                         break 'main;
                     }
                 }
@@ -210,7 +216,14 @@ impl PrimaryWorker {
                                     session_profile = Some(status.audio.profile.clone());
                                     let _ = self.save_profile(&profile_path, &status.audio.profile);
                                 }
-                                let _ = command_sender.send(ManagerMessage::Quit).await;
+                                let _ = time::timeout(
+                                    ENGINE_STOP_TIMEOUT,
+                                    command_sender.send(ManagerMessage::Quit),
+                                )
+                                .await;
+                                reset_deadline.get_or_insert_with(|| {
+                                    time::Instant::now() + ENGINE_STOP_TIMEOUT
+                                });
                             }
                             MessageResult::None => {}
                         }
@@ -248,11 +261,24 @@ impl PrimaryWorker {
                                     let _ = self.save_profile(&profile_path, &status.audio.profile);
                                 }
                                 if stop == EngineStop::Stuck {
+                                    self.shutdown.trigger();
                                     break 'main;
                                 }
                                 continue 'main;
                             }
                         }
+                    }
+
+                    // Mixyard: never start a second engine beside one that did not stop for the
+                    // reset; stop the daemon instead, so its exit reports the failure. (The
+                    // future is built, not polled, while there is no deadline.)
+                    _ = time::sleep_until(reset_deadline.unwrap_or_else(time::Instant::now)),
+                        if reset_deadline.is_some() => {
+                        error!("[PrimaryWorker] The audio engine did not stop for the reset");
+                        let _ = self.manager_alive.send(false);
+                        engine_stop_failed = true;
+                        self.shutdown.trigger();
+                        break 'main;
                     }
 
                     _ = profile_tick.tick() => {
@@ -490,16 +516,25 @@ const ENGINE_STOP_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Debug, PartialEq)]
 enum EngineStop {
     Clean,
-    /// One of its threads panicked (`false`), or the manager did (a dropped sender).
+    /// One of its threads panicked, or the manager did (a dropped sender).
     Unclean,
-    /// No result within [`ENGINE_STOP_TIMEOUT`]: it may still hold the PipeWire graph.
+    /// It may still hold the PipeWire graph: no result within [`ENGINE_STOP_TIMEOUT`], or
+    /// the matrix filter was leaked.
     Stuck,
 }
 
 /// Mixyard: waits for the audio engine's stop result.
-async fn engine_stop(stop_receiver: oneshot::Receiver<bool>) -> EngineStop {
-    let stop = match time::timeout(ENGINE_STOP_TIMEOUT, stop_receiver).await {
-        Ok(Ok(true)) => EngineStop::Clean,
+async fn engine_stop(stop_receiver: oneshot::Receiver<PipewireStop>) -> EngineStop {
+    engine_stop_within(stop_receiver, ENGINE_STOP_TIMEOUT).await
+}
+
+async fn engine_stop_within(
+    stop_receiver: oneshot::Receiver<PipewireStop>,
+    limit: Duration,
+) -> EngineStop {
+    let stop = match time::timeout(limit, stop_receiver).await {
+        Ok(Ok(PipewireStop::Clean)) => EngineStop::Clean,
+        Ok(Ok(PipewireStop::Leaked)) => EngineStop::Stuck,
         Ok(_) => EngineStop::Unclean,
         Err(_) => EngineStop::Stuck,
     };
@@ -510,7 +545,7 @@ async fn engine_stop(stop_receiver: oneshot::Receiver<bool>) -> EngineStop {
 }
 
 /// Mixyard: only a clean stop counts as one (see [`engine_stop`]).
-async fn engine_stopped_cleanly(stop_receiver: oneshot::Receiver<bool>) -> bool {
+async fn engine_stopped_cleanly(stop_receiver: oneshot::Receiver<PipewireStop>) -> bool {
     engine_stop(stop_receiver).await == EngineStop::Clean
 }
 
@@ -728,6 +763,32 @@ mod tests {
         let (response, result) = set_quantum(true).await;
         assert!(matches!(response, DaemonResponse::Ok));
         assert!(matches!(result, MessageResult::Reset));
+    }
+
+    /// Mixyard: only a clean stop result is clean; no result at all, or a leaked matrix filter,
+    /// is a stuck engine, which ends the daemon rather than being restarted beside.
+    #[tokio::test]
+    async fn an_engine_without_a_stop_result_is_stuck() {
+        let limit = Duration::from_millis(20);
+        let stop = |result: Option<PipewireStop>| async move {
+            let (tx, rx) = oneshot::channel();
+            if let Some(result) = result {
+                let _ = tx.send(result);
+                engine_stop_within(rx, limit).await
+            } else {
+                // The sender stays alive: no result, no drop.
+                let stop = engine_stop_within(rx, limit).await;
+                drop(tx);
+                stop
+            }
+        };
+        assert_eq!(stop(Some(PipewireStop::Clean)).await, EngineStop::Clean);
+        assert_eq!(stop(Some(PipewireStop::Unclean)).await, EngineStop::Unclean);
+        assert_eq!(stop(Some(PipewireStop::Leaked)).await, EngineStop::Stuck);
+        assert_eq!(stop(None).await, EngineStop::Stuck);
+        let (tx, rx) = oneshot::channel::<PipewireStop>();
+        drop(tx);
+        assert_eq!(engine_stop_within(rx, limit).await, EngineStop::Unclean);
     }
 
     #[tokio::test]

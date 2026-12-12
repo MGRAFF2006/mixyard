@@ -5,7 +5,7 @@ use crate::{
     MatrixSpec, MatrixSyncRequest, NodeProperties, NodeTarget, PipewireInternalMessage,
     PipewireReceiver,
 };
-use crate::{MediaClass, PWReceiver};
+use crate::{MediaClass, PWReceiver, PipewireStop};
 use anyhow::Result;
 use anyhow::{anyhow, bail};
 use log::{debug, error, info, warn};
@@ -397,20 +397,20 @@ pub fn run_pw_main_loop(
     pw_rx: PWReceiver,
     start_tx: oneshot::Sender<Result<()>>,
     callback_tx: mpsc::Sender<PipewireReceiver>,
-) -> bool {
+) -> PipewireStop {
     debug!("Initialising Pipewire..");
 
     let Ok(mainloop) = MainLoopRc::new(None) else {
         start_tx
             .send(Err(anyhow!("Unable to create MainLoop")))
             .expect("OneShot Channel is broken!");
-        return false;
+        return PipewireStop::Unclean;
     };
     let Ok(context) = context::ContextRc::new(&mainloop, None) else {
         start_tx
             .send(Err(anyhow!("Unable to create Context")))
             .expect("OneShot Channel is broken!");
-        return false;
+        return PipewireStop::Unclean;
     };
 
     // Now we create a core, and flag it as a manager
@@ -420,7 +420,7 @@ pub fn run_pw_main_loop(
         start_tx
             .send(Err(anyhow!("Unable to Fetch Core from Context")))
             .expect("OneShot Channel is broken!");
-        return false;
+        return PipewireStop::Unclean;
     };
 
     let mainloop_error = mainloop.clone();
@@ -455,7 +455,7 @@ pub fn run_pw_main_loop(
         start_tx
             .send(Err(anyhow!("Unable to Fetch Registry from Core")))
             .expect("OneShot Channel is broken!");
-        return false;
+        return PipewireStop::Unclean;
     };
 
     let manager = Rc::new(RefCell::new(PipewireManager::new(
@@ -576,13 +576,15 @@ pub fn run_pw_main_loop(
     mainloop.run();
 
     // Mixyard: tear the matrix down here, where its result can be reported.
-    let clean = teardown_store.borrow_mut().matrix_close();
-    if !clean {
+    let stop = if teardown_store.borrow_mut().matrix_close() {
+        PipewireStop::Clean
+    } else {
         warn!("[PIPEWIRE] The matrix filter did not disconnect cleanly");
-    }
+        PipewireStop::Leaked
+    };
 
     let _ = callback_tx.send(PipewireReceiver::Exited);
 
     info!("[PIPEWIRE] Main Loop Terminated");
-    clean
+    stop
 }
