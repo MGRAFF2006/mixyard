@@ -1,7 +1,7 @@
 # Microphone consent, output arming, foreign links and link endpoints (cases 12-15), for run.sh.
 #
 # Expects from run.sh, lib.sh and matrix.sh: RATE, SECONDS_PER_CAPTURE, CAPTURE_FRAMES, CASE_OUT,
-# BIN, API, cli, status_json, pw_id, pw_serial, recreated, capture_level, record_start,
+# BIN, API, cli, status_json, pw_id, pw_serial, recreated, engine_up, capture_level, record_start,
 # record_stop, record_frames, play_into, wait_node, check, level_check, expect_fail, pwh_ok,
 # pwh_quiet, db_gain, m_stop_players, M_TOL, M_FREQ_alpha, and from session.sh
 # fake_hw_source_create / fake_hw_source_unplug.
@@ -400,6 +400,7 @@ consent_cases() {
   curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio-consent.json"
   check "engine reset recreates mixyard_alpha" recreated
   wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the consent reset"
+  engine_up || fail "the daemon did not answer after the consent reset"
   sleep 1
   check "after the reset nothing is linked from ci_hw_source" pwh_ok r-mic links --from ci_hw_source --expect-count 0
   check "after the reset nothing is linked into ci_hw_sink" pwh_ok r-sink links --to ci_hw_sink --expect-count 0

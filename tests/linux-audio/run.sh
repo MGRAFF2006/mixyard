@@ -79,6 +79,16 @@ capture_level() {
 
 cli() { "$BIN/mixyard-client" "$@" >> "$CASE_OUT/client.log" 2>&1 || fail "mixyard-client $*: $(tail -3 "$CASE_OUT/client.log")"; }
 status_json() { curl -sf "$API/api/get-devices"; }
+# engine_up: after an engine reset the daemon answers again. It reports ready only once the
+# devices present at its start are listed (#193), about a second after its nodes are back.
+engine_up() {
+  local _
+  for _ in $(seq 150); do
+    curl -sf -o /dev/null "$API/api/get-devices" && return 0
+    sleep 0.2
+  done
+  return 1
+}
 # node_id NAME: the daemon's ULID for a device created with that name.
 node_id() {
   status_json | python3 -c '
@@ -123,15 +133,17 @@ daemon_start() {
   local store status ready=0 deadline=$((SECONDS + 30))
   store=$(mktemp -d)
   while [ "$SECONDS" -lt "$deadline" ]; do
-    if status=$("$BIN/mixyard" status --store "$store" 2> /dev/null) && [[ $status == *'"running": true'* ]]; then
-      status_json > "$CASE_OUT/ready-$1.devices.json" && ready=1
+    if status=$(timeout 5 "$BIN/mixyard" status --store "$store" 2> /dev/null) &&
+      [[ $status == *'"running": true'* ]]; then
+      ready=1
       break
     fi
-    kill -0 "$DAEMON_PID" 2> /dev/null || fail "daemon exited during start: $(tail -5 "$CASE_OUT/daemon-$1.log")"
+    kill -0 "$DAEMON_PID" 2> /dev/null || { rm -rf "$store"; fail "daemon exited during start: $(tail -5 "$CASE_OUT/daemon-$1.log")"; }
     sleep 0.02
   done
   rm -rf "$store"
-  [ $ready = 1 ] || fail "mixyard status did not report the daemon running"
+  [ $ready = 1 ] || fail "mixyard status did not report the daemon running within 30 s"
+  status_json > "$CASE_OUT/ready-$1.devices.json" || fail "the daemon's device list could not be read once it reported running"
   for node in mixyard_system mixyard_browser mixyard_chat_mic; do
     wait_node "$node" > /dev/null || fail "$node did not appear"
   done
@@ -360,6 +372,7 @@ curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudi
 check "engine reset accepted" grep -q '"Ok"' "$CASE_OUT/reset-audio.json"
 check "engine reset recreates mixyard_alpha" recreated
 wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the reset"
+engine_up || fail "the daemon did not answer after the engine reset"
 sleep 1
 check "the reset forgot the arming" pwh_ok reset-disarmed links --to ci_hw_sink --expect-count 0
 c_listed Target ci_hw_sink || fail "the daemon did not list ci_hw_sink"
@@ -444,6 +457,7 @@ ALPHA_SERIAL=$(pw_serial mixyard_alpha)
 curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio-shared.json"
 check "engine reset with shared devices recreates mixyard_alpha" recreated
 wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the shared-device reset"
+engine_up || fail "the daemon did not answer after the engine reset"
 sleep 1
 forgotten() {
   pwh_ok "forgot-mic-$1" links --from ci_hw_source --expect-count 0 &&
@@ -493,6 +507,7 @@ ALPHA_SERIAL=$(pw_serial mixyard_alpha)
 curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio-2.json"
 check "second engine reset recreates mixyard_alpha" recreated
 wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the second reset"
+engine_up || fail "the daemon did not answer after the engine reset"
 sleep 1
 # With consent given again, only the detach keeps the microphone released.
 c_listed Source ci_hw_source || fail "the daemon did not list ci_hw_source"
@@ -609,6 +624,7 @@ ALPHA_SERIAL=$(pw_serial mixyard_alpha)
 curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio-sync.json"
 check "engine reset with a synced strip recreates mixyard_alpha" recreated
 wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the sync reset"
+engine_up || fail "the daemon did not answer after the engine reset"
 sleep 1
 c_listed Target ci_hw_sink || fail "the daemon did not list ci_hw_sink"
 cli arm ci_hw_sink

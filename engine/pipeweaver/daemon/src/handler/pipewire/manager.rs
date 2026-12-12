@@ -1105,3 +1105,36 @@ pub(crate) struct PipewireManagerConfig {
     /// Mixyard: device mutes Mixyard set, kept across engine resets.
     pub(crate) owned_device_mutes: OwnedDeviceMutes,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn held_back_messages_come_before_newer_ones_in_order() {
+        let (tx, mut rx) = mpsc::channel(8);
+        // Arrived after the profile was loaded, while the held-back ones were not handled yet.
+        tx.send(PipewireReceiver::InitialDevicesReported)
+            .await
+            .unwrap();
+        tx.send(PipewireReceiver::DeviceRemoved(7)).await.unwrap();
+        let mut replay = VecDeque::from([
+            PipewireReceiver::DeviceUsable(7, true),
+            PipewireReceiver::DeviceUsable(8, true),
+        ]);
+
+        let mut order = vec![];
+        for _ in 0..4 {
+            order.push(next_message(&mut replay, &mut rx).await.unwrap());
+        }
+        assert_eq!(
+            order,
+            [
+                PipewireReceiver::DeviceUsable(7, true),
+                PipewireReceiver::DeviceUsable(8, true),
+                PipewireReceiver::InitialDevicesReported,
+                PipewireReceiver::DeviceRemoved(7),
+            ]
+        );
+    }
+}
