@@ -1,0 +1,30 @@
+# cargo-about configuration for scripts/license-inventory.sh (#186).
+# Only licenses reviewed for distributing Mixyard's MIT-licensed binaries are
+# accepted; a dependency under any other license, or whose license cannot be
+# identified, fails the inventory. Add a license here only after review.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "BSL-1.0",
+    "CC0-1.0",
+    # Public-domain dedications without conditions: doctest-file (0BSD), ksni (Unlicense).
+    "0BSD",
+    "Unlicense",
+    # File-level copyleft: option-ext (via directories). Its source location is named in
+    # THIRD_PARTY_NOTICES.md, as MPL-2.0 section 3.2 requires.
+    "MPL-2.0",
+]
+# The release archive is built for this target only (release.yml).
+targets = ["x86_64-unknown-linux-gnu"]
+# Test-only crates never reach a binary. Build dependencies (bindgen, cc, ...)
+# do not either, but they are listed anyway so the list is a superset.
+ignore-dev-dependencies = true
+ignore-build-dependencies = false
+# Mixyard's own crates (publish = false) are covered by LICENSE.
+private = { ignore = true }
