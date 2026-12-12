@@ -12,7 +12,7 @@ use crate::handler::pipewire::components::profile::ProfileManagement;
 use crate::handler::pipewire::manager::PipewireManager;
 use anyhow::{Result, anyhow, bail};
 use log::{debug, info, warn};
-use pipeweaver_pipewire::PipewireMessage;
+use pipeweaver_pipewire::{PipewireMessage, oneshot};
 use pipeweaver_profile::MuteStates;
 use pipeweaver_shared::{MuteState, MuteTarget, NodeType};
 use std::collections::HashMap;
@@ -308,12 +308,7 @@ impl MuteManager for PipewireManager {
                 warn!("Muting devices without a confirmed matrix fade: {e}");
             }
             for node in mute {
-                // The desktop may have muted it during the fade; then the
-                // mute is the desktop's, not Mixyard's.
-                if self.observed_device_mute(node) {
-                    continue;
-                }
-                self.set_owned_device_mute(node, true);
+                self.mute_device_after_fade(node);
             }
         }
         Ok(())
@@ -350,10 +345,20 @@ impl MuteManager for PipewireManager {
     }
 
     fn begin_device_mute_batch(&mut self) {
+        // Batches nest (an attach inside a profile load): the outermost one reconciles.
+        self.device_mute_batch_depth += 1;
         self.device_mute_batch.get_or_insert_with(HashMap::new);
     }
 
     fn end_device_mute_batch(&mut self) {
+        debug_assert!(
+            self.device_mute_batch_depth > 0,
+            "unbalanced device mute batch"
+        );
+        self.device_mute_batch_depth = self.device_mute_batch_depth.saturating_sub(1);
+        if self.device_mute_batch_depth > 0 {
+            return;
+        }
         let Some(batch) = self.device_mute_batch.take() else {
             return;
         };
@@ -386,6 +391,7 @@ trait MuteManagerLocal {
     fn set_owned_device_mute(&mut self, node: u32, muted: bool);
     fn observed_device_mute(&self, node: u32) -> bool;
     fn sent_device_mute(&self, node: u32) -> Option<bool>;
+    fn mute_device_after_fade(&mut self, node: u32);
     fn get_source_mute_states(&self, source: Ulid) -> Result<&MuteStates>;
     fn get_source_mute_states_mut(&mut self, source: Ulid) -> Result<&mut MuteStates>;
     fn is_device_effectively_muted(&self, node_id: u32) -> bool;
@@ -424,6 +430,33 @@ impl MuteManagerLocal for PipewireManager {
             .get(&node)
             .filter(|(_, at)| at.elapsed() < DEVICE_MUTE_ECHO)
             .map(|(muted, _)| *muted)
+    }
+
+    /// Mute a device once its fade has played. The desktop may have muted it
+    /// meanwhile, while this manager could not see the report: PipeWire's
+    /// thread, which has, mutes it only if it is still unmuted, and only a
+    /// mute it sent becomes Mixyard's. The exception is an unmute Mixyard
+    /// sent that PipeWire has not reported yet: its last report then still
+    /// says muted, and the mute is Mixyard's to send.
+    fn mute_device_after_fade(&mut self, node: u32) {
+        if self.sent_device_mute(node) == Some(false) {
+            self.set_owned_device_mute(node, true);
+            return;
+        }
+        let (tx, rx) = oneshot::channel();
+        let sent = self
+            .pipewire()
+            .send_message(PipewireMessage::MuteDeviceIfUnmuted(node, tx))
+            .and_then(|()| rx.recv().map_err(|e| anyhow!("no answer: {e}"))?);
+        match sent {
+            Ok(true) => {
+                debug!("Device {node} effectively muted: true");
+                self.owned_device_mutes.insert(node);
+                self.sent_device_mutes.insert(node, (true, Instant::now()));
+            }
+            Ok(false) => debug!("Device {node} was muted outside Mixyard during the fade"),
+            Err(e) => warn!("Could not mute device {node}: {e}"),
+        }
     }
 
     fn set_owned_device_mute(&mut self, node: u32, muted: bool) {

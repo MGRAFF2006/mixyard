@@ -46,7 +46,10 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       The mix matrix's callback is, and it never gets a port while it runs;
       Pipeweaver's per-source filters and meter are not. Pipeweaver's other
       filters free their process callback before disconnecting the filter
-      (the matrix disconnects first).
+      (the matrix disconnects first), and queue an output buffer every cycle
+      even while the last one is unconsumed, which can leave a port a quantum
+      late for good (the matrix skips such a port; see "Output buffers" in
+      the foundation decision).
 - [ ] Soak test: 30–60 minutes with bounded xruns and memory.
 - [ ] Source loss gives silence and leaves no nodes or links behind. (Done:
       removing a source leaves the other sources in every mix untouched.)

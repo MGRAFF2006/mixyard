@@ -63,6 +63,9 @@ pub enum PipewireMessage {
 
     SetDeviceVolume(u32, u8),
     SetDeviceMute(u32, bool),
+    /// Mixyard: mute the device unless PipeWire last reported it muted; the
+    /// sender says whether the mute was sent.
+    MuteDeviceIfUnmuted(u32, oneshot::Sender<Result<bool>>),
 
     ClearApplicationTarget(u32),
 
@@ -107,6 +110,7 @@ pub enum PipewireInternalMessage {
 
     SetDeviceVolume(u32, u8, oneshot::Sender<Result<()>>),
     SetDeviceMute(u32, bool, oneshot::Sender<Result<()>>),
+    MuteDeviceIfUnmuted(u32, oneshot::Sender<Result<bool>>),
 
     SetApplicationTarget(u32, Ulid, oneshot::Sender<Result<()>>),
     ClearApplicationTarget(u32, oneshot::Sender<Result<()>>),
@@ -208,7 +212,9 @@ impl PipewireRunner {
         // Check if this is a message that handles its own response channel
         let uses_own_channel = matches!(
             message,
-            PipewireMessage::GetFilterParameters(..) | PipewireMessage::SetFilterValue(..)
+            PipewireMessage::GetFilterParameters(..)
+                | PipewireMessage::SetFilterValue(..)
+                | PipewireMessage::MuteDeviceIfUnmuted(..)
         );
         let (tx, rx) = oneshot::channel();
 
@@ -272,6 +278,9 @@ impl PipewireRunner {
             }
             PipewireMessage::SetDeviceMute(id, state) => {
                 PipewireInternalMessage::SetDeviceMute(id, state, tx)
+            }
+            PipewireMessage::MuteDeviceIfUnmuted(id, sent) => {
+                PipewireInternalMessage::MuteDeviceIfUnmuted(id, sent)
             }
             PipewireMessage::SetDefaultDevice(class, target) => {
                 PipewireInternalMessage::SetDefaultDevice(class, target, tx)

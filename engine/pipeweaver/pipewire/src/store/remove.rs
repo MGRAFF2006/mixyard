@@ -32,14 +32,16 @@ impl Store {
             return self.unmanaged_client_node_remove(id);
         }
 
+        // Mixyard: a link of a group still being created fails that group. Checked before the
+        // unmanaged links: PipeWire may announce the link before it reports it bound to us.
+        if self.pending_link_removed(id) {
+            self.unmanaged_links.remove(&id);
+            return;
+        }
+
         if self.unmanaged_links.contains_key(&id) {
             trace!("Removing Unmanaged Links: {}", id);
             return self.unmanaged_link_remove(id);
-        }
-
-        // Mixyard: a link of a group still being created fails that group.
-        if self.pending_link_removed(id) {
-            return;
         }
 
         // Something may be trying to mess with a managed link, if so, completely drop our links

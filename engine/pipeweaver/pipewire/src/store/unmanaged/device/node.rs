@@ -273,6 +273,20 @@ impl Store {
         Ok(())
     }
 
+    /// Mixyard: mute the device node unless PipeWire last reported it muted
+    /// (a report this thread has already handled, so newer than anything the
+    /// daemon has seen). Whether the mute was sent.
+    pub fn unmanaged_node_mute_if_unmuted(&mut self, id: u32) -> anyhow::Result<bool> {
+        let Some(node) = self.unmanaged_device_nodes.get(&id) else {
+            bail!("Node not found")
+        };
+        if node.muted {
+            return Ok(false);
+        }
+        self.unmanaged_node_set_mute(id, true)?;
+        Ok(true)
+    }
+
     pub fn unmanaged_node_set_meta(
         &mut self,
         id: u32,

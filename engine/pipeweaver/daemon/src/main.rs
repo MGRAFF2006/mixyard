@@ -26,7 +26,9 @@ use simplelog::{
 use std::env;
 use std::fs::create_dir_all;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{RwLock, broadcast, mpsc, oneshot, watch};
+use tokio::time;
 use tokio::{join, task};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -197,14 +199,23 @@ async fn main() -> Result<()> {
     // Wait for a Shutdown Trigger
     let _ = shutdown.clone().recv().await;
 
-    // Join on the Threads until they all end
-    let (worker, ipc, _, _, _) = join!(
-        task,
-        communications_handle,
-        runtime,
-        tray_icon,
-        http_server.stop(false)
-    );
+    // Join on the Threads until they all end. Mixyard: within a deadline that starts now, so a
+    // worker stuck in a PipeWire request that never returns cannot keep the daemon alive.
+    let joined = time::timeout(SHUTDOWN_DEADLINE, async {
+        join!(
+            task,
+            communications_handle,
+            runtime,
+            tray_icon,
+            http_server.stop(false)
+        )
+    })
+    .await;
+    let Ok((worker, ipc, _, _, _)) = joined else {
+        exit_failed(anyhow!(
+            "the daemon did not stop within {SHUTDOWN_DEADLINE:?}"
+        ));
+    };
 
     // Mixyard: the exit status tells a clean shutdown from a failed one. A worker that refused
     // to start (its profile could not be read or kept), an audio engine that did not stop
@@ -221,6 +232,10 @@ async fn main() -> Result<()> {
     }
     Ok(())
 }
+
+/// Mixyard: how long a shutdown may take once signalled. Longer than the worker's own bounded
+/// waits for the engine (sending it Quit, then its stop result: 15 s each).
+const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(35);
 
 /// Mixyard: report `e` as returning it from `main` would, and exit with status 1 at once,
 /// without waiting for runtime threads.
