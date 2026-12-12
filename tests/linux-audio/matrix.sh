@@ -194,24 +194,42 @@ m_loss() {
   done
 }
 
-# m_lag: channel 0 is the Ramp source's left channel as it enters the matrix
-# (the source's monitor), channel 1 the same channel after the matrix and the Tap
-# target. The player itself is not the reference: on PipeWire 1.4 the hop from a
-# player into a virtual source node can add a quantum, which is not the matrix's.
+# m_lag CHANNEL: channel 0 is one channel (FL or FR) of the Ramp source as it
+# enters the matrix (the source's monitor), channel 1 the same channel after the
+# matrix and the Tap target. The ramp's right channel is -0.5 times its left, so
+# the FR check also fails if the matrix fed the left channel to both sides. The
+# player itself is not the reference: on PipeWire 1.4 the hop from a player into a
+# virtual source node can add a quantum, which is not the matrix's.
 m_lag() {
-  local name=harness.rec.lag
+  local chan=$1 name=harness.rec.lag-$1 wav=$CASE_OUT/lag-$1.wav
   pw-record --target 0 -P "{ node.name=$name node.autoconnect=false }" --format f32 \
-    --rate "$MIXYARD_PW_RATE" --channels 2 "$CASE_OUT/lag.wav" > "$CASE_OUT/$name.log" 2>&1 &
-  REC_PID=$! REC_WAV=$CASE_OUT/lag.wav
+    --rate "$MIXYARD_PW_RATE" --channels 2 "$wav" > "$CASE_OUT/$name.log" 2>&1 &
+  REC_PID=$! REC_WAV=$wav
   wait_node "$name" > /dev/null || fail "recorder $name did not appear"
-  pwh link mixyard_ramp "$name" --monitor --src-port monitor_FL --dst-port input_FL \
-    > "$CASE_OUT/lag-link-source.json" ||
-    { kill "$REC_PID"; fail "linking Ramp to $name: $(cat "$CASE_OUT/lag-link-source.json")"; }
-  pwh link mixyard_tap "$name" --monitor --src-port capture_FL --dst-port input_FR \
-    > "$CASE_OUT/lag-link-tap.json" ||
-    { kill "$REC_PID"; fail "linking Tap to $name: $(cat "$CASE_OUT/lag-link-tap.json")"; }
+  pwh link mixyard_ramp "$name" --monitor --src-port "monitor_$chan" --dst-port input_FL \
+    > "$CASE_OUT/lag-link-source-$chan.json" ||
+    { kill "$REC_PID"; fail "linking Ramp to $name: $(cat "$CASE_OUT/lag-link-source-$chan.json")"; }
+  pwh link mixyard_tap "$name" --monitor --src-port "capture_$chan" --dst-port input_FR \
+    > "$CASE_OUT/lag-link-tap-$chan.json" ||
+    { kill "$REC_PID"; fail "linking Tap to $name: $(cat "$CASE_OUT/lag-link-tap-$chan.json")"; }
   record_stop "$CAPTURE_FRAMES"
-  pwh_ok "lag" lag --captured "$CASE_OUT/lag.wav" --frames $((RATE / 2))
+  pwh_ok "lag-$chan" lag --captured "$wav" --frames $((RATE / 2))
+}
+
+# m_switch: while the Aux target records, switch it to the Rec mix. From two
+# seconds into the capture on it carries Rec's tones at Rec's send levels (Aux's
+# differ in every tone). The switch itself is not ramped (a ROADMAP item), so the
+# second it falls in is not checked.
+m_switch() {
+  record_start mixyard_aux "$CASE_OUT/switch.wav" --monitor
+  sleep 1
+  cli node edit Aux set-target-mix Rec
+  record_stop $((CAPTURE_FRAMES + 2 * RATE))
+  cli node edit Aux set-target-mix Aux
+  LEVELS_JSON+=("$CASE_OUT/levels-switch.json")
+  # shellcheck disable=SC2046
+  pwh_ok levels-switch levels --captured "$CASE_OUT/switch.wav" --rel-tol "$M_TOL" --floor "$M_FLOOR" \
+    --skip 2 --min-seconds "$SECONDS_PER_CAPTURE" $(m_expect rec)
 }
 
 matrix_cases() {
@@ -288,6 +306,9 @@ matrix_cases() {
   level_check "only Bravo in Rec moved, to -10 dB" m_capture_and_check send-change $M_MIXES
   cli mix set-send-gain Bravo Rec 0
   M_DB[rec.bravo]=0
+  sleep 0.3
+  level_check "a target switched to another mix while it plays carries that mix's levels" m_switch
+  sleep 0.3
 
   note "== 5. mutes: a muted send fades within 2x the ramp bound, then exact zeros"
   cli node create virtual-target Solo
@@ -385,6 +406,7 @@ matrix_cases() {
   local ramp_play=$PLAY_PID
   M_RAMP_PLAYER=$PLAY_NAME
   sleep 0.5
-  check "Tap is a bit-exact copy of the Ramp source at lag 0" m_lag
+  check "Tap's left channel is a bit-exact copy of the Ramp source's at lag 0" m_lag FL
+  check "Tap's right channel is a bit-exact copy of the Ramp source's at lag 0" m_lag FR
   kill "$ramp_play"; wait "$ramp_play" 2> /dev/null || true
 }

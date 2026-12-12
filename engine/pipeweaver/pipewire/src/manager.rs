@@ -8,7 +8,7 @@ use crate::{
 use crate::{MediaClass, PWReceiver};
 use anyhow::Result;
 use anyhow::{anyhow, bail};
-use log::{debug, error, info};
+use log::{debug, error, info, warn};
 use pipewire::core::{CoreRc, Listener};
 use pipewire::keys::MEDIA_CATEGORY;
 use pipewire::properties::properties;
@@ -94,6 +94,8 @@ impl PipewireManager {
                 };
 
                 let mut store_ref = store_rc.borrow_mut();
+                // Mixyard: link failures the link listeners recorded.
+                store_ref.drain_failed_links();
 
                 // Pending Links
                 if let Some(parent) = store_ref.get_pending_link_parent_id_by_seq(seq.raw())
@@ -353,20 +355,20 @@ pub fn run_pw_main_loop(
     pw_rx: PWReceiver,
     start_tx: oneshot::Sender<Result<()>>,
     callback_tx: mpsc::Sender<PipewireReceiver>,
-) {
+) -> bool {
     debug!("Initialising Pipewire..");
 
     let Ok(mainloop) = MainLoopRc::new(None) else {
         start_tx
             .send(Err(anyhow!("Unable to create MainLoop")))
             .expect("OneShot Channel is broken!");
-        return;
+        return false;
     };
     let Ok(context) = context::ContextRc::new(&mainloop, None) else {
         start_tx
             .send(Err(anyhow!("Unable to create Context")))
             .expect("OneShot Channel is broken!");
-        return;
+        return false;
     };
 
     // Now we create a core, and flag it as a manager
@@ -376,7 +378,7 @@ pub fn run_pw_main_loop(
         start_tx
             .send(Err(anyhow!("Unable to Fetch Core from Context")))
             .expect("OneShot Channel is broken!");
-        return;
+        return false;
     };
 
     let mainloop_error = mainloop.clone();
@@ -411,7 +413,7 @@ pub fn run_pw_main_loop(
         start_tx
             .send(Err(anyhow!("Unable to Fetch Registry from Core")))
             .expect("OneShot Channel is broken!");
-        return;
+        return false;
     };
 
     let manager = Rc::new(RefCell::new(PipewireManager::new(
@@ -421,6 +423,7 @@ pub fn run_pw_main_loop(
         callback_tx.clone(),
     )));
     PipewireManager::create_core_listener(&manager);
+    let teardown_store = manager.borrow().store.clone();
 
     let receiver_clone = mainloop.clone();
     let _receiver = pw_rx.attach(mainloop.loop_(), {
@@ -519,7 +522,14 @@ pub fn run_pw_main_loop(
     start_tx.send(Ok(())).expect("OneShot Channel is broken!");
     mainloop.run();
 
+    // Mixyard: tear the matrix down here, where its result can be reported.
+    let clean = teardown_store.borrow_mut().matrix_close();
+    if !clean {
+        warn!("[PIPEWIRE] The matrix filter did not disconnect cleanly");
+    }
+
     let _ = callback_tx.send(PipewireReceiver::Exited);
 
     info!("[PIPEWIRE] Main Loop Terminated");
+    clean
 }

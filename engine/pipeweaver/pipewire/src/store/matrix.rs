@@ -18,9 +18,7 @@ use mixyard_engine_matrix::{Control, Mark, PortIo, Slot, Spec};
 use mixyard_engine_matrix::{MAX_MIXES, MAX_SOURCES, RAMP_MS};
 use oneshot::Sender;
 use pipewire::core::CoreRc;
-use pipewire::filter::{
-    Filter, FilterFlags, FilterListener, FilterPort, FilterRc, FilterState, PortFlags,
-};
+use pipewire::filter::{FilterFlags, FilterListener, FilterRc, FilterState, PortFlags};
 use pipewire::keys::{
     APP_ID, AUDIO_CHANNEL, FORMAT_DSP, MEDIA_CATEGORY, MEDIA_ROLE, MEDIA_TYPE, NODE_ALWAYS_PROCESS,
     NODE_DESCRIPTION, NODE_NAME, NODE_NICK, OBJECT_LINGER, PORT_NAME,
@@ -32,53 +30,133 @@ use pipewire::spa::sys::{
     SPA_TYPE_OBJECT_ParamProcessLatency, spa_process_latency_build, spa_process_latency_info,
 };
 use pipewire::spa::utils;
+use pipewire::sys as pw_sys;
 use std::cell::RefCell;
+use std::ffi::c_void;
+use std::ptr::{self, NonNull};
 use std::rc::Weak;
+use std::slice;
 use std::sync::atomic::Ordering;
 use strum::IntoEnumIterator;
 use ulid::Ulid;
 
-/// A filter port handle the process callback may use.
+/// A filter port handle the process callback may use: the port data pointer
+/// `pw_filter_add_port` returned.
 #[derive(Clone)]
-pub(crate) struct MatrixPort(FilterPort);
+pub(crate) struct MatrixPort(NonNull<c_void>);
 
-// SAFETY: a FilterPort is the user-data pointer PipeWire allocated for the
-// port; it stays valid until the filter is destroyed. The matrix never removes
-// ports, and the filter (with the process callback that owns the Rt side) is
-// dropped together with the ManagedMatrix on the main loop.
+// SAFETY: the pointer is the user data PipeWire allocated for the port; it
+// stays valid until the filter is destroyed. The matrix never removes ports,
+// and the filter (with the process callback that owns the Rt side) is dropped
+// together with the ManagedMatrix on the main loop.
 unsafe impl Send for MatrixPort {}
 
 /// The current cycle's port buffers.
-struct Io<'a> {
-    filter: &'a Filter,
+struct Io {
+    /// Samples per channel this cycle, at most a matrix buffer's.
     frames: u32,
 }
 
-impl PortIo<MatrixPort> for Io<'_> {
+impl PortIo<MatrixPort> for Io {
     fn input(&mut self, port: &MatrixPort) -> Option<&[f32]> {
-        // get_dsp_buffer takes the oldest queued buffer and hands it back to
+        // Each call takes the oldest queued buffer and hands it back to
         // PipeWire. Take all of them and use the newest: a backlog left by a
         // skipped cycle would otherwise delay this source by a quantum for good.
-        let mut newest: &[f32] = &[];
+        let mut newest = None;
         for _ in 0..MAX_INPUT_BACKLOG {
-            match self.filter.get_dsp_buffer::<f32>(&port.0, self.frames) {
-                Ok(buffer) if !buffer.is_empty() => newest = buffer,
-                _ => break,
+            // SAFETY: called from this filter's process callback.
+            match unsafe { dsp_buffer(port, None) } {
+                Some(buffer) => newest = Some(&*buffer),
+                None => break,
             }
         }
-        (!newest.is_empty()).then_some(newest)
+        newest
     }
 
     fn output(&mut self, port: &MatrixPort) -> Option<&mut [f32]> {
-        let buffer = self
-            .filter
-            .get_dsp_buffer::<f32>(&port.0, self.frames)
-            .ok()?;
-        (!buffer.is_empty()).then_some(buffer)
+        // SAFETY: called from this filter's process callback.
+        unsafe { dsp_buffer(port, Some(self.frames)) }
     }
 }
 
-/// Most queued buffers one input port gives up per cycle.
+const SAMPLE: usize = size_of::<f32>();
+
+/// `pw_filter_get_dsp_buffer` with bounds: dequeue the port's next buffer,
+/// hand it back, and return its samples. An input returns only its chunk's
+/// valid span; an output (given the cycle's frames) returns at most what the
+/// buffer holds, and its chunk says exactly that much was written (the
+/// matrix writes every sample of the slice). None when the port has no
+/// buffer, or one the callback cannot use.
+///
+/// # Safety
+///
+/// Only from the process callback of the filter that owns `port`; the slice
+/// is valid until the callback returns.
+unsafe fn dsp_buffer<'a>(port: &MatrixPort, output_frames: Option<u32>) -> Option<&'a mut [f32]> {
+    let port = port.0.as_ptr();
+    // SAFETY: a port of this filter, in its process callback.
+    let buffer = unsafe { pw_sys::pw_filter_dequeue_buffer(port) };
+    if buffer.is_null() {
+        return None;
+    }
+    // SAFETY: PipeWire owns the dequeued buffer until it is queued again,
+    // which happens below; the memory it maps stays mapped for the cycle,
+    // exactly as with pw_filter_get_dsp_buffer.
+    let samples = unsafe { buffer_samples(buffer, output_frames) };
+    // SAFETY: the buffer was dequeued from this port above.
+    unsafe { pw_sys::pw_filter_queue_buffer(port, buffer) };
+    samples
+}
+
+/// The samples of a dequeued buffer, see [`dsp_buffer`].
+///
+/// # Safety
+///
+/// `buffer` is a buffer dequeued from a port in the running process callback.
+unsafe fn buffer_samples<'a>(
+    buffer: *mut pw_sys::pw_buffer,
+    output_frames: Option<u32>,
+) -> Option<&'a mut [f32]> {
+    // SAFETY: a dequeued pw_buffer points to its spa_buffer, whose datas
+    // array holds n_datas entries; every pointer is checked before use.
+    unsafe {
+        let spa = (*buffer).buffer;
+        if spa.is_null() || (*spa).n_datas == 0 || (*spa).datas.is_null() {
+            return None;
+        }
+        let data = &mut *(*spa).datas;
+        let base = data.data.cast::<u8>();
+        let chunk = data.chunk;
+        if base.is_null() || chunk.is_null() || !base.cast::<f32>().is_aligned() {
+            return None;
+        }
+        let max = data.maxsize as usize;
+        let (offset, bytes) = match output_frames {
+            Some(frames) => {
+                let samples = (frames as usize).min(max / SAMPLE);
+                (*chunk).offset = 0;
+                (*chunk).size = (samples * SAMPLE) as u32;
+                (*chunk).stride = SAMPLE as i32;
+                (*chunk).flags = 0;
+                (0, samples * SAMPLE)
+            }
+            None => {
+                // As PipeWire's own converters read a chunk.
+                let offset = ((*chunk).offset as usize).min(max);
+                let bytes = ((*chunk).size as usize).min(max - offset);
+                if !offset.is_multiple_of(SAMPLE) {
+                    return None;
+                }
+                (offset, bytes)
+            }
+        };
+        Some(slice::from_raw_parts_mut(
+            base.add(offset).cast::<f32>(),
+            bytes / SAMPLE,
+        ))
+    }
+}
+
 const MAX_INPUT_BACKLOG: usize = 16;
 
 /// Matrix statistics go to the debug log every this many ticks (about 5 s).
@@ -105,10 +183,18 @@ pub(crate) struct ManagedMatrix {
     // leaked if the disconnect fails).
     listener: Option<FilterListener<()>>,
     filter: FilterRc,
+    /// Set once [`Self::close`] ran.
+    closed: bool,
 }
 
-impl Drop for ManagedMatrix {
-    fn drop(&mut self) {
+impl ManagedMatrix {
+    /// Take the filter off the data loop and free the callback's state.
+    /// False if PipeWire refused the disconnect; the state is leaked then.
+    fn close(&mut self) -> bool {
+        if self.closed {
+            return true;
+        }
+        self.closed = true;
         // pw_filter_disconnect takes the node off the data loop (a blocking
         // invoke on it), so the callback is not running and will not run when
         // the listener, with the Rt and its cores, is freed.
@@ -123,9 +209,16 @@ impl Drop for ManagedMatrix {
             );
             std::mem::forget(self.listener.take());
             std::mem::forget(self.filter.clone());
-            return;
+            return false;
         }
         self.listener.take();
+        true
+    }
+}
+
+impl Drop for ManagedMatrix {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -150,10 +243,6 @@ impl ManagedMatrix {
             return;
         }
         let control = &self.control;
-        // Loaded before `reached` below: the cycle that first renders the
-        // mark adds its time after publishing that, so the fade's start is
-        // never counted late. Time, not frames, so a rate change cannot cut it short.
-        let rendered = control.shared().rendered_ns.load(Ordering::Acquire);
         let ramp = u64::from(RAMP_MS) * 1_000_000;
         let published = control.published();
         self.waiting.retain_mut(|waiter| {
@@ -165,6 +254,12 @@ impl ManagedMatrix {
                 _ => return true,
             }
             if waiter.fade {
+                // Loaded after `reached`: the cycle that first renders the mark
+                // publishes that before it adds its time, so this is the time at
+                // that cycle's start or later, and the fade window never ends
+                // before the fade. Time, not frames, so a rate change cannot cut
+                // it short.
+                let rendered = control.shared().rendered_ns.load(Ordering::Acquire);
                 let until = *waiter.until.get_or_insert(rendered + ramp);
                 if rendered < until {
                     return true;
@@ -217,10 +312,6 @@ impl ManagedMatrix {
     }
 }
 
-/// Add one slot's port pair. The binding's `add_port` cannot report a failure
-/// (pw_filter_add_port fails only beyond filter.c's 1024 ports, or out of
-/// memory, and the binding then panics); the matrix has 192 ports, so a lone
-/// port that would shift later slots' `slot * 2 + channel` ids cannot occur.
 /// The name of a matrix port: unique among the filter's ports of its
 /// direction, and what links to it name (see [`PortRef`]).
 fn port_name(input: bool, slot: Slot, location: PortLocation) -> String {
@@ -231,22 +322,36 @@ fn port_name(input: bool, slot: Slot, location: PortLocation) -> String {
     }
 }
 
+/// Add one slot's port pair. pw_filter_add_port fails only beyond filter.c's
+/// 1024 ports, or out of memory; the matrix has 192 ports. A failure fails
+/// the matrix's creation, so a lone port that would shift later slots'
+/// `slot * 2 + channel` ids is never used.
 fn add_pair(filter: &FilterRc, direction: utils::Direction, slot: Slot) -> Result<[MatrixPort; 2]> {
     let input = matches!(direction, utils::Direction::Input);
     let mut ports = vec![];
     for location in PortLocation::iter() {
-        let port = filter
-            .add_port(
-                direction,
-                PortFlags::MAP_BUFFERS,
-                properties! {
-                    *FORMAT_DSP => "32 bit float mono audio",
-                    *PORT_NAME => port_name(input, slot, location),
-                    *AUDIO_CHANNEL => format!("{location}")
-                },
-                &mut [],
+        let properties = properties! {
+            *FORMAT_DSP => "32 bit float mono audio",
+            *PORT_NAME => port_name(input, slot, location),
+            *AUDIO_CHANNEL => format!("{location}")
+        };
+        // The binding's add_port hides the port pointer the callback needs to
+        // check its buffers (see dsp_buffer), so call PipeWire directly, with
+        // the same arguments.
+        // SAFETY: a live filter that is not connected yet; PipeWire takes the
+        // properties.
+        let port = unsafe {
+            pw_sys::pw_filter_add_port(
+                filter.as_raw_ptr(),
+                direction.as_raw(),
+                PortFlags::MAP_BUFFERS.bits(),
+                size_of::<*mut c_void>(),
+                properties.into_raw(),
+                ptr::null_mut(),
+                0,
             )
-            .map_err(|e| anyhow!("Matrix port creation failed: {e}"))?;
+        };
+        let port = NonNull::new(port).ok_or_else(|| anyhow!("Matrix port creation failed"))?;
         ports.push(MatrixPort(port));
     }
     let right = ports.pop().expect("two ports");
@@ -302,7 +407,7 @@ impl Store {
                     warn!("[{id}] Matrix filter error: {e}");
                 }
             })
-            .process(move |filter, _, position| {
+            .process(move |_, _, position| {
                 // Real-time thread: Rt::process takes no locks and never
                 // allocates, frees or panics.
                 let frames = usize::try_from(position.clock.duration).unwrap_or(usize::MAX);
@@ -311,7 +416,6 @@ impl Store {
                 // zeroes the outputs: never ask PipeWire for more samples than
                 // a matrix buffer holds, whatever the clock reports.
                 let mut io = Io {
-                    filter,
                     frames: frames.min(mixyard_engine_matrix::MAX_FRAMES) as u32,
                 };
                 rt.process(rate, frames, &mut io);
@@ -350,6 +454,7 @@ impl Store {
             ready_sender: props.ready_sender,
             listener: Some(listener),
             filter,
+            closed: false,
         });
         Ok(())
     }
@@ -400,13 +505,17 @@ impl Store {
             .map_err(|e| anyhow!("Matrix rejected the spec: {e}"))
     }
 
-    /// Periodic housekeeping: handle links that failed after they were
-    /// confirmed, free returned cores, follow the graph rate and retry anything
+    /// Remove the matrix filter at shutdown. False if its disconnect failed,
+    /// so the engine stop is not taken for a clean one.
+    pub fn matrix_close(&mut self) -> bool {
+        self.matrix.take().is_none_or(|mut matrix| matrix.close())
+    }
+
+    /// Periodic housekeeping: handle failed links the core done event has not
+    /// handled yet, free returned cores, follow the graph rate and retry anything
     /// a full ring held back.
     pub fn matrix_tick(&mut self) {
-        for (parent, link) in std::mem::take(&mut self.failed_links) {
-            self.managed_link_error(parent, link);
-        }
+        self.drain_failed_links();
         let Some(matrix) = self.matrix.as_mut() else {
             return;
         };

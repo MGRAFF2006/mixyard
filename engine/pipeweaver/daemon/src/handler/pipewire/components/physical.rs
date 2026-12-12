@@ -100,6 +100,8 @@ impl PhysicalDevices for PipewireManager {
         // While during 'device added' we attempt to fix the profile, we're not going to do that
         // here, as we're iterating over known configuration, so we'll avoid the 'best guess'
         // description checks, the node Names should be valid.
+        // Devices that joined a source here, with their synced mute from before.
+        let mut joined: Vec<(u32, Option<bool>)> = vec![];
         match node_type {
             NodeType::PhysicalSource => {
                 for device in &self.node_list[DeviceType::Source] {
@@ -129,11 +131,13 @@ impl PhysicalDevices for PipewireManager {
                             // Mixyard: record the use, so that removing this device from
                             // another node does not destroy the bridge this one still uses.
                             let before = self.synced_device_mute(node_id);
+                            if !joined.iter().any(|(node, _)| *node == node_id) {
+                                joined.push((node_id, before));
+                            }
                             let users = self.physical_source.entry(id).or_default();
                             if !users.contains(&node_id) {
                                 users.push(node_id);
                             }
-                            self.reconcile_device_mute(node_id, before);
                         }
                     }
                 }
@@ -154,6 +158,10 @@ impl PhysicalDevices for PipewireManager {
                 }
             }
             _ => {}
+        }
+        // Reconciled once the loop over the node list is done.
+        for (node, before) in joined {
+            self.reconcile_device_mute(node, before);
         }
 
         Ok(())

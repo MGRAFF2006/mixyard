@@ -19,8 +19,8 @@ use pipewire::properties::properties;
 use pipewire::proxy::ProxyT;
 use pipewire::registry::RegistryRc;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
-use std::rc::Weak;
+use std::collections::{HashMap, HashSet};
+use std::rc::{Rc, Weak};
 use std::str::FromStr;
 use strum::IntoEnumIterator;
 use ulid::Ulid;
@@ -411,7 +411,26 @@ impl Store {
         }
     }
 
+    /// Mixyard: handle the link failures the link listeners recorded. A
+    /// listener cannot do it itself: dropping the failed group would free the
+    /// listener while it runs. Runs from the core's done event and the matrix
+    /// tick; each group fails once per drain, however many of its links
+    /// reported.
+    pub fn drain_failed_links(&mut self) {
+        let mut seen = HashSet::new();
+        for (parent, link) in std::mem::take(&mut self.failed_links) {
+            if seen.insert(parent) {
+                self.managed_link_error(parent, link);
+            }
+        }
+    }
+
     pub fn managed_link_ready_check(&mut self, id: Ulid) {
+        // Mixyard: a group with a recorded, not yet handled failure is never
+        // confirmed; the drain reports it as failed.
+        if self.failed_links.iter().any(|(parent, _)| *parent == id) {
+            return;
+        }
         if let Some(link) = self.managed_links.get_mut(&id) {
             if link.ready_sender.is_none() {
                 return;
@@ -431,6 +450,15 @@ impl Store {
             let sender = link.ready_sender.take();
             let _ = sender.unwrap().send(true);
         }
+    }
+}
+
+/// Record a failed link for [`Store::drain_failed_links`] and ask the core for
+/// a done event to drain it soon.
+fn record_link_failure(store: &Rc<RefCell<Store>>, core: &CoreRc, parent: Ulid, link: Ulid) {
+    store.borrow_mut().failed_links.push((parent, link));
+    if let Err(e) = core.sync(0) {
+        warn!("[Link {parent}:{link}] No core sync for the failure, the next tick handles it: {e}");
     }
 }
 
@@ -461,6 +489,11 @@ pub(crate) fn create_port_link(
 
     let listener_bound_store = listener_info_store.clone();
     let listener_error_store = listener_info_store.clone();
+    let listener_error_core = core.clone();
+    // Shared by both listeners, so a link that reports its failure twice (a
+    // proxy error and an Error state) is recorded once.
+    let error_reported = Rc::new(Cell::new(false));
+    let proxy_error_reported = error_reported.clone();
     let proxy_listener = link
         .upcast_ref()
         .add_listener_local()
@@ -479,9 +512,13 @@ pub(crate) fn create_port_link(
                 res,
                 message
             );
-            // Notify the store about the error so the sender doesn't hang
-            if let Some(store) = listener_error_store.upgrade() {
-                store.borrow_mut().managed_link_error(parent_id, id);
+            // Notify the store about the error so the sender doesn't hang.
+            // Mixyard: recorded and handled from the next core done event:
+            // handling it here would drop this listener while it runs.
+            if !proxy_error_reported.replace(true)
+                && let Some(store) = listener_error_store.upgrade()
+            {
+                record_link_failure(&store, &listener_error_core, parent_id, id);
             }
         })
         .register();
@@ -489,7 +526,7 @@ pub(crate) fn create_port_link(
     let listener_done_store = listener_info_store.clone();
     let listener_done_core = core.clone();
     let state_done = Cell::new(false);
-    let error_reported = Cell::new(false);
+    let listener_fail_core = core.clone();
     let listener_state_store = listener_info_store.clone();
     let link_listener = link
         .add_listener_local()
@@ -500,19 +537,13 @@ pub(crate) fn create_port_link(
                 // it was confirmed, is dropped like a removed link (and the
                 // matrix wiring repairs it).
                 if let LinkState::Error(e) = info.state() {
-                    let confirmed = state_done.replace(true);
+                    state_done.set(true);
                     if error_reported.replace(true) {
                         return;
                     }
                     warn!("[Link {}:{}] Link failed: {}", parent_id, id, e);
                     if let Some(store) = listener_state_store.upgrade() {
-                        let mut store = store.borrow_mut();
-                        if confirmed {
-                            // Removing it here would free this listener while it runs.
-                            store.failed_links.push((parent_id, id));
-                        } else {
-                            store.managed_link_error(parent_id, id);
-                        }
+                        record_link_failure(&store, &listener_fail_core, parent_id, id);
                     }
                     return;
                 }

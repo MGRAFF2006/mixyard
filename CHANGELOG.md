@@ -47,9 +47,12 @@ branch provides today.
   is part of its input trim: it silences the source in every mix, but is not
   a mute button, is not shown and is not saved. A graph quantum above 8192
   frames silences every mix, with a warning in the log. If the engine fails
-  to start from the profile, it retries after 2 s, doubling up to 64 s. Mixes and sends can be managed with
-  `mixyard-client mix …` and the control API; the web UI shows a source × mix
-  grid, a mix choice per target and a meter per mix
+  to start from the profile, it retries after 2 s, doubling up to 64 s. Mixes
+  and sends can be managed with `mixyard-client mix …` and the control API;
+  the web UI shows a source × mix grid, a mix choice per target and a meter
+  per mix. Each new target gets a new mix, which stays when the target is
+  removed; the web UI cannot delete mixes yet, so after 32 mixes new targets
+  fail until `mixyard-client mix delete` removes unused ones
   ([decision](docs/foundation-decision.md#mix-matrix-one-engine-filter-for-all-mixes-2026-12-11)).
 
 ### Changed
@@ -57,11 +60,13 @@ branch provides today.
 - **Microphone mute sync in the Linux engine** follows the matrix: with
   "sync with device" on, the microphone hardware is muted when every source it
   feeds is silent in every mix (all sends muted, at −90 dB or absent) and
-  unmuted when one becomes audible again. Only such a change touches the hardware, once the
-  engine has rendered the 10 ms fade; other commands leave a device mute
-  alone. A microphone newly attached to a synced source takes its mute state
-  at once; attaching it to another strip changes it only if its effective
-  state changes.
+  unmuted when one becomes audible again, once the engine has rendered the
+  10 ms fade. Mixyard unmutes only a microphone it muted itself, or one that
+  was muted when it joined a silent synced source (after an engine reset,
+  too): a mute set from the desktop on a microphone in use stays through
+  attaching it to an audible strip, engine resets and the source becoming
+  audible, and unmuting it from the desktop ends Mixyard's claim. A live
+  microphone newly attached to a silent synced source is muted at once.
 - **Sends can boost by up to +12 dB,** in the planner and in the Linux
   engine. A mix whose peak can exceed full scale gets a warning, not an
   error; nothing limits it.

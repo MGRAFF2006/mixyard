@@ -146,8 +146,9 @@ fn write_new(target: &Path, bytes: &[u8]) -> Result<bool> {
     Ok(written)
 }
 
-/// Keeps `bytes` next to `backup` as `<backup>-<unix seconds>[-<n>]`.
-/// Whether a regular file named `<backup>-…` next to it already holds `bytes`.
+/// Whether a copy [`keep_also`] completed (a regular file named `<backup>-<digits>[-<digits>]`;
+/// never one of its temporary files) already holds `bytes`. The copy found is synced, as the
+/// start that wrote it may have stopped before the directory was.
 fn already_kept(backup: &Path, bytes: &[u8]) -> Result<bool> {
     let (Some(dir), Some(name)) = (backup.parent(), backup.file_name()) else {
         return Ok(false);
@@ -160,16 +161,34 @@ fn already_kept(backup: &Path, bytes: &[u8]) -> Result<bool> {
     let prefix = format!("{}-", name.to_string_lossy());
     for entry in fs::read_dir(dir).with_context(|| format!("listing {:?}", dir))? {
         let entry = entry.with_context(|| format!("listing {:?}", dir))?;
-        if entry.file_name().to_string_lossy().starts_with(&prefix)
+        let file_name = entry.file_name();
+        let completed = file_name
+            .to_str()
+            .and_then(|n| n.strip_prefix(&prefix))
+            .is_some_and(is_kept_suffix);
+        if completed
             && entry.file_type().is_ok_and(|t| t.is_file())
             && fs::read(entry.path()).is_ok_and(|kept| kept == bytes)
         {
+            File::open(entry.path())
+                .and_then(|f| f.sync_all())
+                .with_context(|| format!("syncing {:?}", entry.path()))?;
             return Ok(true);
         }
     }
     Ok(false)
 }
 
+/// `<digits>` or `<digits>-<digits>`: the part [`keep_also`] adds after `<backup>-`.
+fn is_kept_suffix(suffix: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    match suffix.split_once('-') {
+        Some((seconds, n)) => digits(seconds) && digits(n),
+        None => digits(suffix),
+    }
+}
+
+/// Keeps `bytes` next to `backup` as `<backup>-<unix seconds>[-<n>]`.
 fn keep_also(backup: &Path, bytes: &[u8]) -> Result<PathBuf> {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -565,6 +584,51 @@ mod tests {
         read_profile(&path).unwrap();
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_staging_file_is_not_a_kept_copy() {
+        let dir = scratch_dir("ab-staging");
+        let path = dir.join("mixyard-profile.json");
+        let backup = dir.join("mixyard-profile.json.ab-backup");
+        fs::write(&path, V1).unwrap();
+        read_profile(&path).unwrap();
+
+        // A start that stopped while keeping the changed A/B profile left only its
+        // temporary copy, with all the bytes but never given its name.
+        let changed = V1.replace("Headphones", "Phones");
+        let staging = dir.join("mixyard-profile.json.ab-backup-1700000000.tmp-1-0");
+        fs::write(&staging, &changed).unwrap();
+        fs::write(&path, &changed).unwrap();
+        read_profile(&path).unwrap();
+
+        assert_eq!(fs::read_to_string(&backup).unwrap(), V1);
+        assert_eq!(fs::read_to_string(&staging).unwrap(), changed, "left alone");
+        let kept: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| {
+                n.strip_prefix("mixyard-profile.json.ab-backup-")
+                    .is_some_and(super::is_kept_suffix)
+            })
+            .collect();
+        assert_eq!(
+            kept.len(),
+            1,
+            "the changed profile is kept under a completed name"
+        );
+        assert_eq!(fs::read_to_string(dir.join(&kept[0])).unwrap(), changed);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn kept_names_are_digits_only() {
+        assert!(super::is_kept_suffix("1700000000"));
+        assert!(super::is_kept_suffix("1700000000-3"));
+        assert!(!super::is_kept_suffix("1700000000.tmp-1-0"));
+        assert!(!super::is_kept_suffix("1700000000-"));
+        assert!(!super::is_kept_suffix(""));
+        assert!(!super::is_kept_suffix("x"));
     }
 
     #[test]
