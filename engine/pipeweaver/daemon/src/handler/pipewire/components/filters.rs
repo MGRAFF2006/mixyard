@@ -1,5 +1,5 @@
 use crate::handler::pipewire::components::audio_filters::internal::bridge::{
-    BRIDGE_BUFFER_SIZE, BridgeCaptureFilter, BridgePlaybackFilter,
+    BRIDGE_BUFFER_SIZE, BridgeCaptureFilter, BridgeCycle, BridgePlaybackFilter,
 };
 use crate::handler::pipewire::components::audio_filters::internal::meter::MeterFilter;
 use crate::handler::pipewire::components::audio_filters::internal::pass_through::PassThroughFilter;
@@ -1099,8 +1099,9 @@ impl FilterManagementLocal for PipewireManager {
             consumers.push(c);
         }
 
-        let (capture_control, capture_handler) = BridgeCaptureFilter::new(producers);
-        let (playback_control, playback_handler) = BridgePlaybackFilter::new(consumers);
+        let cycle = BridgeCycle::default();
+        let (capture_control, capture_handler) = BridgeCaptureFilter::new(producers, cycle.clone());
+        let (playback_control, playback_handler) = BridgePlaybackFilter::new(consumers, cycle);
 
         let input = FilterProperties {
             filter_id: id.0,
