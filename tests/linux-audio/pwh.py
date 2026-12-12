@@ -1,0 +1,1286 @@
+"""Headless PipeWire harness helpers (Python 3 standard library only).
+
+Signals, audio comparison, pw-dump queries and soak sampling for the Linux
+audio acceptance suite. Every check prints one JSON line and exits 0 on pass,
+1 on fail, 2 on usage or tool errors. See tests/linux-audio/README.md.
+
+Signals are Float32 stereo WAV files, index-coded so that dropped, repeated,
+shifted or foreign frames show up as wrong values:
+  ramp: L(i) = ((i % 32768) - 16384) / 32768,          R(i) = -L(i) / 2
+  mic:  L(i) = (((i + 12345) % 32768) - 16384) / 32768,  R(i) = +L(i) / 2
+The opposite R/L relation means no non-silent ramp frame equals a mic frame,
+and a channel swap never matches either. All values are exact in Float32, so
+engine gains that are exact Float32 products compare bit for bit.
+"""
+import argparse
+import array
+import json
+import math
+import os
+import re
+import struct
+import subprocess
+import sys
+import time
+
+PERIOD = 32768
+SIGNALS = {"ramp": (0, -0.5), "mic": (12345, 0.5)}  # name -> (phase, R/L factor); "mic" feeds ci_hw_source
+
+
+def out(result, ok):
+    result["ok"] = bool(ok)
+    print(json.dumps(result, sort_keys=True))
+    return 0 if ok else 1
+
+
+# ---------------------------------------------------------------- signals
+
+def signal_samples(name, start, count):
+    phase, right = SIGNALS[name]
+    data = array.array("f")
+    for i in range(start, start + count):
+        left = ((i + phase) % PERIOD - PERIOD // 2) / PERIOD
+        data.extend((left, left * right))
+    return data
+
+
+def write_wav(path, samples, rate, channels=2):
+    if sys.byteorder != "little":
+        samples = array.array("f", samples)
+        samples.byteswap()
+    data = samples.tobytes()
+    fmt = struct.pack("<HHIIHH", 3, channels, rate, rate * 4 * channels, 4 * channels, 32)
+    body = b"WAVE" + b"fmt " + struct.pack("<I", len(fmt)) + fmt
+    body += b"fact" + struct.pack("<I", 4) + struct.pack("<I", len(data) // (4 * channels))
+    body += b"data" + struct.pack("<I", len(data)) + data
+    with open(path, "wb") as f:
+        f.write(b"RIFF" + struct.pack("<I", len(body)) + body)
+
+
+def read_wav(path):
+    """Returns (rate, channels, samples as array('f'), interleaved)."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    if raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
+        raise ValueError(f"{path}: not RIFF/WAVE")
+    pos, fmt, data = 12, None, None
+    while pos + 8 <= len(raw):
+        cid, size = raw[pos:pos + 4], struct.unpack("<I", raw[pos + 4:pos + 8])[0]
+        body = pos + 8
+        if cid == b"fmt ":
+            fmt = struct.unpack("<HHIIHH", raw[body:body + 16])
+            if fmt[0] == 0xFFFE:  # WAVE_FORMAT_EXTENSIBLE: real tag in the sub-format GUID
+                fmt = (struct.unpack("<H", raw[body + 24:body + 26])[0],) + fmt[1:]
+        elif cid == b"data":
+            # pw-record leaves the size unset (0 or 0xFFFFFFFF) when interrupted
+            end = len(raw) if size in (0, 0xFFFFFFFF) or body + size > len(raw) else body + size
+            data = raw[body:end]
+            break
+        pos = body + size + (size & 1)
+    if fmt is None or data is None:
+        raise ValueError(f"{path}: missing fmt or data chunk")
+    tag, channels, rate, _, _, bits = fmt
+    if tag != 3 or bits != 32:
+        raise ValueError(f"{path}: need Float32 WAV, got tag={tag} bits={bits}")
+    usable = len(data) - len(data) % (4 * channels)
+    samples = array.array("f")
+    samples.frombytes(data[:usable])
+    if sys.byteorder != "little":
+        samples.byteswap()
+    return rate, channels, samples
+
+
+def f32(x):
+    return struct.unpack("<f", struct.pack("<f", x))[0]
+
+
+def ordered(x):
+    i = struct.unpack("<i", struct.pack("<f", x))[0]
+    return i if i >= 0 else -(i & 0x7FFFFFFF)
+
+
+def ulp(a, b):
+    return abs(ordered(a) - ordered(b))
+
+
+def frames_of(samples, channels):
+    return [tuple(samples[i:i + channels]) for i in range(0, len(samples), channels)]
+
+
+def cmd_tone(args):
+    """Stereo (L = R) sum of sines: --tone FREQ=AMPLITUDE, repeatable."""
+    tones = [(float(f), float(a)) for f, a in (t.split("=") for t in args.tone)]
+    n = int(args.seconds * args.rate)
+    data = array.array("f")
+    for i in range(n):
+        v = sum(a * math.sin(2 * math.pi * f * i / args.rate) for f, a in tones)
+        data.extend((v, v))
+    write_wav(args.out, data, args.rate)
+    return out({"check": "tone", "path": args.out, "tones": tones, "frames": n}, True)
+
+
+def tone_amplitude(samples, channels, rate, freq, start, count, channel=0):
+    """Amplitude of one sine component by correlation with sin/cos over `count`
+    frames of one channel. Over whole seconds of integer-Hz tones, other tones in
+    the same signal contribute nothing."""
+    w = 2 * math.pi * freq / rate
+    i_sum = q_sum = 0.0
+    for k in range(count):
+        v = samples[(start + k) * channels + channel]
+        i_sum += v * math.cos(w * k)
+        q_sum += v * math.sin(w * k)
+    return 2 * math.hypot(i_sum, q_sum) / count
+
+
+def cmd_levels(args):
+    """Each --expect FREQ=AMPLITUDE tone is present at that amplitude within
+    --rel-tol (relative), or, for AMPLITUDE 0, below --floor. Measured per
+    whole second after --skip seconds on every channel; every second of every
+    channel must pass, so a level that drifts, drops out or is wrong on one
+    side fails."""
+    rate, ch, samp = read_wav(args.captured)
+    frames = len(samp) // ch
+    start = int(args.skip * rate)
+    seconds = (frames - start) // rate
+    res = {"check": "levels", "captured": args.captured, "frames": frames, "seconds": seconds,
+           "non_finite": non_finite(samp), "tones": {}}
+    errors = []
+    if seconds < args.min_seconds:
+        errors.append(f"only {seconds} whole seconds after skip, need {args.min_seconds}")
+    if ch != 2:
+        errors.append(f"{ch} channel(s), expected stereo")
+    for item in args.expect:
+        f, a = item.split("=")
+        freq, expect = float(f), float(a)
+        measured = [[tone_amplitude(samp, ch, rate, freq, start + k * rate, rate, c) for k in range(seconds)]
+                    for c in range(ch)]
+        res["tones"][f] = {"expect": expect, "measured": measured}
+        for c, per_second in enumerate(measured):
+            for m in per_second:
+                if expect == 0.0:
+                    if m > args.floor:
+                        errors.append(f"{f} Hz on channel {c} at {m:.3g}, expected below {args.floor:g}")
+                        break
+                elif abs(m - expect) > args.rel_tol * expect:
+                    errors.append(f"{f} Hz on channel {c} at {m:.6g}, expected {expect:.6g} "
+                                  f"(rel tol {args.rel_tol:g})")
+                    break
+    # Continuity, checked on its own because a short glitch barely moves a
+    # one-second level: in every 10 ms block the signal is exactly the expected
+    # tones (no silence, click or skipped frames inside it), and each tone keeps
+    # its phase from block to block (a skipped or repeated buffer shifts it).
+    audible = {float(f): float(a) for f, a in (item.split("=") for item in args.expect) if float(a) > 0}
+    res["gaps"], res["glitches"], res["block_errors"] = [], [], []
+    if audible:
+        res["gaps"] = silent_gaps(samp, ch, start, start + seconds * rate,
+                                  GAP_LEVEL * min(audible.values()), GAP_FRAMES)
+        if res["gaps"]:
+            errors.append(f"{len(res['gaps'])} silent gap(s), first at frame {res['gaps'][0]['frame']} "
+                          f"on channel {res['gaps'][0]['channel']}")
+        tones = {float(item.split("=")[0]): float(item.split("=")[1]) for item in args.expect}
+        res["blocks"] = block_analysis(samp, ch, rate, start, seconds, tones, audible)
+        if res["blocks"] is not None:
+            # A block that is silent throughout fits "no tone" exactly; count
+            # the blocks a silent gap covers as glitched, not as level errors.
+            n = rate // BLOCKS_PER_SECOND
+            for gap in res["gaps"]:
+                for b in range((gap["frame"] - start) // n, (gap["frame"] + gap["frames"] - 1 - start) // n + 1):
+                    res["blocks"][gap["channel"]][b]["glitched"] = True
+            res["glitches"] = glitches(res["blocks"])
+            # A short gain or routing fault barely moves a one-second level, so
+            # every clean block must hold each tone at its level too.
+            res["block_errors"] = block_errors(res["blocks"], tones, args)
+            if res["block_errors"]:
+                first = res["block_errors"][0]
+                errors.append(f"{len(res['block_errors'])} block level error(s), first {first['freq']:g} Hz "
+                              f"in block {first['block']} on channel {first['channel']} at {first['level']:.6g}")
+            if res["glitches"]:
+                first = res["glitches"][0]
+                errors.append(f"{len(res['glitches'])} glitched 10 ms block(s), first block {first['block']} "
+                              f"on channel {first['channel']}")
+    if res["non_finite"]:
+        errors.append("non-finite samples")
+    if errors:
+        res["error"] = "; ".join(errors)
+    res.pop("blocks", None)
+    return out(res, not errors)
+
+
+# A gap: at least GAP_FRAMES consecutive frames on one channel below GAP_LEVEL
+# times the quietest expected tone. A tone near a zero crossing stays below
+# that level for at most one or two frames. Shorter gaps are found as glitches.
+GAP_LEVEL = 0.01
+GAP_FRAMES = 8
+
+
+# Blocks of 10 ms hold whole cycles of every multiple of 100 Hz, so each tone's
+# level and phase can be measured per block without the other tones leaking in,
+# and a continuous tone has the same phase in every block. A block is glitched
+# when a sample differs from the fitted tones by more than RESIDUAL_TOL times
+# the expected signal (silence, a click or a jump inside the block), or when a
+# tone's phase moved by more than PHASE_TOL radians since the previous block (a
+# skipped or repeated buffer at the block boundary). A gain change alone keeps
+# the signal a clean tone, so it does not glitch a block.
+BLOCKS_PER_SECOND = 100
+RESIDUAL_TOL = 0.01
+PHASE_TOL = 0.01
+
+
+def block_analysis(samp, ch, rate, start, seconds, tones, audible):
+    """Per channel, per 10 ms block: each tone's (amplitude, phase) and whether
+    the block is glitched. None if a tone has no whole cycles per block (then
+    continuity is not checked)."""
+    n = rate // BLOCKS_PER_SECOND
+    if rate % BLOCKS_PER_SECOND or any((freq * n / rate) % 1 for freq in tones):
+        return None
+    tables = {freq: ([math.cos(2 * math.pi * freq * k / rate) for k in range(n)],
+                     [math.sin(2 * math.pi * freq * k / rate) for k in range(n)]) for freq in tones}
+    limit = RESIDUAL_TOL * sum(audible.values())
+    per_channel = []
+    for c in range(ch):
+        blocks = []
+        for b in range(seconds * BLOCKS_PER_SECOND):
+            first = start + b * n
+            values = [samp[(first + k) * ch + c] for k in range(n)]
+            shift = first % n  # phase against the absolute frame index
+            fit, levels = [], {}
+            for freq, (cos_t, sin_t) in tables.items():
+                i_sum = q_sum = 0.0
+                for k, v in enumerate(values):
+                    i_sum += v * cos_t[(shift + k) % n]
+                    q_sum += v * sin_t[(shift + k) % n]
+                levels[freq] = (2 * math.hypot(i_sum, q_sum) / n, math.atan2(q_sum, i_sum))
+                fit.append((2 * i_sum / n, 2 * q_sum / n, cos_t, sin_t))
+            residual = max(abs(v - sum(a * cos_t[(shift + k) % n] + q * sin_t[(shift + k) % n]
+                                       for a, q, cos_t, sin_t in fit))
+                           for k, v in enumerate(values))
+            blocks.append({"levels": levels, "residual": residual, "glitched": residual > limit})
+        for b in range(1, len(blocks)):
+            for freq in audible:
+                moved = abs((blocks[b]["levels"][freq][1] - blocks[b - 1]["levels"][freq][1] + math.pi)
+                            % (2 * math.pi) - math.pi)
+                if moved > PHASE_TOL:
+                    blocks[b]["glitched"] = True
+        per_channel.append(blocks)
+    return per_channel
+
+
+def block_errors(blocks, tones, args):
+    """Clean (not glitched) blocks where a tone is off its expected level by
+    more than --rel-tol, or an absent tone is above --floor."""
+    found = []
+    for c, per_block in enumerate(blocks):
+        for b, blk in enumerate(per_block):
+            if blk["glitched"]:
+                continue
+            for freq, expect in tones.items():
+                level = blk["levels"][freq][0]
+                if (level > args.floor) if expect == 0.0 else abs(level - expect) > args.rel_tol * expect:
+                    found.append({"channel": c, "block": b, "freq": freq, "level": level})
+    return found[:50]
+
+
+def glitches(blocks):
+    return [{"channel": c, "block": b, "residual": blk["residual"]}
+            for c, per_block in enumerate(blocks) for b, blk in enumerate(per_block)
+            if blk["glitched"]][:50]
+
+
+def silent_gaps(samp, ch, begin, end, level, min_frames):
+    gaps = []
+    for c in range(ch):
+        run = 0
+        for frame in range(begin, end + 1):
+            if frame < end and abs(samp[frame * ch + c]) < level:
+                run += 1
+                continue
+            if run >= min_frames:
+                gaps.append({"channel": c, "frame": frame - run, "frames": run})
+            run = 0
+    return gaps[:20]
+
+
+def cmd_gen(args):
+    n = int(args.seconds * args.rate)
+    write_wav(args.out, signal_samples(args.signal, 0, n), args.rate)
+    return out({"check": "gen", "path": args.out, "signal": args.signal, "frames": n}, True)
+
+
+def cmd_stream(args):
+    """Endless raw Float32 (native byte order) stereo signal on stdout, for
+    `pw-cat --playback --format f32 --channels 2 -` (RAW_PW_CAT in session.sh and lib.sh)."""
+    chunk, i = 4800, 0
+    stdout = sys.stdout.buffer
+    try:
+        while True:
+            stdout.write(signal_samples(args.signal, i, chunk).tobytes())
+            stdout.flush()
+            i += chunk
+    except (BrokenPipeError, KeyboardInterrupt):
+        return 0
+
+
+# ---------------------------------------------------------------- comparison
+
+def silent(frame):
+    return all(v == 0.0 for v in frame)
+
+
+def first_sound(frames, start=0):
+    for i in range(start, len(frames)):
+        if not silent(frames[i]):
+            return i
+    return None
+
+
+def non_finite(samples):
+    return sum(1 for v in samples if not math.isfinite(v))
+
+
+def cmd_compare(args):
+    """Captured must contain one contiguous, exact (within --tolerance-ulp) copy of
+    expected * gain, at least --min-frames long, followed only by silence.
+
+    The copy must start within --max-settle frames of the first non-silent
+    captured frame (onset): links are made port by port, so for a few cycles
+    after link setup a channel can still be missing (finding R2). Reports
+    onset_frame, settle_frames (onset to the start of the copy) and offset
+    (frames of expected missing before the copy)."""
+    res = {"check": "compare", "expected": args.expected, "captured": args.captured, "gain": args.gain}
+    _, ech, esamp = read_wav(args.expected)
+    rate, cch, csamp = read_wav(args.captured)
+    if ech != cch:
+        return out({**res, "error": f"channel mismatch {ech} vs {cch}"}, False)
+    exp = frames_of(esamp, ech)
+    cap = frames_of(csamp, cch)[args.from_frame:]
+    g = f32(args.gain)
+    want = [tuple(f32(v * g) for v in fr) for fr in exp]
+    res.update(captured_frames=len(cap), rate=rate, non_finite=non_finite(csamp))
+    onset = first_sound(cap)
+    res["onset_frame"] = None if onset is None else onset + args.from_frame
+    if onset is None:
+        return out({**res, "error": "captured is silent"}, False)
+
+    def close(a, b):
+        return all(ulp(x, y) <= args.tolerance_ulp for x, y in zip(a, b))
+
+    # Align: the first captured frame (within the settle window) that equals an
+    # expected frame whose following 64 frames also match. The index-coded
+    # signals make this unambiguous.
+    index = {}
+    for o, fr in enumerate(want[:args.max_offset + 1]):
+        index.setdefault(fr, []).append(o)
+
+    def candidates(frame):
+        if args.tolerance_ulp == 0:
+            return index.get(frame, [])
+        return [o for o in range(min(len(want), args.max_offset + 1)) if close(frame, want[o])]
+
+    start = offset = None
+    for i in range(onset, min(len(cap), onset + args.max_settle + 1)):
+        if silent(cap[i]):
+            continue
+        probe = min(64, len(cap) - i)
+        for o in candidates(cap[i]):
+            if o + probe <= len(want) and all(close(cap[i + j], want[o + j]) for j in range(probe)):
+                start, offset = i, o
+                break
+        if start is not None:
+            break
+    res["offset"] = offset
+    if start is None:
+        res["first_captured"] = list(cap[onset])
+        return out({**res, "error": f"no alignment within {args.max_settle} frames after onset and "
+                                    f"{args.max_offset} frames of expected"}, False)
+    res["settle_frames"] = start - onset
+    # Frames in the settle window are not free: each channel must already be
+    # silent or carry its aligned expected value (one channel may lag).
+    for k in range(onset, start):
+        e = offset - (start - k)
+        if not all(v == 0.0 or (e >= 0 and ulp(v, want[e][c]) <= args.tolerance_ulp)
+                   for c, v in enumerate(cap[k])):
+            res["first_mismatch"] = {"frame": k + args.from_frame, "captured": list(cap[k]),
+                                     "expected": list(want[e]) if e >= 0 else "silence before the signal"}
+            return out({**res, "error": f"wrong data in the settle window at captured frame {k + args.from_frame}"},
+                       False)
+    matched, max_ulp, mismatch, gaps = 0, 0, None, []
+    i = start
+    while i < len(cap) and offset + matched < len(want):
+        w = want[offset + matched]
+        d = max(ulp(x, y) for x, y in zip(cap[i], w))
+        if d > args.tolerance_ulp:
+            resume = first_sound(cap, i) if silent(cap[i]) else i
+            if resume is None:
+                break  # recording or playback ended early: the run stops here
+            if resume > i and close(cap[resume], w):
+                # Silence, then the signal continues exactly where it stopped:
+                # a delivery gap (dropout/xrun shape), not wrong data.
+                gaps.append({"frame": i + args.from_frame, "frames": resume - i})
+                i = resume
+                continue
+            mismatch = {"frame": i + args.from_frame, "captured": list(cap[i]), "expected": list(w), "ulp": d}
+            break
+        max_ulp = max(max_ulp, d)
+        matched += 1
+        i += 1
+    tail = None
+    if mismatch is None:
+        tail = first_sound(cap, i)
+        if tail is not None:
+            mismatch = {"frame": tail + args.from_frame, "captured": list(cap[tail]), "expected": "silence after the match"}
+    res.update(matched_frames=matched, max_ulp=max_ulp, first_mismatch=mismatch, gaps=gaps[:10],
+               gap_count=len(gaps))
+    errors = []
+    if len(gaps) > args.max_gaps:
+        errors.append(f"{len(gaps)} silent gaps > max {args.max_gaps}")
+    if mismatch is not None:
+        errors.append(f"mismatch at captured frame {mismatch['frame']}")
+    if res["non_finite"]:
+        errors.append(f"{res['non_finite']} non-finite samples")
+    if matched < args.min_frames:
+        errors.append(f"matched {matched} < min {args.min_frames} frames")
+    if args.max_onset is not None and res["onset_frame"] > args.max_onset:
+        errors.append(f"onset {res['onset_frame']} > max {args.max_onset}")
+    if errors:
+        res["error"] = "; ".join(errors)
+    return out(res, not errors)
+
+
+def cmd_silence(args):
+    """Exact zeros for at least --min-frames frames (an empty file never passes)."""
+    _, ch, samp = read_wav(args.captured)
+    frames = len(samp) // ch
+    sound = first_sound(frames_of(samp, ch))
+    nonzero = sum(1 for v in samp if v != 0.0)
+    res = {"check": "silence", "captured": args.captured, "frames": frames, "nonzero_samples": nonzero,
+           "first_sound_frame": sound, "non_finite": non_finite(samp)}
+    return out(res, frames >= args.min_frames and nonzero == 0 and res["non_finite"] == 0)
+
+
+def cmd_stats(args):
+    rate, ch, samp = read_wav(args.captured)
+    finite = [abs(v) for v in samp if math.isfinite(v)]
+    res = {"check": "stats", "captured": args.captured, "rate": rate, "channels": ch,
+           "frames": len(samp) // ch, "non_finite": len(samp) - len(finite),
+           "peak": max(finite, default=0.0),
+           "rms": math.sqrt(sum(v * v for v in finite) / len(finite)) if finite else 0.0,
+           "onset_frame": first_sound(frames_of(samp, ch))}
+    return out(res, res["non_finite"] == 0)
+
+
+def cmd_mutate(args):
+    """Writes a copy with --frames samples from --frame replaced by --value,
+    multiplied by --gain, mixed with --add-tone FREQ=AMPLITUDE, or removed
+    (--skip, every channel), on --channel or every channel (negative controls
+    only)."""
+    rate, ch, samp = read_wav(args.captured)
+    if args.skip:
+        del samp[args.frame * ch:(args.frame + args.frames) * ch]
+        write_wav(args.out, samp, rate, ch)
+        return out({"check": "mutate", "out": args.out, "frame": args.frame,
+                    "frames": args.frames, "skip": True}, True)
+    channels = range(ch) if args.all_channels else [args.channel]
+    if args.add_tone:
+        freq, amp = (float(x) for x in args.add_tone.split("="))
+    for frame in range(args.frame, min(args.frame + args.frames, len(samp) // ch)):
+        for c in channels:
+            i = frame * ch + c
+            if args.add_tone:
+                samp[i] += amp * math.sin(2 * math.pi * freq * frame / rate)
+            elif args.value is None:
+                samp[i] *= args.gain
+            else:
+                samp[i] = float(args.value)
+    write_wav(args.out, samp, rate, ch)
+    return out({"check": "mutate", "out": args.out, "frame": args.frame, "frames": args.frames,
+                "value": args.value, "gain": args.gain, "add_tone": args.add_tone}, True)
+
+
+# ---------------------------------------------------------------- pw-dump queries
+
+DAEMON_BINARY = "mixyard-daemon"
+DAEMON_APP_ID = "io.mixyard.daemon"
+_daemon_clients = set()
+
+
+def load_dump(path):
+    if path:
+        with open(path) as f:
+            dump = json.load(f)
+    else:
+        dump = live_dump()
+    # Objects created through the daemon's own PipeWire connection carry its client.id.
+    _daemon_clients.clear()
+    _daemon_clients.update(
+        o["id"] for o in dump
+        if o.get("type") == "PipeWire:Interface:Client"
+        and props(o).get("application.process.binary") == DAEMON_BINARY)
+    return dump
+
+
+def live_dump(attempts=5):
+    """pw-dump of the live session. pw-dump can fail or print nothing while
+    objects are being created or destroyed, so retry briefly before giving up."""
+    error = None
+    for _ in range(attempts):
+        proc = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=20)
+        if proc.returncode == 0 and proc.stdout.strip():
+            try:
+                dump = json.loads(proc.stdout)
+            except ValueError as e:
+                error = f"invalid JSON: {e}"
+            else:
+                # A live session always has the core and nodes; anything less is
+                # an incomplete read, which must not satisfy "no such link".
+                types = {o.get("type") for o in dump if isinstance(o, dict)} if isinstance(dump, list) else set()
+                if {"PipeWire:Interface:Core", "PipeWire:Interface:Node"} <= types:
+                    return dump
+                error = "pw-dump returned no core or no nodes"
+        else:
+            error = f"pw-dump exit {proc.returncode}: {proc.stderr.strip()[-300:]}"
+        time.sleep(0.2)
+    raise RuntimeError(error)
+
+
+def props(obj):
+    # Most objects carry info.props; Metadata objects carry top-level props.
+    return (obj.get("info") or {}).get("props") or obj.get("props") or {}
+
+
+def nodes(dump):
+    return [o for o in dump if o.get("type") == "PipeWire:Interface:Node"]
+
+
+def owned(o):
+    """Created by the Mixyard daemon: through its PipeWire client, or named or
+    tagged like its nodes (`mixyard_<name>` nodes, filters with the daemon's
+    application.id and a `mixyard/` description). The name and tag rules also
+    catch objects that outlive the daemon's connection."""
+    p = props(o)
+    try:
+        client = int(p.get("client.id", -1))
+    except (TypeError, ValueError):
+        client = -1
+    name = str(p.get("node.name", ""))
+    return (client in _daemon_clients
+            or name.startswith("mixyard_") or name.startswith("mixyard.")
+            or p.get("application.id") == DAEMON_APP_ID
+            or str(p.get("node.description", "")).startswith("mixyard/"))
+
+
+def node_summary(o):
+    p = props(o)
+    return {"id": o["id"], "serial": p.get("object.serial"), "name": p.get("node.name"),
+            "media_class": p.get("media.class"), "owned": owned(o)}
+
+
+def match(p, filters):
+    for f in filters:
+        key, _, value = f.partition("=")
+        if str(p.get(key)) != value:
+            return False
+    return True
+
+
+def links(dump):
+    """Links as {output_node, input_node, state} with node names resolved."""
+    by_id = {o["id"]: o for o in dump}
+    result = []
+    for o in dump:
+        if o.get("type") != "PipeWire:Interface:Link":
+            continue
+        info = o.get("info") or {}
+        src, dst = by_id.get(info.get("output-node-id")), by_id.get(info.get("input-node-id"))
+        result.append({"id": o["id"], "state": info.get("state"), "owned": owned(o),
+                       "from": props(src).get("node.name") if src else None,
+                       "from_owned": owned(src) if src else False,
+                       "to": props(dst).get("node.name") if dst else None,
+                       "to_owned": owned(dst) if dst else False})
+    return result
+
+
+METADATA_LINE = re.compile(r"key:'([^']*)' value:'(.*)' type:'([^']*)'")
+
+
+def live_default_metadata():
+    """The `default` metadata via pw-metadata, or None while it does not exist.
+    (pw-dump does not reliably list metadata that WirePlumber exports.)"""
+    proc = subprocess.run(["pw-metadata", "-n", "default", "0"], capture_output=True, text=True, timeout=10)
+    text = proc.stdout + proc.stderr
+    if 'Found "default" metadata' not in text:
+        return None
+    result = {}
+    for match in METADATA_LINE.finditer(text):
+        key, value = match.group(1), match.group(2)
+        try:
+            value = json.loads(value)
+        except ValueError:
+            pass
+        result[key] = value.get("name") if isinstance(value, dict) else value
+    return result
+
+
+def default_nodes(dump, live):
+    if live:
+        return live_default_metadata() or {}
+    result = {}
+    for o in dump:
+        if o.get("type") != "PipeWire:Interface:Metadata" or props(o).get("metadata.name") != "default":
+            continue
+        for entry in o.get("metadata") or []:
+            value = entry.get("value")
+            if isinstance(value, str) and value.startswith("{"):
+                value = json.loads(value)
+            if isinstance(value, dict):
+                value = value.get("name")
+            result[entry.get("key")] = value
+    return result
+
+
+def cmd_nodes(args):
+    found = [node_summary(o) for o in nodes(load_dump(args.dump)) if match(props(o), args.prop)]
+    return out({"check": "nodes", "filters": args.prop, "nodes": found},
+               args.expect_count is None or len(found) == args.expect_count)
+
+
+def cmd_controls(args):
+    """NODE's volume and mute as its Props report them (channelVolumes, mute).
+    --expect-volume V: every channel within 0.001 of V (linear gain);
+    --expect-mute true|false: the mute flag. Fails if the node or a value is missing."""
+    found = [o for o in nodes(load_dump(args.dump)) if props(o).get("node.name") == args.node]
+    if len(found) != 1:
+        return out({"check": "controls", "node": args.node, "found": len(found)}, False)
+    volumes, mute = None, None
+    for entry in ((found[0].get("info") or {}).get("params") or {}).get("Props") or []:
+        if volumes is None and isinstance(entry.get("channelVolumes"), list):
+            volumes = entry["channelVolumes"]
+        if mute is None and isinstance(entry.get("mute"), bool):
+            mute = entry["mute"]
+    ok = volumes is not None and mute is not None
+    if ok and args.expect_volume is not None:
+        ok = bool(volumes) and all(abs(v - args.expect_volume) <= 0.001 for v in volumes)
+    if ok and args.expect_mute is not None:
+        ok = mute == (args.expect_mute == "true")
+    return out({"check": "controls", "node": args.node, "channelVolumes": volumes, "mute": mute,
+                "expect_volume": args.expect_volume, "expect_mute": args.expect_mute}, ok)
+
+
+def cmd_owned_names(args):
+    """Every node the daemon created through its PipeWire connection is named
+    `mixyard_<name>` (devices) or `mixyard.<filter>` (filters, bridges), so
+    none takes a generic or upstream name; at least one such node exists."""
+    dump = load_dump(args.dump)
+    made = [props(o) for o in nodes(dump) if _int(props(o).get("client.id")) in _daemon_clients]
+    names = sorted(str(p.get("node.name")) for p in made)
+    bad = [n for n in names if not (n.startswith("mixyard_") or n.startswith("mixyard."))]
+    return out({"check": "owned-names", "names": names, "bad": bad}, bool(names) and not bad)
+
+
+def _int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return -1
+
+
+def cmd_links(args):
+    dump = load_dump(args.dump)
+    names = {props(o).get("node.name") for o in nodes(dump)}
+    missing = [n for n in (args.to, args.source) if n is not None and n not in names]
+    if missing:
+        # "No link from X" only means something while X exists.
+        return out({"check": "links", "to": args.to, "from": args.source,
+                    "error": f"no node named {', '.join(missing)}"}, False)
+    found = [lk for lk in links(dump)
+             if (args.to is None or lk["to"] == args.to) and (args.source is None or lk["from"] == args.source)
+             and (not args.from_owned or lk["from_owned"] or lk["owned"])]
+    return out({"check": "links", "to": args.to, "from": args.source, "links": found},
+               (args.expect_count is None or len(found) == args.expect_count)
+               and (args.min_count is None or len(found) >= args.min_count))
+
+
+def cmd_assert_no_owned(args):
+    """No owned node, other owned object or link touching one. --wait S keeps
+    re-checking for up to S seconds (objects of a closed connection disappear
+    asynchronously)."""
+    deadline = time.monotonic() + args.wait
+    while True:
+        dump = load_dump(args.dump)
+        found = [{"id": o["id"], "type": o.get("type"), "name": props(o).get("node.name"),
+                  "client": props(o).get("client.id")} for o in dump if owned(o)]
+        found_links = [lk for lk in links(dump) if lk["owned"] or lk["from_owned"] or lk["to_owned"]]
+        clean = not found and not found_links
+        if clean or args.dump or time.monotonic() >= deadline:
+            return out({"check": "assert-no-owned", "owned": found, "owned_links": found_links}, clean)
+        time.sleep(0.2)
+
+
+def cmd_assert_not_linked(args):
+    """No link from a Mixyard-owned node into the given node (e.g. an unarmed real sink)."""
+    bad = [lk for lk in links(load_dump(args.dump))
+           if lk["to"] == args.node and (lk["from_owned"] or lk["owned"])]
+    return out({"check": "assert-not-linked", "node": args.node, "owned_links": bad}, not bad)
+
+
+def cmd_defaults(args):
+    """Effective default sink and source (WirePlumber's choice, `default`
+    metadata). Fails if either is missing or Mixyard-owned, or differs from
+    --expect-sink / --expect-source."""
+    dump = load_dump(args.dump)
+    d = default_nodes(dump, live=args.dump is None)
+    res, ok = {"check": "defaults"}, True
+    for kind, expect in (("sink", args.expect_sink), ("source", args.expect_source)):
+        name = d.get(f"default.audio.{kind}")
+        is_owned = (str(name or "").startswith(("mixyard.", "mixyard_"))
+                    or any(props(o).get("node.name") == name and owned(o) for o in nodes(dump)))
+        configured = d.get(f"default.configured.audio.{kind}")
+        configured_owned = (str(configured or "").startswith(("mixyard.", "mixyard_"))
+                            or any(props(o).get("node.name") == configured and owned(o) for o in nodes(dump)))
+        res[kind] = {"default": name, "configured": configured, "owned": is_owned,
+                     "configured_owned": configured_owned, "expect": expect}
+        ok = (ok and name is not None and not is_owned and not configured_owned
+              and (expect is None or name == expect))
+    return out(res, ok)
+
+
+def cmd_node_names(args):
+    """Sorted node.name of every node in the live session (one per line). Fails
+    if the session shows no nodes, so an empty dump is never a baseline."""
+    names = sorted(str(props(o).get("node.name")) for o in nodes(load_dump(None)))
+    if not names:
+        print("no nodes in pw-dump", file=sys.stderr)
+        return 1
+    print("\n".join(names))
+    return 0
+
+
+def cmd_dump(args):
+    """The live pw-dump (retried, validated JSON) on stdout."""
+    print(json.dumps(load_dump(None), indent=1))
+    return 0
+
+
+def cmd_app_identity(args):
+    """The keys the daemon matches applications by: the node's application.name
+    and its client's application.process.binary."""
+    dump = load_dump(None)
+    node = [o for o in nodes(dump) if props(o).get("node.name") == args.node]
+    if len(node) != 1:
+        return out({"check": "app-identity", "node": args.node, "found": len(node)}, False)
+    p = props(node[0])
+    client = [o for o in dump if str(o.get("id")) == str(p.get("client.id"))]
+    cp = props(client[0]) if client else {}
+    res = {"check": "app-identity", "node": args.node, "name": p.get("application.name"),
+           "node_binary": p.get("application.process.binary"),
+           "client_binary": cp.get("application.process.binary"), "client_name": cp.get("application.name")}
+    return out(res, res["name"] == args.name and res["client_binary"] == args.binary)
+
+
+METADATA_ENTRY = re.compile(r"id:(\d+) key:'([^']*)' value:'(.*)' type:'([^']*)'")
+# pw-metadata -m prints "remove: id:N key:'KEY'" or "remove: id:N all keys".
+METADATA_REMOVAL = re.compile(r"^remove: id:(\d+) (?:key:'([^']*)'|all keys)$", re.M)
+
+
+def default_metadata_entries():
+    """Every entry of the `default` metadata, all subjects (default devices and
+    per-stream targets such as target.object), as sorted [subject, key, value, type]."""
+    proc = subprocess.run(["pw-metadata", "-n", "default"], capture_output=True, text=True, timeout=10)
+    if proc.returncode != 0:
+        raise LookupError(f"pw-metadata exit {proc.returncode}: {proc.stderr.strip()[-300:]}")
+    text = proc.stdout + proc.stderr
+    if 'Found "default" metadata' not in text:
+        raise LookupError("no default metadata")
+    entries = sorted([int(m.group(1)), m.group(2), m.group(3), m.group(4)]
+                     for m in METADATA_ENTRY.finditer(text))
+    if not entries:
+        # WirePlumber always keeps the effective defaults here; none means a failed read.
+        raise LookupError("default metadata has no entries")
+    return entries
+
+
+def fallback_sink(entry):
+    """True for WirePlumber's effective default sink set to a Mixyard sink, the
+    accepted fallback when no other sink exists."""
+    subject, key, value, kind = entry
+    if (subject, key, kind) != (0, "default.audio.sink", "Spa:String:JSON"):
+        return False
+    try:
+        return json.loads(value).get("name", "").startswith("mixyard_")
+    except (ValueError, AttributeError):
+        return False
+
+
+def cmd_metadata_changes(args):
+    """Checks a `pw-metadata -n default -m` log across the removal and return of
+    every other sink. The window is the part of the log between byte offsets
+    --window-start (just before the last other output was removed) and
+    --window-end (just before the outputs started to come back); the
+    --window-dump, taken in it, must show no other output a default sink
+    could be (an Audio/Sink or Audio/Duplex node not named mixyard_*). Rules:
+    - before the window (the monitor's initial listing), every entry must be
+      one in the --baseline snapshot;
+    - in the window, the effective default sink may only fall back to a
+      Mixyard sink present in the window dump;
+    - after it, every entry must be one in the --baseline snapshot (no second
+      fallback);
+    - any other entry, and any removal, fails; the log must show the fallback
+      (evidence it covers the transition).
+    Whether the log shows the restore is reported ("restored") but not
+    required: a monitor on PipeWire 1.0.5 has once logged the fallback but not
+    the restore that fresh reads showed, so the harness asserts the restore
+    with fresh reads instead. A missed entry can only hide a change, never
+    invent one.
+    So the monitor recorded no write of another sink, the default source, a
+    configured default or a stream target; the fresh reads confirm the end
+    state. The writer is not attributed: metadata records none, so a fallback
+    in the window is accepted whoever wrote it (Mixyard's own writes are ruled
+    out by its compiled-in gates; see #154). When Mixyard sinks are no longer
+    picked as the fallback (ROADMAP), the evidence check needs another
+    transition to look for. Not seen: a rewrite of an entry to its baseline
+    value."""
+    with open(args.log, "rb") as f:
+        raw = f.read()
+    log = raw.decode("utf-8", errors="replace")
+    # The window is given in bytes (stat); match positions are characters.
+    start = len(raw[:args.window_start].decode("utf-8", errors="replace"))
+    end = len(raw[:args.window_end].decode("utf-8", errors="replace"))
+    entries = [([int(m.group(1)), m.group(2), m.group(3), m.group(4)], start <= m.start() < end)
+               for m in METADATA_ENTRY.finditer(log)]
+    after_window = [m.start() >= end for m in METADATA_ENTRY.finditer(log)]
+    removals = [[int(m.group(1)), m.group(2) or "*"] for m in METADATA_REMOVAL.finditer(log)]
+    with open(args.baseline) as f:
+        before = [list(e) for e in json.load(f)]
+    with open(args.window_dump) as f:
+        window_nodes = nodes(json.load(f))
+    window_sinks = {props(o).get("node.name") for o in window_nodes
+                    if props(o).get("media.class") == "Audio/Sink"}
+    # WirePlumber may also pick an Audio/Duplex node as the default sink.
+    outputs = {props(o).get("node.name") for o in window_nodes
+               if str(props(o).get("media.class", "")).startswith(("Audio/Sink", "Audio/Duplex"))}
+    other_sinks = sorted(n or "?" for n in outputs if not (n or "").startswith("mixyard_"))
+
+    def accepted(entry, in_window):
+        if in_window and entry[:2] == [0, "default.audio.sink"]:
+            # While no other sink exists, only a fallback to a live Mixyard sink.
+            return fallback_sink(entry) and json.loads(entry[2]).get("name") in window_sinks
+        return entry in before
+
+    fallbacks = [e for e, w in entries if w and accepted(e, w)
+                 and e[:2] == [0, "default.audio.sink"]]
+    unexpected = [e for e, w in entries if not accepted(e, w)]
+    sinks_after = [e for (e, _), a in zip(entries, after_window) if a and e[:2] == [0, "default.audio.sink"]]
+    restored = bool(sinks_after) and sinks_after[-1] in before
+    res = {"check": "metadata-changes", "entries": len(entries),
+           "writer_attributed": False,
+           "window": [args.window_start, args.window_end],
+           "other_sinks_in_window": other_sinks, "fallbacks": fallbacks,
+           "unexpected": unexpected, "removals": removals, "restored": restored}
+    return out(res, bool(fallbacks) and not other_sinks and not unexpected and not removals)
+
+
+def cmd_metadata(args):
+    """--save FILE: record the `default` metadata. --expect FILE: fail unless it
+    is unchanged since then (so nothing wrote defaults or stream targets)."""
+    entries = default_metadata_entries()
+    if args.save:
+        with open(args.save, "w") as f:
+            json.dump(entries, f)
+        return out({"check": "metadata", "saved": args.save, "entries": entries}, True)
+    with open(args.expect) as f:
+        before = [list(e) for e in json.load(f)]
+    added = [e for e in entries if e not in before]
+    removed = [e for e in before if e not in entries]
+    return out({"check": "metadata", "added": added, "removed": removed}, not added and not removed)
+
+
+def port_list(dump, node_name, direction, monitor):
+    """(audio.channel, port id, port.name) of a node's ports. Output ports are split
+    into monitor and non-monitor ports; --monitor picks a sink's monitor ports."""
+    node = [o for o in nodes(dump) if props(o).get("node.name") == node_name]
+    if len(node) != 1:
+        raise LookupError(f"expected one node named {node_name}, found {len(node)}")
+    nid = node[0]["id"]
+    ports = []
+    for o in dump:
+        if o.get("type") != "PipeWire:Interface:Port":
+            continue
+        info, p = o.get("info") or {}, props(o)
+        if info.get("direction") != direction or str(p.get("node.id")) != str(nid):
+            continue
+        if direction == "output" and (str(p.get("port.monitor")).lower() == "true") != monitor:
+            continue
+        ports.append((p.get("audio.channel"), o["id"], p.get("port.name")))
+    return sorted(ports, key=lambda port: port[1])
+
+
+def cmd_link(args):
+    """Links SOURCE's output ports (or monitor ports) to TARGET's input ports by
+    audio.channel (or --by-order, or the single ports --src-port/--dst-port by
+    port.name). Also how tests create a foreign link into a Mixyard node to
+    check that the worker removes it. Waits up to --timeout for the ports:
+    WirePlumber configures adapter ports asynchronously after a node appears."""
+    deadline = time.monotonic() + args.timeout
+    while True:
+        dump = load_dump(None)
+        try:
+            outs = port_list(dump, args.source, "output", args.monitor)
+            if args.src_port:
+                outs = [port for port in outs if port[2] == args.src_port]
+            ins = [port for port in port_list(dump, args.target, "input", False)
+                   if args.dst_port is None or port[2] == args.dst_port]
+        except LookupError as e:
+            outs, ins, error = [], [], str(e)
+        else:
+            error = "port mismatch"
+        if args.src_port or args.dst_port or args.by_order:
+            pairs = list(zip([pid for _, pid, _ in outs], [pid for _, pid, _ in ins]))
+        else:
+            by_channel = {ch: pid for ch, pid, _ in ins}
+            if len(by_channel) != len(ins) or len({ch for ch, _, _ in outs}) != len(outs):
+                error = "duplicate audio.channel: use --by-order or --src-port/--dst-port"
+                pairs = []
+            else:
+                pairs = [(pid, by_channel[ch]) for ch, pid, _ in outs if ch in by_channel]
+        if pairs and len(pairs) == len(outs) == len(ins):
+            break
+        if time.monotonic() > deadline:
+            return out({"check": "link", "source": args.source, "target": args.target, "error": error,
+                        "outputs": outs, "inputs": ins}, False)
+        time.sleep(0.1)
+    for a, b in pairs:
+        subprocess.run(["pw-link", str(a), str(b)], check=True, timeout=10)
+    return out({"check": "link", "source": args.source, "target": args.target, "pairs": pairs}, True)
+
+
+def cmd_unlink(args):
+    """Destroys every link from SOURCE to TARGET (both node names)."""
+    found = [lk for lk in links(load_dump(None)) if lk["from"] == args.source and lk["to"] == args.target]
+    for lk in found:
+        subprocess.run(["pw-cli", "destroy", str(lk["id"])], check=True, capture_output=True, timeout=10)
+    return out({"check": "unlink", "source": args.source, "target": args.target,
+                "destroyed": [lk["id"] for lk in found]}, bool(found) or args.allow_none)
+
+
+def cmd_wait_node(args):
+    deadline = time.monotonic() + args.timeout
+    error = None
+    while True:
+        try:
+            found = [node_summary(o) for o in nodes(load_dump(None)) if props(o).get("node.name") == args.name]
+            error = None
+        except (RuntimeError, subprocess.TimeoutExpired) as e:
+            found, error = [], str(e)
+        if found or time.monotonic() > deadline:
+            result = {"check": "wait-node", "name": args.name, "nodes": found}
+            if error:
+                result["error"] = error
+            return out(result, bool(found))
+        time.sleep(0.1)
+
+
+def cmd_wait_ready(args):
+    """Ready = WirePlumber is connected and has published the default metadata."""
+    deadline = time.monotonic() + args.timeout
+    last = None
+    while time.monotonic() < deadline:
+        try:
+            dump = load_dump(None)
+        except (subprocess.SubprocessError, ValueError) as e:
+            last = str(e)
+            time.sleep(0.2)
+            continue
+        wp = [o for o in dump if o.get("type") == "PipeWire:Interface:Client"
+              and "wireplumber" in str(props(o).get("application.name", "")).lower()]
+        meta = live_default_metadata() is not None
+        if wp and meta:
+            return out({"check": "wait-ready", "objects": len(dump)}, True)
+        last = f"wireplumber clients={len(wp)} default metadata={meta}"
+        time.sleep(0.2)
+    return out({"check": "wait-ready", "error": last}, False)
+
+
+def cmd_versions(args):
+    def run(cmd):
+        try:
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError) as e:
+            return f"error: {e}"
+    pw = run(["pipewire", "--version"])
+    linked = [ln.split()[-1] for ln in pw.splitlines() if "Linked with libpipewire" in ln]
+    compiled = [ln.split()[-1] for ln in pw.splitlines() if "Compiled with libpipewire" in ln]
+    core = [o for o in load_dump(None) if o.get("type") == "PipeWire:Interface:Core"]
+    wp = run(["wireplumber", "--version"])
+    wp_lib = [ln.split()[-1] for ln in wp.splitlines() if "Linked with libwireplumber" in ln]
+    res = {"check": "versions", "server": (core[0].get("info") or {}).get("version") if core else None,
+           "libpipewire": linked[0] if linked else None, "pipewire_compiled": compiled[0] if compiled else None,
+           "wireplumber": wp_lib[0] if wp_lib else wp.strip().splitlines()[-1] if wp.strip() else None}
+    return out(res, all(res[k] for k in ("server", "libpipewire", "wireplumber")))
+
+
+# ---------------------------------------------------------------- soak sampling
+
+def xruns():
+    """Sum of pw-top's ERR column (driver xruns plus follower errors), last iteration."""
+    text = subprocess.run(["pw-top", "-b", "-n", "2"], capture_output=True, text=True, timeout=20).stdout
+    blocks, current = [], None
+    for line in text.splitlines():
+        cols = line.split()
+        if cols[:2] == ["S", "ID"]:
+            current = {}
+            blocks.append(current)
+            err = cols.index("ERR")
+            continue
+        if current is not None and len(cols) > 8 and len(cols[0]) == 1 and cols[1].isdigit():
+            current[int(cols[1])] = int(cols[err])
+    if not blocks:
+        raise ValueError("pw-top printed no table: " + text[:200])
+    return sum(blocks[-1].values())
+
+
+def rss_kib(pid):
+    with open(f"/proc/{pid}/status") as f:
+        for line in f:
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1])
+    raise ValueError(f"no VmRSS for {pid}")
+
+
+def parse_pids(items):
+    result = {}
+    for item in items:
+        name, _, pid = item.partition("=")
+        result[name] = int(pid)
+    return result
+
+
+def cmd_sample(args):
+    pids = parse_pids(args.pid)
+    row = {"t": round(time.monotonic(), 3), "xruns": xruns()}
+    row.update({f"rss_kib.{n}": rss_kib(p) for n, p in pids.items()})
+    return out({"check": "sample", **row}, True)
+
+
+def cmd_sample_loop(args):
+    """Appends one JSON sample per interval to --out until killed."""
+    pids = parse_pids(args.pid)
+    start = time.monotonic()
+    with open(args.out, "a") as f:
+        while True:
+            row = {"t": round(time.monotonic() - start, 3)}
+            try:
+                row["xruns"] = xruns()
+                row.update({f"rss_kib.{n}": rss_kib(p) for n, p in pids.items()})
+            except (OSError, ValueError, subprocess.SubprocessError) as e:
+                row["error"] = str(e)
+            f.write(json.dumps(row) + "\n")
+            f.flush()
+            time.sleep(args.interval)
+
+
+def cmd_soak_check(args):
+    """Bounded xruns and RSS growth over a sample file, ignoring --warmup seconds."""
+    with open(args.samples) as f:
+        rows = [json.loads(ln) for ln in f if ln.strip()]
+    errors = [r for r in rows if "error" in r]
+    steady = [r for r in rows if "error" not in r and r["t"] >= args.warmup]
+    res = {"check": "soak-check", "samples": len(rows), "steady_samples": len(steady), "errors": errors[:3]}
+    if len(steady) < 2:
+        return out({**res, "error": "fewer than 2 steady samples"}, False)
+    res["duration_s"] = steady[-1]["t"] - steady[0]["t"]
+    res["xruns"] = steady[-1]["xruns"] - steady[0]["xruns"]
+    growth = {}
+    for key in steady[0]:
+        if key.startswith("rss_kib."):
+            growth[key[8:]] = max(r[key] for r in steady) - steady[0][key]
+    res["rss_growth_kib"] = growth
+    ok = (not errors and res["duration_s"] >= args.min_duration and res["xruns"] <= args.max_xruns
+          and all(g <= args.max_rss_growth_kib for g in growth.values()))
+    return out(res, ok)
+
+
+# ---------------------------------------------------------------- CLI
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("gen", help="write a deterministic Float32 stereo WAV")
+    p.add_argument("out")
+    p.add_argument("--signal", choices=sorted(SIGNALS), default="ramp")
+    p.add_argument("--seconds", type=float, default=4.0)
+    p.add_argument("--rate", type=int, default=48000)
+    p.set_defaults(fn=cmd_gen)
+
+    p = sub.add_parser("tone", help="write a Float32 stereo WAV of summed sines")
+    p.add_argument("out")
+    p.add_argument("--tone", action="append", required=True, help="FREQ=AMPLITUDE, repeatable")
+    p.add_argument("--seconds", type=float, default=10.0)
+    p.add_argument("--rate", type=int, default=48000)
+    p.set_defaults(fn=cmd_tone)
+
+    p = sub.add_parser("levels", help="tone amplitudes per second match expectations")
+    p.add_argument("--captured", required=True)
+    p.add_argument("--expect", action="append", required=True, help="FREQ=AMPLITUDE (0 = absent)")
+    p.add_argument("--rel-tol", type=float, default=1e-3)
+    p.add_argument("--floor", type=float, default=1e-5, help="max amplitude of an absent tone")
+    p.add_argument("--skip", type=float, default=0.25, help="seconds ignored at the start")
+    p.add_argument("--min-seconds", type=int, default=1)
+    p.set_defaults(fn=cmd_levels)
+
+    p = sub.add_parser("stream", help="endless raw Float32 stereo signal on stdout")
+    p.add_argument("--signal", choices=sorted(SIGNALS), default="mic")
+    p.set_defaults(fn=cmd_stream)
+
+    p = sub.add_parser("compare", help="captured == expected * gain, contiguous and exact")
+    p.add_argument("--expected", required=True)
+    p.add_argument("--captured", required=True)
+    p.add_argument("--gain", type=float, default=1.0)
+    p.add_argument("--tolerance-ulp", type=int, default=0)
+    p.add_argument("--min-frames", type=int, default=48000)
+    p.add_argument("--max-offset", type=int, default=48000, help="max expected frames lost before the match")
+    p.add_argument("--max-gaps", type=int, default=0,
+                   help="allowed silent gaps after which the signal continues unchanged")
+    p.add_argument("--max-settle", type=int, default=16384,
+                   help="max frames from onset to the start of the exact copy (link setup)")
+    p.add_argument("--max-onset", type=int, help="fail if the first sound comes later than this frame")
+    p.add_argument("--from-frame", type=int, default=0, help="ignore captured frames before this one")
+    p.set_defaults(fn=cmd_compare)
+
+    p = sub.add_parser("silence", help="exact zeros, at least --min-frames long")
+    p.add_argument("--captured", required=True)
+    p.add_argument("--min-frames", type=int, default=48000)
+    p.set_defaults(fn=cmd_silence)
+
+    p = sub.add_parser("stats", help="frames, peak, rms, onset, non-finite count")
+    p.add_argument("--captured", required=True)
+    p.set_defaults(fn=cmd_stats)
+
+    p = sub.add_parser("mutate", help="copy a WAV with one sample replaced (negative controls)")
+    p.add_argument("--captured", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--frame", type=int, required=True)
+    p.add_argument("--frames", type=int, default=1)
+    p.add_argument("--channel", type=int, default=0)
+    p.add_argument("--all-channels", action="store_true")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--value", help="float, also 'nan' or 'inf'")
+    g.add_argument("--gain", type=float, help="multiply the samples")
+    g.add_argument("--skip", action="store_true", help="remove the frames (a skipped buffer)")
+    g.add_argument("--add-tone", help="FREQ=AMPLITUDE mixed into the frames (another signal)")
+    p.set_defaults(fn=cmd_mutate)
+
+    for name, fn, helptext in (("nodes", cmd_nodes, "list nodes matching --prop key=value"),
+                               ("links", cmd_links, "list links, optionally --to/--from a node name"),
+                               ("owned-names", cmd_owned_names, "the daemon's nodes all have Mixyard names"),
+                               ("assert-no-owned", cmd_assert_no_owned, "no Mixyard-owned objects or links remain"),
+                               ("assert-not-linked", cmd_assert_not_linked, "no owned node links into NODE"),
+                               ("defaults", cmd_defaults, "default sink/source are not owned (and as expected)"),
+                               ("controls", cmd_controls, "NODE's volume and mute (Props), as expected")):
+        p = sub.add_parser(name, help=helptext)
+        p.add_argument("--dump", help="read this pw-dump JSON instead of the live session")
+        p.set_defaults(fn=fn)
+        if name == "nodes":
+            p.add_argument("--prop", action="append", default=[])
+            p.add_argument("--expect-count", type=int)
+        if name == "links":
+            p.add_argument("--to")
+            p.add_argument("--from", dest="source")
+            p.add_argument("--from-owned", action="store_true", help="only links from Mixyard-owned nodes")
+            p.add_argument("--expect-count", type=int)
+            p.add_argument("--min-count", type=int)
+        if name == "assert-no-owned":
+            p.add_argument("--wait", type=float, default=0)
+        if name == "assert-not-linked":
+            p.add_argument("node")
+        if name == "controls":
+            p.add_argument("node")
+            p.add_argument("--expect-volume", type=float)
+            p.add_argument("--expect-mute", choices=("true", "false"))
+        if name == "defaults":
+            p.add_argument("--expect-sink")
+            p.add_argument("--expect-source")
+
+    p = sub.add_parser("node-names", help="sorted node names of the live session (fails if empty)")
+    p.set_defaults(fn=cmd_node_names)
+
+    p = sub.add_parser("dump", help="the live pw-dump, retried and validated")
+    p.set_defaults(fn=cmd_dump)
+
+    p = sub.add_parser("app-identity", help="NODE's application.name and its client's process binary")
+    p.add_argument("node")
+    p.add_argument("--name", required=True)
+    p.add_argument("--binary", required=True)
+    p.set_defaults(fn=cmd_app_identity)
+
+    p = sub.add_parser("metadata", help="record (--save) or compare (--expect) the default metadata")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--save")
+    g.add_argument("--expect")
+    p.set_defaults(fn=cmd_metadata)
+
+    p = sub.add_parser("metadata-changes", help="a pw-metadata -m log shows only effective-default changes")
+    p.add_argument("log")
+    p.add_argument("--baseline", required=True)
+    p.add_argument("--window-dump", required=True, help="pw-dump taken while no other sink existed")
+    p.add_argument("--window-start", type=int, required=True,
+                   help="size of the log in bytes just before the other sinks were removed")
+    p.add_argument("--window-end", type=int, required=True,
+                   help="size of the log in bytes when the other sinks started to come back")
+    p.set_defaults(fn=cmd_metadata_changes)
+
+    p = sub.add_parser("link", help="link SOURCE outputs (or --monitor ports) to TARGET inputs by channel")
+    p.add_argument("source")
+    p.add_argument("target")
+    p.add_argument("--monitor", action="store_true")
+    p.add_argument("--by-order", action="store_true", help="pair ports in id order, ignoring audio.channel")
+    p.add_argument("--src-port", help="only this output port (port.name), e.g. output_FL")
+    p.add_argument("--dst-port", help="only this input port (port.name), e.g. playback_FL")
+    p.add_argument("--timeout", type=float, default=10)
+    p.set_defaults(fn=cmd_link)
+
+    p = sub.add_parser("unlink", help="destroy every link from SOURCE to TARGET")
+    p.add_argument("source")
+    p.add_argument("target")
+    p.add_argument("--allow-none", action="store_true", help="pass even if no link existed")
+    p.set_defaults(fn=cmd_unlink)
+
+    p = sub.add_parser("wait-node", help="wait until a node with this node.name exists")
+    p.add_argument("name")
+    p.add_argument("--timeout", type=float, default=10)
+    p.set_defaults(fn=cmd_wait_node)
+
+    p = sub.add_parser("wait-ready", help="wait for WirePlumber and the default metadata")
+    p.add_argument("--timeout", type=float, default=20)
+    p.set_defaults(fn=cmd_wait_ready)
+
+    p = sub.add_parser("versions", help="server, libpipewire and wireplumber versions")
+    p.set_defaults(fn=cmd_versions)
+
+    p = sub.add_parser("sample", help="one xrun + RSS sample")
+    p.add_argument("--pid", action="append", default=[], help="name=pid")
+    p.set_defaults(fn=cmd_sample)
+
+    p = sub.add_parser("sample-loop", help="append samples to --out every --interval s until killed")
+    p.add_argument("--out", required=True)
+    p.add_argument("--interval", type=float, default=10)
+    p.add_argument("--pid", action="append", default=[], help="name=pid")
+    p.set_defaults(fn=cmd_sample_loop)
+
+    p = sub.add_parser("soak-check", help="bounded xruns and RSS growth in a sample file")
+    p.add_argument("samples")
+    p.add_argument("--warmup", type=float, default=30)
+    p.add_argument("--min-duration", type=float, default=0)
+    p.add_argument("--max-xruns", type=int, default=0)
+    p.add_argument("--max-rss-growth-kib", type=int, default=8192)
+    p.set_defaults(fn=cmd_soak_check)
+
+    args = ap.parse_args()
+    try:
+        return args.fn(args)
+    except Exception as e:  # any crash is an error (2), never a failed check (1)
+        print(json.dumps({"check": args.cmd, "ok": False, "error": f"{type(e).__name__}: {e}"}))
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

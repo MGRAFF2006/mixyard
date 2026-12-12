@@ -1,0 +1,669 @@
+use crate::handler::messaging::DaemonMessage;
+use crate::handler::pipewire::manager::{PipewireManagerConfig, run_pipewire_manager};
+use crate::handler::primary_worker::ManagerMessage::{
+    Execute, GetAudioConfiguration, SetAudioQuantum, SetMetering,
+};
+use crate::profile_file::{read_profile, write_profile};
+use crate::servers::http_server::{MeterEvent, PatchEvent};
+use crate::settings::check_settings_path;
+use crate::stop::Stop;
+use crate::{APP_DAEMON_NAME, APP_ID};
+use crate::{APP_NAME_ID, BACKGROUND_PARAM, UI_URL};
+use anyhow::bail;
+use anyhow::{Result, anyhow};
+use ashpd::desktop::background::Background;
+use ini::Ini;
+use json_patch::diff;
+use log::{debug, error, info, warn};
+use pipeweaver_ipc::commands::{
+    APICommand, AudioConfiguration, DaemonCommand, DaemonResponse, DaemonStatus, GlobalSettings,
+    PWCommandResponse,
+};
+use pipeweaver_profile::Profile;
+use pipeweaver_shared::Quantum;
+use std::collections::HashSet;
+use std::fs::create_dir_all;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use std::{env, fs};
+use tokio::sync::broadcast::Sender;
+use tokio::sync::{RwLock, mpsc, oneshot, watch};
+use tokio::time::sleep;
+use tokio::{select, task, time};
+
+type Manage = mpsc::Sender<ManagerMessage>;
+
+pub struct PrimaryWorker {
+    last_status: Option<DaemonStatus>,
+
+    patch_broadcast: Sender<PatchEvent>,
+    meter_broadcast: Sender<MeterEvent>,
+    manager_alive: watch::Sender<bool>,
+
+    shutdown: Stop,
+    settings: Arc<RwLock<GlobalSettings>>,
+}
+
+impl PrimaryWorker {
+    fn new(
+        shutdown: Stop,
+        patch: Sender<PatchEvent>,
+        meter: Sender<MeterEvent>,
+        manager_alive: watch::Sender<bool>,
+        settings: Arc<RwLock<GlobalSettings>>,
+    ) -> Self {
+        Self {
+            last_status: None,
+            patch_broadcast: patch,
+            meter_broadcast: meter,
+            manager_alive,
+
+            shutdown,
+            settings,
+        }
+    }
+
+    async fn run(
+        &mut self,
+        mut message_receiver: mpsc::Receiver<DaemonMessage>,
+        config_path: PathBuf,
+    ) -> Result<()> {
+        let profile_path = config_path.join(format!("{}-profile.json", APP_NAME_ID));
+        let mut first_run = true;
+        // Mixyard: the profile is read from disk once, when the daemon starts. Every engine
+        // restart (buffer size change, "restart audio", manager crash, failed start) continues
+        // from the session's current profile in memory, so it keeps the session's choices and
+        // cannot bring back an older state from disk, even when saving fails.
+        let mut session_profile: Option<Profile> = None;
+        // Mixyard: set when any stop of the audio engine in this session (shutdown, reset,
+        // crash or failed start) is not reported as clean (the engine, or one of its threads,
+        // panicked), so the daemon exits with an error instead of a clean shutdown.
+        let mut engine_stop_failed = false;
+
+        'main: loop {
+            let _ = self.manager_alive.send(false);
+
+            if !first_run {
+                // We need to wait a couple of seconds to make sure the teardown is complete
+                info!("[PrimaryWorker] Restarting Pipewire Manager in 2 seconds");
+                select! {
+                    _ = sleep(Duration::from_secs(2)) => {}
+                    _ = self.shutdown.recv() => {
+                        info!("[PrimaryWorker] Stopping");
+                        break 'main;
+                    }
+                }
+            } else {
+                first_run = false;
+            }
+
+            info!("[PrimaryWorker] Starting Primary Worker");
+            let profile = match &session_profile {
+                Some(profile) => Ok(profile.clone()),
+                None => self.load_profile(&profile_path),
+            };
+            let profile = match profile {
+                Ok(profile) => {
+                    session_profile = Some(profile.clone());
+                    profile
+                }
+                Err(e) => {
+                    // Mixyard: never start (and later save) over a profile that could not be
+                    // read or kept; stop the daemon so the failure is visible.
+                    error!(
+                        "[Profile] {:#}; not starting the audio engine, the profile is left as it is",
+                        e
+                    );
+                    self.shutdown.trigger();
+                    return Err(e.context("the saved profile could not be read or kept"));
+                }
+            };
+
+            // Used to pass messages into the Pipewire Manager
+            let (command_sender, command_receiver) = mpsc::channel(32);
+
+            // We need to keep this one a little high, during load there may be a LOT of changes coming in (either transient or otherwise)
+            // as pipewire sends in data, and we run the risk of blocking the command sender.
+            let (worker_sender, mut worker_receiver) = mpsc::channel(256);
+            let (stop_sender, stop_receiver) = oneshot::channel();
+            let (ready_sender, ready_receiver) = oneshot::channel();
+            let mut profile_tick = time::interval(Duration::from_secs(5));
+
+            debug!("[PrimaryWorker] Spawning Pipewire Task..");
+            let config = PipewireManagerConfig {
+                profile,
+
+                command_receiver,
+                worker_sender,
+
+                meter_sender: self.meter_broadcast.clone(),
+                ready_sender: Some(ready_sender),
+            };
+            task::spawn(run_pipewire_manager(config, stop_sender));
+
+            // Wait until the manager reports itself as ready
+            if let Err(e) = ready_receiver.await {
+                error!("[PrimaryWorker] Pipewire Manager failed to start: {}", e);
+                // The manager has finished by now, so its stop result follows at once.
+                if !engine_stopped_cleanly(stop_receiver).await {
+                    engine_stop_failed = true;
+                }
+                continue 'main;
+            }
+
+            debug!("[PrimaryWorker] Pipewire Manager Ready, Loading Initial Status");
+
+            // Load the initial status
+            self.update_status(&command_sender, true).await;
+            let mut profile_changed = false;
+
+            // Set the manager as alive
+            let _ = self.manager_alive.send(true);
+
+            loop {
+                select! {
+                    Some(message) = message_receiver.recv() => {
+                        match self.handle_message(&command_sender, message).await {
+                            MessageResult::UpdateState => {
+                                self.update_status(&command_sender, false).await;
+                                profile_changed = true;
+                            }
+                            MessageResult::Reset => {
+                                // Restart the Pipewire Manager, so continue on the main loop
+                                info!("[PrimaryWorker] Restarting Pipewire Manager, Saving Profile");
+
+                                // We should fetch the 'latest' profile from the PipeWire runner
+                                self.update_status(&command_sender, false).await;
+
+                                if let Some(status) = &self.last_status {
+                                    session_profile = Some(status.audio.profile.clone());
+                                    let _ = self.save_profile(&profile_path, &status.audio.profile);
+                                }
+                                let _ = command_sender.send(ManagerMessage::Quit).await;
+                            }
+                            MessageResult::None => {}
+                        }
+                    }
+
+                    Some(message) = worker_receiver.recv() => {
+                        match message {
+                            WorkerMessage::TransientChange => {
+                                // A physical device has changed, we need to update the main
+                                // status to include it.
+                                self.update_status(&command_sender, false).await;
+                            }
+                            WorkerMessage::ProfileChanged => {
+                                // Something's been changed in the Profile
+                                self.update_status(&command_sender, false).await;
+                                profile_changed = true;
+                            }
+                            WorkerMessage::ManagerStopped => {
+                                // Something's stopped the manager, we need to restart it.
+                                info!("[PrimaryWorker] Pipewire Manager stopped");
+                                let _ = self.manager_alive.send(false);
+
+                                // Mixyard: the manager sends its stop result right after this
+                                // message; keep it, so a panic here still fails the daemon's exit
+                                // (also when a shutdown arrives during the restart delay).
+                                if !engine_stopped_cleanly(stop_receiver).await {
+                                    engine_stop_failed = true;
+                                }
+
+                                // Mixyard: restart from the session's current state, and save it.
+                                if let Some(status) = &self.last_status {
+                                    session_profile = Some(status.audio.profile.clone());
+                                    let _ = self.save_profile(&profile_path, &status.audio.profile);
+                                }
+                                continue 'main;
+                            }
+                        }
+                    }
+
+                    _ = profile_tick.tick() => {
+                        if profile_changed {
+                            profile_changed = false;
+                            if let Some(status) = &self.last_status {
+                                    let _ = self.save_profile(&profile_path, &status.audio.profile);
+                            }
+                        }
+                    },
+
+                    _ = self.shutdown.recv() => {
+                        // Stop the handlers
+                        let _ = self.manager_alive.send(false);
+
+                        info!("[PrimaryWorker] Stopping");
+                        info!("[PrimaryWorker] Stopping Pipewire Manager");
+                        let _ = command_sender.send(ManagerMessage::Quit).await;
+
+                        // Wait for the Stop message
+                        if !engine_stopped_cleanly(stop_receiver).await {
+                            engine_stop_failed = true;
+                        }
+                        break 'main;
+                    }
+                }
+            }
+        }
+
+        if let Some(status) = &self.last_status {
+            let _ = self.save_profile(&profile_path, &status.audio.profile);
+        }
+        if engine_stop_failed {
+            bail!("the audio engine did not stop cleanly");
+        }
+        info!("[PrimaryWorker] Stopped");
+        Ok(())
+    }
+
+    async fn handle_message(&mut self, pw_tx: &Manage, message: DaemonMessage) -> MessageResult {
+        let mut update = false;
+        let mut reset = false;
+
+        match message {
+            DaemonMessage::GetStatus(tx) => {
+                if let Some(status) = &self.last_status {
+                    let _ = tx.send(status.clone());
+                } else {
+                    let _ = tx.send(DaemonStatus::default());
+                }
+            }
+            DaemonMessage::RunDaemon(command, tx) => {
+                match command {
+                    DaemonCommand::SetMetering(enabled) => {
+                        let _ = pw_tx.send(SetMetering(enabled)).await;
+                    }
+                    DaemonCommand::SetUseBrowser(_) => {
+                        // Mixyard: the UI always opens in the browser, so this setting would
+                        // have no effect; say so instead of reporting success.
+                        let message = "This setting has no effect: Mixyard always opens its UI in your browser";
+                        let _ = tx.send(DaemonResponse::Err(String::from(message)));
+                        return MessageResult::None;
+                    }
+                    DaemonCommand::SetAudioQuantum(value) => {
+                        // Mixyard: acknowledge only once the session holds the new value (as for
+                        // RunPipewire), so the engine restart that applies it cannot lose it.
+                        let (quantum_tx, quantum_rx) = oneshot::channel();
+                        let kept = pw_tx.send(SetAudioQuantum(value, quantum_tx)).await.is_ok()
+                            && quantum_rx.await.is_ok()
+                            && self.update_status(pw_tx, false).await;
+                        if !kept {
+                            let message = "The audio engine stopped before the change could be \
+                                           kept; it restarts from the previous state";
+                            let _ = tx.send(DaemonResponse::Err(String::from(message)));
+                            return MessageResult::None;
+                        }
+                        reset = true;
+                    }
+                    DaemonCommand::OpenInterface => {
+                        // Mixyard has no native UI wrapper: never search the working directory or
+                        // $PATH for one, always open the daemon's own loopback page.
+                        if let Err(e) = open::that_detached(UI_URL) {
+                            warn!("Unable to open web interface: {}", e);
+                        }
+                    }
+                    DaemonCommand::ResetAudio => reset = true,
+                    DaemonCommand::SetAutoStart(enabled) => {
+                        let _ = set_autostart(enabled).await;
+                    }
+                }
+                let _ = tx.send(DaemonResponse::Ok);
+                update = true;
+            }
+            DaemonMessage::RunPipewire(command, response) => {
+                let (tx, rx) = oneshot::channel();
+                if let Err(e) = pw_tx.send(Execute(command, tx)).await {
+                    let _ = response.send(PWCommandResponse::Err(e.to_string()));
+                    return MessageResult::None;
+                }
+                match rx.await {
+                    Ok(command_response) => {
+                        // Mixyard: take the session's new state before acknowledging a change, so
+                        // an engine restart right after it continues from that state. If the
+                        // engine is already gone, the change cannot be kept: say so.
+                        let changed = !matches!(command_response, PWCommandResponse::Err(_));
+                        if changed && !self.update_status(pw_tx, false).await {
+                            let message = "The audio engine stopped before the change could be kept; \
+                                           it restarts from the previous state";
+                            let _ = response.send(PWCommandResponse::Err(String::from(message)));
+                            return MessageResult::None;
+                        }
+                        let _ = response.send(command_response);
+                        update = true;
+                    }
+                    Err(e) => {
+                        let _ = response.send(PWCommandResponse::Err(e.to_string()));
+                    }
+                }
+            }
+        }
+        if reset {
+            return MessageResult::Reset;
+        }
+        if update {
+            return MessageResult::UpdateState;
+        }
+        MessageResult::None
+    }
+
+    /// Refreshes `last_status` from the PipeWire manager; false if it could not be reached.
+    async fn update_status(&mut self, pw_tx: &Manage, initial: bool) -> bool {
+        let mut status = DaemonStatus::default();
+
+        let (cmd_tx, cmd_rx) = oneshot::channel();
+
+        if pw_tx.send(GetAudioConfiguration(cmd_tx)).await.is_err() {
+            warn!("Unable to Send GetConfig Request");
+            return false;
+        }
+
+        let Ok(config) = cmd_rx.await else {
+            error!("Unable to Obtain Audio Configuration from Pipewire Manager");
+            return false;
+        };
+
+        status.audio = config;
+
+        // TODO: We can probably cache this value somewhere instead of querying it every time
+        status.config.auto_start = has_autostart().unwrap_or_else(|e| {
+            warn!("Unable to obtain autostart status: {}", e);
+            false
+        });
+        status.config.global_settings = *self.settings.read().await;
+
+        if self.patch_broadcast.receiver_count() > 0 && !initial {
+            let previous = serde_json::to_value(&self.last_status).unwrap();
+            let new = serde_json::to_value(&status).unwrap();
+
+            let patch = diff(&previous, &new);
+            if !patch.is_empty() {
+                // Something has changed in our config, broadcast it to listeners
+                let _ = self.patch_broadcast.send(PatchEvent { data: patch });
+            }
+        }
+
+        self.last_status = Some(status);
+        true
+    }
+
+    fn load_profile(&self, path: &PathBuf) -> Result<Profile> {
+        info!("[Profile] Loading from {:?}", path);
+        // Mixyard: an unreadable profile is moved aside rather than overwritten later.
+        let mut profile = read_profile(path)?;
+
+        // This section primarily fixes historical issues with the profile.
+
+        // 1: Attached Physical Devices can be duplicated, clear duplicates.
+        for dev in &mut profile.devices.sources.physical_devices {
+            let mut seen = HashSet::new();
+            dev.attached_devices.retain(|i| seen.insert(i.clone()));
+        }
+
+        for dev in &mut profile.devices.targets.physical_devices {
+            let mut seen = HashSet::new();
+            dev.attached_devices.retain(|i| seen.insert(i.clone()));
+        }
+
+        for dev in &mut profile.devices.targets.virtual_devices {
+            let mut seen = HashSet::new();
+            dev.attached_devices.retain(|i| seen.insert(i.clone()));
+        }
+
+        // Mixyard: attachments to real devices and application assignments last for one daemon
+        // session. Starting the daemon (also after a crash) must not silently reconnect a
+        // microphone or speakers, or move applications; the user sets them up again. The result
+        // is written back at once, so the file no longer holds the old choices. This holds until
+        // Mixyard's consent and arming model replaces it.
+        profile.forget_session_choices();
+        if let Err(e) = self.save_profile(path, &profile) {
+            warn!("[Profile] Unable to save the new session's profile: {}", e);
+        }
+
+        Ok(profile)
+    }
+
+    fn save_profile(&self, path: &PathBuf, profile: &Profile) -> Result<()> {
+        info!("[Profile] Saving to {:?}", path);
+        check_settings_path(path)?;
+        write_profile(path, profile)
+    }
+}
+
+/// Mixyard: waits for the audio engine's stop result. Only `true` counts as a clean stop; a
+/// `false` (one of its threads panicked) or a dropped sender (the manager panicked) does not.
+async fn engine_stopped_cleanly(stop_receiver: oneshot::Receiver<bool>) -> bool {
+    let clean = matches!(stop_receiver.await, Ok(true));
+    if !clean {
+        error!("[PrimaryWorker] The audio engine did not report a clean stop");
+    }
+    clean
+}
+
+async fn set_autostart(enabled: bool) -> Result<()> {
+    if ashpd::is_sandboxed() {
+        println!("Running inside Sandbox, using Background Portal");
+
+        let reason = "Run Mixyard on Startup";
+        let request = Background::request()
+            .identifier(None)
+            .reason(reason)
+            .auto_start(enabled)
+            .dbus_activatable(false)
+            .command::<Vec<_>, String>(vec![
+                String::from(APP_DAEMON_NAME),
+                String::from(BACKGROUND_PARAM),
+            ]);
+
+        debug!("Requesting Background Access");
+
+        match request.send().await.and_then(|r| r.response()) {
+            Ok(response) => {
+                debug!("{response:?}");
+            }
+            Err(e) => {
+                bail!("Failed to request autostart run: {e}");
+            }
+        };
+        Ok(())
+    } else {
+        debug!("Running Outside Sandbox, manually handling");
+        match get_autostart_file() {
+            Ok(path) => {
+                if path.exists() {
+                    fs::remove_file(path.clone())?;
+                }
+                if enabled {
+                    let parent_err = anyhow!("Failed to get Parent Directory");
+
+                    let exe = env::current_exe()?;
+                    let exe_path = exe.parent().ok_or(parent_err)?;
+
+                    let mut conf = Ini::new();
+                    let exe = exe.to_string_lossy().to_string();
+                    let exe_path = exe_path.to_string_lossy().to_string();
+
+                    conf.with_section(Some("Desktop Entry"))
+                        .set("Type", "Application")
+                        .set("Name", "Mixyard")
+                        .set("Comment", "Audio Control and Routing")
+                        .set("Path", exe_path)
+                        .set("Exec", format!("{exe:?} {BACKGROUND_PARAM}"))
+                        .set("Terminal", "false");
+
+                    conf.write_to_file(path)?;
+                }
+            }
+            Err(e) => {
+                bail!("Failed to obtain autostart file path: {e}");
+            }
+        }
+
+        Ok(())
+    }
+}
+
+fn has_autostart() -> Result<bool> {
+    let autostart_file = get_autostart_file()?;
+    Ok(autostart_file.exists())
+}
+
+pub fn get_autostart_file() -> Result<PathBuf> {
+    let config_dir = if let Ok(config) = env::var("XDG_CONFIG_HOME") {
+        config
+    } else if let Ok(home) = env::var("HOME") {
+        format!("{home}/.config")
+    } else {
+        bail!("Unable to obtain XDG Config Directory")
+    };
+
+    // Create the Autostart directory if it doesn't exist
+    if !PathBuf::from(format!("{config_dir}/autostart")).exists() {
+        create_dir_all(format!("{config_dir}/autostart"))?;
+    }
+
+    let filename = format!("{APP_ID}.desktop");
+    let file_path = PathBuf::from(&config_dir).join("autostart").join(filename);
+
+    // If we're in the sandbox environment, we're already good.
+    if ashpd::is_sandboxed() {
+        return Ok(file_path);
+    }
+
+    // This fixes an issue where the non-flatpak version was placing the autostart into a different
+    // location to the flatpak version, and the 'autostart checker' was expecting it to be there.
+    //
+    // We'll instead defer to where flatpack (via the XDG background portal) places the file,
+    // and move any files in the previously wrong place.
+    let bad_file = format!("{APP_ID}.{APP_NAME_ID}.desktop");
+    let bad_path = PathBuf::from(&config_dir).join("autostart").join(bad_file);
+    if bad_path.exists() {
+        // If the place we're going already exists, remove it and replace it with ours.
+        if file_path.exists() {
+            fs::remove_file(&file_path)?;
+        }
+        fs::rename(bad_path, &file_path)?;
+    }
+
+    Ok(file_path)
+}
+
+pub enum MessageResult {
+    UpdateState,
+    Reset,
+    None,
+}
+
+#[derive(Debug)]
+pub enum ManagerMessage {
+    Execute(APICommand, oneshot::Sender<PWCommandResponse>),
+    GetAudioConfiguration(oneshot::Sender<AudioConfiguration>),
+    SetMetering(bool),
+    SetAudioQuantum(Option<Quantum>, oneshot::Sender<()>),
+    Quit,
+}
+
+pub enum WorkerMessage {
+    TransientChange,
+    ProfileChanged,
+    ManagerStopped,
+}
+
+pub async fn start_primary_worker(
+    message_receiver: mpsc::Receiver<DaemonMessage>,
+    shutdown: Stop,
+    broadcast_tx: Sender<PatchEvent>,
+    meter_tx: Sender<MeterEvent>,
+    manager_alive_tx: watch::Sender<bool>,
+    config_path: PathBuf,
+    settings: Arc<RwLock<GlobalSettings>>,
+) -> Result<()> {
+    let mut manager =
+        PrimaryWorker::new(shutdown, broadcast_tx, meter_tx, manager_alive_tx, settings);
+    manager.run(message_receiver, config_path).await
+}
+
+#[cfg(test)]
+mod tests {
+    //! Mixyard: a change is acknowledged only once the session's state holds it, so an engine
+    //! restart right after the acknowledgement cannot undo it.
+    use super::*;
+    use tokio::sync::broadcast;
+    use ulid::Ulid;
+
+    fn worker() -> PrimaryWorker {
+        let (patch, _) = broadcast::channel(4);
+        let (meter, _) = broadcast::channel(4);
+        let (alive, _) = watch::channel(true);
+        let settings = Arc::new(RwLock::new(GlobalSettings::default()));
+        PrimaryWorker::new(Stop::new(), patch, meter, alive, settings)
+    }
+
+    /// A stand-in for the engine: it applies the change, then either answers the status request
+    /// (`stays`) or stops, dropping its end of the channel before the worker takes the state.
+    fn engine(stays: bool) -> (Manage, task::JoinHandle<()>) {
+        let (tx, mut rx) = mpsc::channel(8);
+        let handle = tokio::spawn(async move {
+            match rx.recv().await {
+                Some(ManagerMessage::Execute(_, reply)) => {
+                    let _ = reply.send(PWCommandResponse::Ok);
+                }
+                Some(ManagerMessage::SetAudioQuantum(_, reply)) => {
+                    let _ = reply.send(());
+                }
+                other => panic!("unexpected first message: {other:?}"),
+            }
+            if !stays {
+                return;
+            }
+            match rx.recv().await {
+                Some(ManagerMessage::GetAudioConfiguration(reply)) => {
+                    let _ = reply.send(AudioConfiguration::default());
+                }
+                other => panic!("expected a status request, got {other:?}"),
+            }
+        });
+        (tx, handle)
+    }
+
+    async fn run_pipewire(stays: bool) -> PWCommandResponse {
+        let (pw_tx, engine) = engine(stays);
+        let (tx, rx) = oneshot::channel();
+        let command = APICommand::RemoveNode(Ulid::nil());
+        let _ = worker()
+            .handle_message(&pw_tx, DaemonMessage::RunPipewire(command, tx))
+            .await;
+        engine.await.unwrap();
+        rx.await.unwrap()
+    }
+
+    async fn set_quantum(stays: bool) -> (DaemonResponse, MessageResult) {
+        let (pw_tx, engine) = engine(stays);
+        let (tx, rx) = oneshot::channel();
+        let command = DaemonCommand::SetAudioQuantum(None);
+        let result = worker()
+            .handle_message(&pw_tx, DaemonMessage::RunDaemon(command, tx))
+            .await;
+        engine.await.unwrap();
+        (rx.await.unwrap(), result)
+    }
+
+    #[tokio::test]
+    async fn a_change_is_acknowledged_once_the_state_is_taken() {
+        assert!(matches!(run_pipewire(true).await, PWCommandResponse::Ok));
+        let (response, result) = set_quantum(true).await;
+        assert!(matches!(response, DaemonResponse::Ok));
+        assert!(matches!(result, MessageResult::Reset));
+    }
+
+    #[tokio::test]
+    async fn a_change_the_engine_could_not_keep_is_an_error() {
+        assert!(matches!(
+            run_pipewire(false).await,
+            PWCommandResponse::Err(_)
+        ));
+        let (response, result) = set_quantum(false).await;
+        assert!(matches!(response, DaemonResponse::Err(_)));
+        assert!(matches!(result, MessageResult::None));
+    }
+}

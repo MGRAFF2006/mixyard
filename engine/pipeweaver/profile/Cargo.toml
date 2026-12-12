@@ -1,0 +1,17 @@
+[package]
+name = "mixyard-engine-profile"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[dependencies]
+pipeweaver-shared = { package = "mixyard-engine-shared", path = "../shared", features = ["serde", "enum-map"] }
+
+serde = { workspace = true }
+
+ulid = { workspace = true }
+enum-map = { workspace = true }

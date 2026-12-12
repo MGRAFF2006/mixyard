@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Mixyard
+Comment=Audio Control and Routing
+Path=/usr/bin
+Exec=/usr/bin/mixyard-daemon
+Icon=mixyard
+Terminal=false
+Categories=Utility
+StartupNotify=false
+X-KDE-StartupNotify=false

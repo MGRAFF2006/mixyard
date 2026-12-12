@@ -133,7 +133,8 @@ NO_CAPABILITIES = {'apply': False, 'mute': False, 'nativeActionDispatch': False}
 
 def assert_unavailable(availability):
     """Audio is not running: either a backend-less build or the Linux session
-    backend before any audio-apply (docs/linux-preview.md, "Status truth").
+    backend before any audio-apply (docs/linux-preview.md, "Status truth", now in
+    tag archive/pre-pipeweaver-2026-12-11/main).
     This harness never applies and has no PipeWire session, so a live shape
     that claims a running or applied backend is a failure here. Mirrors
     availabilityProblem in apps/desktop/src/runtime.ts; retired legacy fields

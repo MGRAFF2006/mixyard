@@ -1,0 +1,51 @@
+/* Mixyard: no web font from Google; the local UI makes no external requests (Inter if installed,
+   else the system fallback in --font-sans). */
+
+:root {
+    --bg: #1b1e29;
+    --panel: #0F151D;
+    --mix-background: linear-gradient(#1C242E, #131A22);
+    --mix-button-background: linear-gradient(#1c272e, #131A22);
+    --mix-button-muted: linear-gradient(rgba(255, 0, 0, 0.2), rgba(255, 0, 0, 0.1));
+
+    /*
+     * Reference for a lot of colours:
+     * Background: https://www.colorhexa.com/293a4f
+     * Lighter Stuff: https://www.colorhexa.com/0f151d
+     *
+     * The 'Monochromatic Color' sections of these pages give some clean brighter / darker colours
+     */
+    --border: 1px solid var(--border-colour);
+    --border-colour: #435e82;
+
+    --border-subtle: 1px solid var(--border-subtle-colour);
+    --border-subtle-colour: #324660;
+
+    --text: #cacaca;
+
+    --cyan: #4fd7ff;
+    --orange: #FC9938;
+    --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
+
+    color-scheme: dark;
+}
+
+body {
+    background-color: var(--bg);
+    font-family: var(--font-sans);
+    color: var(--text);
+    margin: 0;
+    padding: 0;
+}
+
+#app {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-size: 0.8em;
+    user-select: none;
+}
+
+body.dragging {
+    cursor: move !important;
+}

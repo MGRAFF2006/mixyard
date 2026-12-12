@@ -1,0 +1,105 @@
+# Mixyard engine
+
+`engine/pipeweaver/` is Mixyard's Linux audio engine: an independently
+maintained fork of [Pipeweaver](https://github.com/pipeweaver/pipeweaver)
+(MIT), imported with its full history at
+`b9c1559f43918dac0ca4098686ca3c18535f2f6b` as a non-squashed `git subtree`.
+The import commit is unmodified upstream content; every Mixyard change is a
+separate commit on top. Why we forked and what we accepted:
+[foundation decision](../docs/foundation-decision.md). Licenses:
+[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+
+## What is built
+
+| Crate (path) | Package | Notes |
+| --- | --- | --- |
+| `daemon/` | `mixyard-daemon` | PipeWire graph, filters, control API and the embedded web UI (`web/`, built by `build.rs` with `npm ci`) |
+| `client/` | `mixyard-client` | CLI over the local socket, or `--use-http` |
+| `ipc/`, `pipewire/`, `profile/`, `shared/` | `mixyard-engine-*` | Libraries. Dependents alias them to the upstream crate names, so the source keeps `use pipeweaver_*` |
+| `app/` | not built | Upstream's Qt WebEngine wrapper; not a workspace member |
+
+The LV2 plugin host (`lv2` feature) is off by default. Upstream's workflows in
+`engine/pipeweaver/.github/` are history only: GitHub runs workflows from the
+repository root, and Mixyard's checks are in
+[`.github/workflows/linux-audio.yml`](../.github/workflows/linux-audio.yml).
+
+What differs from upstream at runtime:
+
+- **Names:** nodes `mixyard_<name>` ("Mixyard <name>"), filter and
+  microphone-bridge nodes `mixyard.<filter>`, application id
+  `io.mixyard.daemon`, config and logs in `~/.config/mixyard-daemon` and
+  `~/.local/share/mixyard-daemon`.
+- **Control API:** `http://127.0.0.1:6498`, loopback only, with no option to
+  change that. Requests need `Host: 127.0.0.1:6498` (not `localhost`, which
+  can resolve to another program on `::1`) and, if they carry an `Origin`,
+  exactly `http://127.0.0.1:6498`; a repeated `Host` or `Origin` is
+  rejected. Responses forbid framing. The Vite dev
+  server (`npm run dev`) is a different origin, so its commands are rejected:
+  build the UI into the daemon instead.
+- **Local socket:** `$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket`, directory
+  0700 and socket 0600. Daemon and client refuse a runtime directory that is a
+  symlink, belongs to another user or is accessible to others, or that lies
+  below a directory other users can change.
+- **Real devices:** the first-start layout has none; attachments to real
+  devices last for one daemon session (an engine reset keeps them, a daemon
+  restart drops them); the daemon never changes the default sink or source.
+- **Applications:** the daemon does not move application streams. Upstream
+  did so by writing each stream's target into PipeWire's `default` metadata,
+  which WirePlumber remembers across restarts. Choose a Mixyard device as an
+  application's output in your system's sound settings instead. The UI shows
+  application assignments read-only, and the API refuses them.
+- **Default selection:** Mixyard nodes have the lowest `priority.session`, so
+  WirePlumber prefers any other sink or source. With no other device at all,
+  WirePlumber may still fall back to a Mixyard node.
+
+## Build and run
+
+Needs a recent stable Rust (CI uses 1.97.1; older versions are not tested),
+`libpipewire-0.3-dev`, `clang`, `pkg-config` and Node.js 24 with npm.
+
+```sh
+cd engine/pipeweaver
+cargo build --locked --release
+./target/release/mixyard-daemon            # opens http://127.0.0.1:6498
+./target/release/mixyard-client --help
+```
+
+`--background` starts the daemon without opening the browser. Stopping it
+(Ctrl-C or SIGTERM) removes all of its PipeWire nodes and links. The audio
+checks are in [tests/linux-audio](../tests/linux-audio/README.md).
+
+## Upstream changes
+
+We never contribute to Pipeweaver or FrostyCoolSlug/pipewire-rs and never
+contact either project: no issues, pull requests, comments or mentions. Their
+AI policy does not accept AI-written contributions, and Mixyard is developed
+with AI assistance. Reading and cloning their public repositories is fine.
+
+We take selected upstream fixes as cherry-picks, one PR each:
+
+```sh
+# Once per clone: a fetch-only remote.
+git remote add pipeweaver-upstream https://github.com/pipeweaver/pipeweaver.git
+git remote set-url --push pipeweaver-upstream DISABLED
+git fetch --no-tags pipeweaver-upstream
+
+# On a branch from main: apply one upstream commit under engine/pipeweaver/.
+git cherry-pick -x -Xsubtree=engine/pipeweaver <upstream-sha>
+```
+
+Before opening the PR:
+
+- Edit the picked commit message so it cannot act on GitHub: remove `#`
+  from issue numbers (`upstream issue 12`, not `#12`), because `#12` refers
+  to *Mixyard's* issue 12 and `fixes #12` would close it. Do not write
+  `pipeweaver/pipeweaver#12` or link upstream issues or pull requests: that
+  posts a back-reference on their tracker.
+- Keep the `(cherry picked from commit …)` line and the upstream author.
+- Resolve conflicts in favour of the Mixyard changes listed above. The
+  Linux audio workflow must pass on both PipeWire lanes; it runs on every PR.
+
+A full `git subtree pull --prefix=engine/pipeweaver pipeweaver-upstream <ref>`
+(no `--squash`) is possible because the import kept upstream's history, but
+it brings in everything since the last import. Decide that in its own PR.
+The pinned `pipewire-rs` revision (`pipewire/Cargo.toml`) changes only in a
+reviewed PR as well.
