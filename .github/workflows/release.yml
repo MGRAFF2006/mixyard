@@ -4,9 +4,10 @@ name: Release
 # review. Manual dispatch and pull requests that edit this file run the same
 # build and smoke test as a dry run and upload nothing: Mixyard publishes no
 # binaries before a tag (see linux-audio.yml). A tag is refused unless its
-# commit's THIRD_PARTY_NOTICES.md carries the marker
-# `<!-- license-inventory: complete -->`, which the change closing #186 adds;
-# a refused tag is deleted and pushed again on a commit that has it.
+# commit's THIRD_PARTY_NOTICES.md carries the line
+# `<!-- license-inventory: complete -->` (#186) and its version matches
+# Cargo.toml; a refused tag is deleted and pushed again on a fixed commit. The
+# build fails if THIRD_PARTY_LICENSES.md does not match the lockfiles.
 # Tag pushes and manual dispatches then run the nightly matrix (nightly.yml)
 # as the release-candidate gate; the build job tests the root crate and the
 # engine with the release toolchain. Third-party actions are pinned to commit
@@ -43,9 +44,20 @@ jobs:
         persist-credentials: false
     - name: License inventory is complete
       run: |
-        # Fails closed: no marker, or no file, refuses the tag (#186).
-        if ! grep -qF '<!-- license-inventory: complete -->' THIRD_PARTY_NOTICES.md; then
-          echo "::error::THIRD_PARTY_NOTICES.md lacks the license-inventory marker (#186); no binaries are published before it"
+        # Fails closed: no marker line, or no file, refuses the tag (#186). The
+        # marker must be a line of its own, not quoted inside a sentence.
+        if ! grep -qxF '<!-- license-inventory: complete -->' THIRD_PARTY_NOTICES.md; then
+          echo "::error::THIRD_PARTY_NOTICES.md lacks the license-inventory marker line (#186); no binaries are published before it"
+          exit 1
+        fi
+    - name: Tag matches the version
+      env:
+        TAG: ${{ github.ref_name }}
+      run: |
+        # Cheap early check; the build job checks it again with cargo metadata.
+        version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+        if [[ "$TAG" != "v$version" ]]; then
+          echo "::error::Tag $TAG does not match Cargo.toml version v$version"
           exit 1
         fi
 
@@ -118,6 +130,21 @@ jobs:
     - name: Test the engine
       working-directory: engine/pipeweaver
       run: cargo test --locked
+    - name: Install cargo-about
+      env:
+        ABOUT_VERSION: 0.9.3
+        ABOUT_SHA256: 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
+      run: |
+        set -euo pipefail
+        name="cargo-about-$ABOUT_VERSION-x86_64-unknown-linux-musl"
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.gz" \
+          "https://github.com/EmbarkStudios/cargo-about/releases/download/$ABOUT_VERSION/$name.tar.gz"
+        echo "$ABOUT_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+        tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
+        echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+    # The archive's THIRD_PARTY_LICENSES.md must describe exactly what is built.
+    - name: License inventory matches the lockfiles
+      run: scripts/license-inventory.sh --check
     - name: Build engine, client and mixyard CLI
       working-directory: engine/pipeweaver
       run: cargo build --release --locked
@@ -132,7 +159,17 @@ jobs:
         for bin in mixyard mixyard-daemon mixyard-client; do
           cp "engine/pipeweaver/target/release/$bin" "$stage/"
         done
-        cp README.md LICENSE THIRD_PARTY_NOTICES.md CHANGELOG.md "$stage/"
+        # The archive's README is a quick start for the binaries (#187).
+        cp packaging/linux/README.md "$stage/README.md"
+        cp examples/starter.json "$stage/starter.json"
+        cp LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.md CHANGELOG.md "$stage/"
+        # The standard library's notices, from the toolchain that built the binaries.
+        rust_doc="$(rustc --print sysroot)/share/doc/rust"
+        test -f "$rust_doc/COPYRIGHT-library.html"
+        test -d "$rust_doc/licenses"
+        mkdir -p "$stage/rust-std-licenses"
+        cp "$rust_doc/COPYRIGHT-library.html" "$stage/rust-std-licenses/"
+        cp -R "$rust_doc/licenses" "$stage/rust-std-licenses/"
         tar -C dist -czf "dist/$name.tar.gz" "$name"
         (cd dist && sha256sum -- "$name.tar.gz" > SHA256SUMS && cat SHA256SUMS)
         ls -l "$stage" dist
@@ -142,10 +179,23 @@ jobs:
       run: |
         set -euo pipefail
         cd "dist/mixyard-$VERSION-$TARGET"
-        ./mixyard validate ../../examples/config.json
+        ./mixyard validate starter.json
         ./mixyard --help > /dev/null
         ./mixyard-client --help > /dev/null
         ./mixyard-daemon --help > /dev/null
+        # THIRD_PARTY_NOTICES.md lists the system libraries the binaries link; any other
+        # one fails here.
+        for bin in mixyard mixyard-client mixyard-daemon; do
+          libs=$(ldd "$bin" | awk '{print $1}')
+          echo "$bin: $(echo $libs)"
+          for lib in $libs; do
+            case $lib in
+              linux-vdso.so.1 | /lib64/ld-linux-x86-64.so.2 | libc.so.6 | libm.so.6 | libgcc_s.so.1) ;;
+              libpipewire-0.3.so.0) [ "$bin" = mixyard-daemon ] || { echo "::error::$bin links $lib"; exit 1; } ;;
+              *) echo "::error::$bin links $lib, which THIRD_PARTY_NOTICES.md does not list"; exit 1 ;;
+            esac
+          done
+        done
         # No daemon runs here: status must say so, not fail.
         XDG_RUNTIME_DIR="$(mktemp -d)" ./mixyard status --store "$RUNNER_TEMP/smoke-store" > "$RUNNER_TEMP/status.json"
         grep -q '"not-running"' "$RUNNER_TEMP/status.json"
@@ -194,7 +244,7 @@ jobs:
         - No installer, desktop entry or service; start \`mixyard-daemon\` yourself.
         - No Windows, macOS or mobile builds.
 
-        Verify downloads against \`SHA256SUMS\`. Changes are listed in [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md). Licenses: THIRD_PARTY_NOTICES.md in the archive.
+        Verify downloads against \`SHA256SUMS\`. Changes are listed in [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md). Licenses: THIRD_PARTY_NOTICES.md and THIRD_PARTY_LICENSES.md in the archive.
         EOF
         # A re-run refreshes the assets of its own draft; never touch a published release.
         # Only "release not found" leads to creation; any other lookup failure

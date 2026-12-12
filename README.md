@@ -129,6 +129,9 @@ Changes are listed in the [changelog](CHANGELOG.md).
 ## License
 
 MIT. See [LICENSE](LICENSE). The engine is based on Pipeweaver (including
-code and images it reuses from GoXLR Utility) and uses a fork of the
+code and an image it reuses from GoXLR Utility) and uses a fork of the
 pipewire-rs bindings, all under their own MIT licences; see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Every Rust crate and npm
+package in the binaries is listed with its license in
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md), which
+`scripts/license-inventory.sh` generates and CI checks.

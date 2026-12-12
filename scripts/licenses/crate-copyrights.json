@@ -1,0 +1,31 @@
+{
+  "_comment": "Reviewed copyright notices for crates under a generic license text whose package carries none (#186). Keyed by name and version: a version change makes the entry unused, which fails the inventory until the notice is reviewed again. Each line was read from the upstream license file at the given URL.",
+  "alloc-stdlib 0.2.2": {
+    "copyright": ["Copyright (c) 2016 Dropbox, Inc."],
+    "source": "https://github.com/dropbox/rust-alloc-no-stdlib/blob/3b341ccfa783a136449eef7dcf4f818f81c077f1/LICENSE"
+  },
+  "brotli 8.0.2": {
+    "copyright": ["Copyright (c) 2016 Dropbox, Inc."],
+    "source": "https://github.com/dropbox/rust-brotli/blob/769efcbca153bfc4737f1986459da5d9d23368b8/LICENSE.BSD-3-Clause"
+  },
+  "cookie-factory 0.3.3": {
+    "copyright": ["Copyright (c) 2017-2023 Geoffroy Couprie"],
+    "source": "https://github.com/rust-bakery/cookie-factory/blob/d36b805dbd7dd65f2df947235c5bcc573afe2c76/LICENSES/MIT.txt"
+  },
+  "impl-more 0.3.1": {
+    "copyright": ["Copyright (c) 2022-NOW Rob Ede"],
+    "source": "https://github.com/robjtede/impl-more/blob/8feb6e952d710665ffa408214aabbf8f6f25bb5d/LICENSE-MIT"
+  },
+  "include_dir 0.7.4": {
+    "copyright": ["Copyright (c) 2017 Michael Bryan"],
+    "source": "https://github.com/Michael-F-Bryan/include_dir/blob/d742c6fffce99ee89da91b934e7ce6fb2a82680c/LICENSE"
+  },
+  "include_dir_macros 0.7.4": {
+    "copyright": ["Copyright (c) 2017 Michael Bryan"],
+    "source": "https://github.com/Michael-F-Bryan/include_dir/blob/d742c6fffce99ee89da91b934e7ce6fb2a82680c/LICENSE"
+  },
+  "realfft 3.5.0": {
+    "copyright": ["Copyright (c) 2020 Henrik Enquist and RealFFT contributors"],
+    "source": "https://github.com/HEnquist/realfft/blob/9fdcf59c60c7ecacbf75774d378a068811a2e6ea/LICENSE"
+  }
+}
