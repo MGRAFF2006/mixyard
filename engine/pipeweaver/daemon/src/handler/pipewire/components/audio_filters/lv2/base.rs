@@ -913,26 +913,6 @@ impl LV2PluginBase {
         }
     }
 
-    /// Set a control port by direct port index with type conversion and validation
-    /// Looks up port metadata internally for validation
-    #[inline]
-    pub fn set_control_by_index_typed<T: ControlConvert + Debug>(&mut self, id: u32, value: T) {
-        let idx = id as usize;
-        if idx >= self.control_ports.len() {
-            return;
-        }
-
-        // Set the value (with rounding/clamping as needed) directly into our control_values
-        if let Some(port) = &self.control_ports[idx] {
-            let mut vf = value.to_f32();
-            if port.is_integer {
-                vf = vf.round();
-            }
-            vf = vf.max(port.min).min(port.max);
-            self.control_values[idx] = vf;
-        }
-    }
-
     /// Set a control port using a typed value with warning logging and callback.
     #[allow(unused)]
     pub fn set_typed_prop<T, F>(&mut self, symbol: &str, value: T, update: F)

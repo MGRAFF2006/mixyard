@@ -157,7 +157,8 @@ impl FilterHandler for GenericLV2Filter {
                 bail!("Unsupported FilterValue variant for port {}", symbol);
             }
         };
-        // As LV2PluginBase::set_control_by_index_typed rounds and clamps.
+        // Integers are rounded and every value clamped, as upstream did when it wrote the plugin
+        // directly.
         let value = if is_integer { value.round() } else { value };
         self.values[port_index as usize].store(value.max(min).min(max));
         Ok(symbol.clone())
@@ -200,8 +201,18 @@ impl GenericLV2Filter {
             property_to_port.push(port_idx);
         }
 
-        let values: Arc<[AtomicF32]> = (0..plugin.control_ports.len() as u32)
-            .map(|port| AtomicF32::new(plugin.get_control_by_index(port).unwrap_or(0.0)))
+        // Each control port starts at the plugin's current value, else its declared default.
+        let values: Arc<[AtomicF32]> = plugin
+            .control_ports
+            .iter()
+            .enumerate()
+            .map(|(port, info)| {
+                let value = plugin
+                    .get_control_by_index(port as u32)
+                    .or(info.as_ref().map(|info| info.default))
+                    .unwrap_or(0.0);
+                AtomicF32::new(value)
+            })
             .collect();
         let control_inputs = plugin
             .control_ports
