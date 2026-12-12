@@ -52,7 +52,8 @@ version=$("$CARGO_ABOUT" --version 2> /dev/null | awk '{print $2}') ||
 # that is not source code, and every file that Rust code outside tests/ includes with
 # include_bytes!, or with include_str! unless it is code or JSON or TOML configuration.
 # An include macro whose argument is not a plain string literal fails: its file cannot
-# be checked. The rest of the Vite output, which the daemon embeds with include_dir!,
+# be checked. Lines that are only a // comment (doc examples) are skipped; a macro
+# anywhere else counts, so a false match fails rather than hides a file. The rest of the Vite output, which the daemon embeds with include_dir!,
 # is covered by the npm inventory. Paths are relative to engine/pipeweaver, or to the
 # repository for files outside it.
 shipped_assets() {
@@ -65,7 +66,8 @@ shipped_assets() {
   # shellcheck disable=SC2016 # Perl code, not shell.
   (cd "$ROOT" && find src engine/pipeweaver -name '*.rs' -not -path '*/target/*' \
     -not -path '*/node_modules/*' -not -path '*/tests/*' -print0 |
-    xargs -0 perl -0777 -ne 'while (/include_(bytes|str)!\s*\(\s*("([^"\\]+)")?/g) {
+    xargs -0 perl -0777 -ne 's{^[ \t]*//.*$}{}mg;
+    while (/include_(bytes|str)!\s*\(\s*("([^"\\]+)")?/g) {
       my ($m, $t) = ($1, $3);
       if (!defined $t) { print "UNSUPPORTED $ARGV\n"; next; }
       next if $m eq "str" && $t =~ /\.(rs|json|toml)$/;

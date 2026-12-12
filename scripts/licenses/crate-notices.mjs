@@ -13,10 +13,17 @@
 // that no crate uses fails too, so a version change forces a new review. Every
 // NOTICE file of any listed crate is printed as well (Apache-2.0 section 4(d)).
 //
+// Vendored crates (path dependencies outside the workspace, such as a patched copy
+// under engine/pipeweaver/vendor/) have publish = false, so cargo-about's private
+// ignore drops them. They are listed here instead, with their license, copying and
+// authors files verbatim, their MIXYARD.md describing Mixyard's changes, and their
+// NOTICE files. One fails without an accepted license (about.toml), a license file
+// with a real copyright line, or a MIXYARD.md.
+//
 // Usage: node crate-notices.mjs CARGO_ABOUT_OUTPUT.md ENGINE_CARGO_TOML
 // Needs the crates fetched (cargo fetch --locked).
 import { readFileSync, readdirSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 
 const [aboutOutput, manifest] = process.argv.slice(2);
@@ -137,7 +144,42 @@ for (const key of Object.keys(reviewed)) {
   }
 }
 
+// Path dependencies that are not workspace members: vendored copies of third-party crates.
+const repo = resolve(dirname(manifest), "..", "..");
+const members = new Set(metadata.workspace_members);
+const vendored = metadata.packages
+  .filter((p) => p.source === null && !members.has(p.id))
+  .sort((a, b) => a.name.localeCompare(b.name));
+const aboutToml = readFileSync(new URL("about.toml", import.meta.url), "utf8");
+const accepted = new Set(
+  [...aboutToml.match(/^accepted = \[([^\]]*)\]/m)[1].matchAll(/^\s*"([^"]+)"/gm)].map((m) => m[1]),
+);
+out.push("## Vendored crates, modified by Mixyard", "");
+if (vendored.length === 0) {
+  out.push("None.", "");
+}
+for (const pkg of vendored) {
+  const dir = dirname(pkg.manifest_path);
+  const where = relative(repo, dir);
+  const own = files(dir, /^(licen[cs]e|copying|copyright|notice|authors)/i);
+  const changes = files(dir, /^MIXYARD\.md$/);
+  if (!accepted.has(pkg.license)) problems.push(`${where}: license "${pkg.license}" is not accepted in about.toml`);
+  if (!own.some((t) => realCopyright(t.text))) problems.push(`${where}: no license file with a copyright line`);
+  if (changes.length === 0) problems.push(`${where}: no MIXYARD.md describing Mixyard's changes`);
+  out.push(`### ${pkg.name} ${pkg.version} (\`${where}\`)`, "");
+  out.push(
+    `A modified copy of ${pkg.name} ${pkg.version} (${pkg.repository ?? `https://crates.io/crates/${pkg.name}`}),`,
+    `under ${pkg.license}. \`${where}/MIXYARD.md\` describes the changes; the copy`,
+    "is in Mixyard's source repository.",
+    "",
+  );
+  for (const t of own) out.push(`\`${t.file}\`:`, "", "```text", t.text, "```", "");
+}
+
 const notices = [];
+for (const pkg of vendored) {
+  for (const t of files(dirname(pkg.manifest_path), /^notice/i)) notices.push({ crate: `${pkg.name} ${pkg.version}`, ...t });
+}
 for (const crate of [...all].sort()) {
   const pkg = lookup(crate);
   if (!pkg) continue;
