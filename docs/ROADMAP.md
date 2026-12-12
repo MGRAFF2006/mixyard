@@ -78,6 +78,8 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       a virtual output relinks its devices (#153, item 2). Consent and arming
       govern the links Mixyard makes; a link another program makes to a real
       device is a foreign link (next item).
+- [ ] Links to real devices are verified against the actual endpoints (#163);
+      release blocker for the 0.1 preview.
 - [x] Foreign links (links another PipeWire client made that touch a
       Mixyard node). A foreign link that closes a feedback loop is removed:
       one whose input node reaches its output node again through the graph's
