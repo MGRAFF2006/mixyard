@@ -26,12 +26,14 @@ session manager, which is the default on current GNOME and KDE desktops.
 Other distributions with PipeWire 1.0.5 or newer and WirePlumber should work
 but are unverified. PulseAudio-only and JACK-only systems are not supported.
 "Guide followed" means the commands in this guide were run in order on a
-fresh machine without sound hardware: installing the build tools, the build,
+fresh machine without sound hardware (with a copy of the source tree in
+place of `git clone`): installing the build tools, the build,
 the daemon, the first setup with fake devices standing in for a microphone
 and headphones (the audio measured at the expected levels), and stopping. On
 Ubuntu that ran in the user's own systemd PipeWire session, with the service,
 the restart, troubleshooting cases and uninstalling as well; on Debian and
-Fedora in a headless session in a container, which has no systemd service.
+Fedora in a headless session in a container, which has no systemd service, so
+`install` and `uninstall` were checked on Ubuntu only.
 No real desktop or sound card has been used yet; see
 [Known limitations](#known-limitations).
 
@@ -287,13 +289,15 @@ session until you ask for it.
 ## Default devices
 
 Mixyard never sets your default input or output, and its devices have the
-lowest priority, so WirePlumber always prefers a real device. One exception:
-while no other output exists at all (headphones unplugged on a computer with
-no other sound card, or a machine with only PipeWire's "Dummy Output"),
-WirePlumber falls back to a Mixyard device as the default output, and to its
-monitor as the default input, until a real device is back. Applications that
-follow the default then play into Mixyard. Mixyard saves no default, and your
-real device wins again as soon as it returns.
+lowest priority, so with its default policy WirePlumber prefers a real
+device. The choice is WirePlumber's, though, and depends on its version and
+configuration. In the tested sessions, while no other output existed at all
+(as with headphones unplugged on a computer with no other sound card, or a
+machine with only PipeWire's "Dummy Output"), WirePlumber fell back to a
+Mixyard device as the default output, and to its monitor as the default
+input, until a real device was back. Applications that follow the default
+then play into Mixyard. Mixyard saves no default; check your sound settings
+if the default looks wrong.
 
 ## Stop and uninstall
 
@@ -302,14 +306,21 @@ real device wins again as soon as it returns.
   next session; `systemctl --user disable mixyard-daemon` stops that).
   Stopping removes every device and link Mixyard created; applications that
   played into a Mixyard device move to your default output.
+- **Start on login**: the service starts Mixyard with your session. The UI's
+  "start on login" setting writes a desktop autostart entry
+  (`~/.config/autostart/io.mixyard.daemon.desktop`) that does the same;
+  `scripts/preview.sh install` removes it, so leave that setting off while the
+  service is installed, or the two race at login.
 - **Uninstall**: `scripts/preview.sh uninstall` stops the daemon, removes the
-  service, the binaries in `~/.local/bin` and the login autostart entry that
-  the UI's settings can create (`~/.config/autostart/io.mixyard.daemon.desktop`),
-  and keeps your settings, profiles and logs. `scripts/preview.sh uninstall
-  --purge` deletes those too: `~/.config/mixyard-daemon`,
-  `~/.local/share/mixyard-daemon` (logs), `~/.local/share/mixyard` (profiles)
-  and Mixyard's runtime directory. Nothing else is touched. The build stays
-  in the checkout; `cargo clean` in `engine/pipeweaver` removes it.
+  service, the binaries in `~/.local/bin` and the login autostart entry, and
+  keeps your settings, profiles and logs. It deletes nothing while a
+  `mixyard-daemon` still runs. `scripts/preview.sh uninstall --purge` deletes
+  those too: `~/.config/mixyard-daemon`, `~/.local/share/mixyard-daemon`
+  (logs), `~/.local/share/mixyard/profiles` and Mixyard's runtime directory.
+  Nothing else is touched. The paths follow `XDG_CONFIG_HOME` and
+  `XDG_DATA_HOME` when you set them; set them the same in your shell and your
+  desktop session. The build stays in the checkout; `cargo clean` in
+  `engine/pipeweaver` removes it.
 
 WirePlumber may still remember choices you made for Mixyard devices (an
 application you pointed at Mixyard music, say); with the devices gone it uses
@@ -317,8 +328,8 @@ your defaults instead.
 
 ## Troubleshooting
 
-**`scripts/preview.sh` says another program listens on port 6498.** The UI
-port is fixed. Find the program with `ss -ltnp 'sport = :6498'`. If it is
+**`scripts/preview.sh` says another program listens on 127.0.0.1:6498.** The
+UI address is fixed. Find the program with `ss -ltnp 'sport = :6498'`. If it is
 another `mixyard-daemon`, stop it with `mixyard stop`. (Started directly, the
 daemon fails with `Error: channel closed` in this case; its log names the
 port.)
@@ -336,9 +347,11 @@ means nothing listens on the daemon's socket
 crashed and left the socket file behind. That stale file does no harm; the
 next `mixyard-daemon` start removes it by itself, so start the daemon again
 (the service restarts after a crash on its own). `unreachable` means the
-daemon runs but its audio engine is not up: it is starting or resetting, so
-wait a few seconds and ask again, or PipeWire is not running (previous item). If
-it stays so, check `pgrep -a mixyard-daemon` and the log.
+daemon could not be asked: most often it runs but its audio engine is not up
+(it is starting or resetting, so wait a few seconds and ask again, or
+PipeWire is not running, previous item), but also when `XDG_RUNTIME_DIR` is
+not set or the socket does not answer. `daemon.message` in the output says
+which. If it stays so, check `pgrep -a mixyard-daemon` and the log.
 
 **A second `mixyard-daemon` exits at once.** One already runs; the second asks
 it to open its UI and exits. Use `mixyard stop` first.
@@ -347,16 +360,18 @@ it to open its UI and exits. Use `mixyard stop` first.
 or feeds a recording input; look at `mixyard apply --dry-run` and add
 `--reviewed`.
 
-**A device is `missing` or `not-attached` in `mixyard status`.** `missing`:
-no PipeWire node has the `node.name` from your profile; check the spelling
-with `wpctl inspect` (some USB devices change their name on another port).
-`not-attached`: the device was not there when you ran `apply` (`apply` lists
-it under `blocked`). Mixyard does not attach a device that appears later by
-itself: plug it in and run `mixyard apply --reviewed` again (without a file it
-re-applies your profile). Once in testing, a daemon that had just started
-listed a device that was plugged in as `missing` until it was restarted; if
-that happens, run `systemctl --user restart mixyard-daemon` (or stop and start
-it) and apply again.
+**A device is `missing` or `not-attached` in `mixyard status`.** `missing`
+(listed under `blocked` as `missing-device`): PipeWire has no node with the
+`node.name` from your profile. It is unplugged, or the name is misspelled;
+check it with `wpctl inspect` (some USB devices change their name on another
+port). Mixyard does not attach a device that appears later by itself: plug
+it in and run `mixyard apply --reviewed` again (without a file it re-applies
+your profile). `not-attached`: the device is there but not attached yet, as
+after every daemon start (see [After a restart](#after-a-restart)); `mixyard
+apply --reviewed` attaches it. Once in testing, a daemon that had just
+started listed a device that was plugged in as `missing` until it was
+restarted; if that happens, run `systemctl --user restart mixyard-daemon`
+(or stop and start it) and apply again.
 
 **You hear nothing.** Check `mixyard status`: devices must be `active` (grant
 consent, arm outputs), and the application must play into a Mixyard input

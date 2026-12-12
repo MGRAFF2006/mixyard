@@ -21,11 +21,8 @@ BINARIES=(mixyard-daemon mixyard mixyard-client)
 UI_URL=http://127.0.0.1:6498
 UI_PORT=6498
 
-INSTALL_DIR=$HOME/.local/bin
-CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}
-DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
 UNIT_NAME="mixyard-daemon.service"
-UNIT_FILE=$CONFIG_HOME/systemd/user/$UNIT_NAME
+UNIT_MARK="# Installed by Mixyard's scripts/preview.sh"
 
 # Minimum versions. PipeWire 1.0.5 is Ubuntu 24.04's and the oldest the audio suite
 # tests. Rust: the newest `rust-version` among the locked dependencies (CI builds
@@ -40,6 +37,20 @@ die() {
   printf 'preview.sh: %s\n' "$*" >&2
   exit 1
 }
+
+# The XDG base directories, as Mixyard resolves them. A relative value is invalid
+# (XDG spec); refuse it rather than guess which directory it means.
+[[ ${HOME:-} == /* ]] || die "HOME must be set to an absolute path"
+for var in XDG_CONFIG_HOME XDG_DATA_HOME; do
+  value=${!var:-}
+  [ -z "$value" ] || [[ $value == /* ]] ||
+    die "$var=$value is not an absolute path; set it to one or unset it"
+done
+INSTALL_DIR=$HOME/.local/bin
+CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}
+DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
+AUTOSTART_FILES=("$CONFIG_HOME/autostart/io.mixyard.daemon.desktop"
+  "$CONFIG_HOME/autostart/io.mixyard.daemon.mixyard.desktop")
 
 # version_ge A B: version A is at least B (numeric dotted versions).
 version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]; }
@@ -149,32 +160,65 @@ cmd_build() {
   check_build_tools
   report "build tools"
   say "Building in $ENGINE (the first build takes a few minutes)..."
-  (cd "$ENGINE" && cargo build --locked --release --bin mixyard-daemon --bin mixyard --bin mixyard-client)
+  # The target directory is fixed so the binaries used below are the ones just built,
+  # whatever CARGO_TARGET_DIR or a cross-compile target in the environment says.
+  (cd "$ENGINE" && env -u CARGO_BUILD_TARGET cargo build --locked --release \
+    --target-dir "$ENGINE/target" --bin mixyard-daemon --bin mixyard --bin mixyard-client)
   local bin
   for bin in "${BINARIES[@]}"; do [ -x "$BUILD_DIR/$bin" ] || die "build did not produce $BUILD_DIR/$bin"; done
   say "Built: ${BINARIES[*]} in $BUILD_DIR"
 }
 
-# daemon_running MIXYARD_BIN: the daemon answers on its local socket. The output is
-# read whole: `grep -q` on a pipe would close it early and fail `mixyard` (pipefail).
+# daemon_running MIXYARD_BIN: the daemon answers on its local socket with its audio
+# engine up. An empty store keeps the answer independent of the user's profiles. The
+# output is read whole: `grep -q` on a pipe would close it early and fail `mixyard`
+# (pipefail).
 daemon_running() {
-  local status
-  status=$("$1" status 2> /dev/null) || return 1
-  [[ $status == *'"running": true'* ]]
+  local status store rc=0
+  store=$(mktemp -d) || return 1
+  status=$("$1" status --store "$store" 2> /dev/null) || rc=1
+  rm -rf -- "$store"
+  [ $rc = 0 ] && [[ $status == *'"running": true'* ]]
 }
 
-port_in_use() {
-  command -v ss > /dev/null || return 1
-  [ -n "$(ss -Hltn "sport = :$UI_PORT" 2> /dev/null)" ]
-}
+# daemon_alive: a mixyard-daemon process of this user exists, whether or not its
+# audio engine is up or it answers.
+daemon_alive() { pgrep -u "$(id -u)" -x mixyard-daemon > /dev/null 2>&1; }
+
+# port_in_use: something accepts connections on the UI's address, which the daemon
+# needs to bind.
+port_in_use() { timeout 2 bash -c "exec 3<> /dev/tcp/127.0.0.1/$UI_PORT" 2> /dev/null; }
 
 refuse_if_running() {
-  if daemon_running "$BUILD_DIR/mixyard"; then
-    die "a Mixyard daemon is already running. Stop it first: 'mixyard stop', or 'systemctl --user stop $UNIT_NAME' if you installed the service"
+  if daemon_alive; then
+    die "a Mixyard daemon is already running ($(pgrep -u "$(id -u)" -x mixyard-daemon | tr '\n' ' ')). Stop it first: 'mixyard stop', or 'systemctl --user stop $UNIT_NAME' if you installed the service"
   fi
   if port_in_use; then
-    die "another program listens on port $UI_PORT. Find it with: ss -ltnp 'sport = :$UI_PORT'"
+    die "another program listens on 127.0.0.1:$UI_PORT. Find it with: ss -ltnp 'sport = :$UI_PORT'"
   fi
+}
+
+# unit_file: where the systemd user manager looks for units (its own XDG_CONFIG_HOME,
+# which can differ from this shell's).
+unit_file() {
+  local env config home
+  env=$(systemctl --user show-environment 2> /dev/null) || env=""
+  config=$(sed -n 's/^XDG_CONFIG_HOME=//p' <<< "$env")
+  home=$(sed -n 's/^HOME=//p' <<< "$env")
+  [[ $home == /* ]] || home=$HOME
+  [[ $config == /* ]] || config=$home/.config
+  printf '%s\n' "$config/systemd/user/$UNIT_NAME"
+}
+
+# remove_autostart: delete the login autostart entry the UI's "start on login" writes.
+remove_autostart() {
+  local path
+  for path in "${AUTOSTART_FILES[@]}"; do
+    if [ -e "$path" ]; then
+      rm -f -- "$path"
+      say "Removed $path"
+    fi
+  done
 }
 
 cmd_run() {
@@ -199,38 +243,52 @@ cmd_install() {
   if ! systemctl --user is-active --quiet "$UNIT_NAME"; then
     refuse_if_running
   fi
+  local unit
+  unit=$(unit_file)
+  if [ -e "$unit" ] && ! grep -qF "$UNIT_MARK" "$unit"; then
+    die "$unit exists and was not written by this script; remove it yourself first"
+  fi
+  # systemd reads ExecStart with its own quoting and specifiers.
+  case $INSTALL_DIR in *[\"\\\$%]* | *$'\n'*)
+    die "cannot write a service for $INSTALL_DIR: the path contains a quote, backslash, \$ or %" ;;
+  esac
 
-  mkdir -p "$INSTALL_DIR" "$(dirname "$UNIT_FILE")"
+  mkdir -p "$INSTALL_DIR" "$(dirname "$unit")"
   local bin
   for bin in "${BINARIES[@]}"; do
     install -m 0755 "$BUILD_DIR/$bin" "$INSTALL_DIR/$bin"
   done
-  cat > "$UNIT_FILE" << EOF
-# Installed by Mixyard's scripts/preview.sh; 'scripts/preview.sh uninstall' removes it.
+  # The service replaces the UI's "start on login" entry; both would race at login.
+  remove_autostart
+  cat > "$unit.tmp" << EOF
+$UNIT_MARK; 'scripts/preview.sh uninstall' removes it.
 [Unit]
 Description=Mixyard audio routing daemon (Linux preview)
 Documentation=https://github.com/MGRAFF2006/mixyard/blob/main/docs/install-linux.md
 After=pipewire.service wireplumber.service
 
 [Service]
-ExecStart=$INSTALL_DIR/mixyard-daemon --background
+ExecStart="$INSTALL_DIR/mixyard-daemon" --background
 Restart=on-failure
 RestartSec=5
 
 [Install]
 WantedBy=default.target
 EOF
+  mv -f -- "$unit.tmp" "$unit"
   systemctl --user daemon-reload
   systemctl --user enable "$UNIT_NAME"
   # A reinstall replaces the binary the running service uses.
   systemctl --user restart "$UNIT_NAME"
 
-  local _
+  # Up means: the service's own process lives and the daemon answers with its engine up.
+  local _ pid=0
   for _ in $(seq 60); do
-    daemon_running "$INSTALL_DIR/mixyard" && break
+    pid=$(systemctl --user show -p MainPID --value "$UNIT_NAME")
+    [ "${pid:-0}" != 0 ] && daemon_running "$INSTALL_DIR/mixyard" && break
     sleep 0.5
   done
-  daemon_running "$INSTALL_DIR/mixyard" ||
+  { [ "${pid:-0}" != 0 ] && systemctl --user is-active --quiet "$UNIT_NAME" && daemon_running "$INSTALL_DIR/mixyard"; } ||
     die "the service did not come up. See: journalctl --user -u $UNIT_NAME -n 50"
   say ""
   say "Installed ${BINARIES[*]} in $INSTALL_DIR and started $UNIT_NAME (it starts with your session)."
@@ -240,48 +298,57 @@ EOF
 
 cmd_uninstall() {
   local purge=0
-  case "${1:-}" in
-    "") ;;
-    --purge) purge=1 ;;
-    *) die "unknown option for uninstall: $1 (only --purge)" ;;
+  case "$#:${1:-}" in
+    0:) ;;
+    1:--purge) purge=1 ;;
+    *) die "usage: scripts/preview.sh uninstall [--purge]" ;;
   esac
 
-  if [ -f "$UNIT_FILE" ]; then
-    systemctl --user disable --now "$UNIT_NAME" 2> /dev/null || true
-    rm -f "$UNIT_FILE"
-    systemctl --user daemon-reload 2> /dev/null || true
-    say "Removed $UNIT_NAME"
+  local unit=""
+  command -v systemctl > /dev/null && unit=$(unit_file)
+  if [ -n "$unit" ] && [ -f "$unit" ]; then
+    grep -qF "$UNIT_MARK" "$unit" || die "$unit was not written by this script; remove it yourself"
+    systemctl --user disable --now "$UNIT_NAME" || die "could not stop $UNIT_NAME; see systemctl --user status $UNIT_NAME"
+    rm -f -- "$unit"
+    systemctl --user daemon-reload
+    say "Removed $unit"
   fi
-  # A daemon started by hand (scripts/preview.sh run) is stopped too.
+  # A daemon started by hand (scripts/preview.sh run) is stopped too. `mixyard stop` is
+  # a no-op when nothing listens.
   local bin mixyard=""
   for bin in "$INSTALL_DIR/mixyard" "$BUILD_DIR/mixyard"; do
     [ -x "$bin" ] && { mixyard=$bin; break; }
   done
-  if [ -n "$mixyard" ] && daemon_running "$mixyard"; then
-    "$mixyard" stop > /dev/null && say "Stopped the running Mixyard daemon"
+  if daemon_alive; then
+    [ -n "$mixyard" ] || die "a mixyard-daemon runs, but no mixyard command is here to stop it; stop it yourself and run this again"
+    "$mixyard" stop > /dev/null || true
   fi
   # `mixyard stop` returns once the socket is gone; the daemon may still be saving its
-  # profile then, which would recreate a directory that --purge deletes.
+  # profile then. Nothing is deleted while it lives.
   local _
   for _ in $(seq 80); do
-    pgrep -u "$(id -u)" -x mixyard-daemon > /dev/null 2>&1 || break
+    daemon_alive || break
     sleep 0.5
   done
+  if daemon_alive; then
+    die "mixyard-daemon ($(pgrep -u "$(id -u)" -x mixyard-daemon | tr '\n' ' ')) is still running; nothing was deleted. Stop it ('mixyard stop', or kill it) and run this again"
+  fi
+  say "No Mixyard daemon is running"
   # Everything that starts Mixyard goes: the binaries, and the login autostart entry
   # that the UI's "start on login" setting writes.
   local path
-  for path in "$INSTALL_DIR/mixyard-daemon" "$INSTALL_DIR/mixyard" "$INSTALL_DIR/mixyard-client" \
-    "$CONFIG_HOME/autostart/io.mixyard.daemon.desktop" "$CONFIG_HOME/autostart/io.mixyard.daemon.mixyard.desktop"; do
+  for path in "$INSTALL_DIR/mixyard-daemon" "$INSTALL_DIR/mixyard" "$INSTALL_DIR/mixyard-client"; do
     if [ -e "$path" ]; then
       rm -f -- "$path"
       say "Removed $path"
     fi
   done
+  remove_autostart
 
   # Mixyard's own directories only: the daemon's settings and profile, its logs, the
   # mixyard profile store and the runtime directory.
-  local dirs=("$CONFIG_HOME/mixyard-daemon" "$DATA_HOME/mixyard-daemon" "$DATA_HOME/mixyard")
-  [ -n "${XDG_RUNTIME_DIR:-}" ] && dirs+=("$XDG_RUNTIME_DIR/mixyard-daemon")
+  local dirs=("$CONFIG_HOME/mixyard-daemon" "$DATA_HOME/mixyard-daemon" "$DATA_HOME/mixyard/profiles")
+  [[ ${XDG_RUNTIME_DIR:-} == /* ]] && dirs+=("$XDG_RUNTIME_DIR/mixyard-daemon")
   if [ $purge = 1 ]; then
     for path in "${dirs[@]}"; do
       if [ -e "$path" ]; then
@@ -289,6 +356,8 @@ cmd_uninstall() {
         say "Deleted $path"
       fi
     done
+    # The store's parent goes only if nothing else is in it.
+    rmdir -- "$DATA_HOME/mixyard" 2> /dev/null || true
   else
     for path in "${dirs[@]}"; do
       if [ -e "$path" ]; then say "Kept $path"; fi
@@ -300,12 +369,17 @@ cmd_uninstall() {
 
 usage() { sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
-case "${1:-}" in
+command=${1:-}
+[ $# -gt 0 ] && shift
+case "$command" in
+  check | build | run | install) [ $# -eq 0 ] || die "'$command' takes no options" ;;
+esac
+case "$command" in
   check) cmd_check ;;
   build) cmd_build ;;
   run) cmd_run ;;
   install) cmd_install ;;
-  uninstall) cmd_uninstall "${2:-}" ;;
+  uninstall) cmd_uninstall "$@" ;;
   -h | --help | help) usage ;;
   *)
     usage >&2
