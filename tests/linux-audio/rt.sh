@@ -243,43 +243,36 @@ rt_cases() {
   # so the callback must take it often to run into it. At CI's quantum (2048)
   # it rarely does; at 64 it does many times a second. The audit judges this
   # window alone, since a non-real-time runner may drop audio at 64 frames.
-  # A probe filter (a unity gain) lives exactly as long as the window, the
-  # edits inside it: the shortest and longest cycle it logs when removed show
-  # every cycle ran at 64 frames, and its cycle count that it ran throughout.
+  # A probe filter (a unity gain) spans the window: added just before the
+  # edits, removed just after. The shortest and longest cycle it logs when
+  # removed show every cycle ran at 64 frames, and its cycle count that it
+  # ran through the edits (see pwh probe-bound).
   pw-metadata -n settings 0 clock.force-quantum 64 > /dev/null
   sleep 1
-  local probe_from probe_until edit_from edit_until outside under
+  local probe_from probe_until
   probe_from=$(pwh now)
   probe=$(rt_add_filter "$fx" Gain) || fail "could not add the probe filter to Fx"
   since=$(pwh now)
   check "the parameter edits at quantum 64 ran back to back, at least $RT_MIN_EDIT_RATE values/s every second" \
     rt_hammer hammer-q64 "$RT_CONTENTION_SECONDS" --max-overrun 0.5
+  # RemoveFilter replies once the filter is closed; its close line, logged
+  # after the disconnect, must be there: no cycle runs after it.
   rt_command "{\"Pipewire\":{\"RemoveFilter\":\"$probe\"}}" || fail "could not remove the probe filter"
-  # The close line is logged after the disconnect: no cycle runs after it.
-  for i in $(seq 50); do
-    [ -n "$(rt_cycles "$probe")" ] && break
-    sleep 0.1
-  done
   probe_until=$(pwh now)
+  [ -n "$(rt_cycles "$probe")" ] || fail "the probe filter logged no close line after its removal"
   check "no lock wait, wake or allocation on the data thread under edits at a 64-frame quantum" \
     rt_audit_check contention --since "$since" --min-alive $((RT_CONTENTION_SECONDS / 2))
   pw-metadata -n settings 0 clock.force-quantum "${MIXYARD_PW_QUANTUM:-0}" > /dev/null
   sleep 0.5
   check "every cycle of the probe ran at a 64-frame quantum (frames $(rt_frames "$probe" | tr ' ' '-'))" \
     test "$(rt_frames "$probe")" = "64 64"
-  # The probe lived within [probe_from, probe_until], the edits ran within
-  # [edit_from, edit_until] (the hammer's first request to its last reply).
-  # At 64 frames a callback runs at most RATE/64 times a second, so at most
-  # `outside` of its cycles fell outside the edits; the rest, `under`, must be
-  # at least 3/4 of what a 64-frame quantum gives during the edits.
-  edit_from=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["start_ns"])' "$CASE_OUT/hammer-q64.json")
-  edit_until=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["last_reply_ns"])' "$CASE_OUT/hammer-q64.json")
+  # The probe lived within [probe_from, probe_until], the edits within the
+  # hammer's first request and last reply; probe-bound counts the cycles
+  # that must have run during the edits.
   cycles=$(rt_cycles "$probe")
-  outside=$((((probe_until - probe_from) - (edit_until - edit_from)) / 1000000 * RATE / 64 / 1000 + 1))
-  under=$((${cycles:-0} - outside))
-  min_cycles=$(((edit_until - edit_from) / 1000000 * RATE / 64 / 1000 * 3 / 4))
-  check "the callbacks ran at a 64-frame quantum through the edits: at least $under of the probe's ${cycles:-no} cycles fell in them, at least $min_cycles" \
-    test "$under" -ge "$min_cycles"
+  check "the callbacks ran at a 64-frame quantum through the edits: the probe's $cycles cycles leave at least 3/4 of a 64-frame quantum's inside them" \
+    pwh_ok probe-bound probe-bound --hammer "$CASE_OUT/hammer-q64.json" --cycles "$cycles" \
+    --from-ns "$probe_from" --until-ns "$probe_until" --rate "$RATE"
   kill "$play"; wait "$play" 2> /dev/null || true
   cli node edit FxOut remove
   cli node edit Fx remove

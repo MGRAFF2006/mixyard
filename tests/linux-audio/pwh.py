@@ -1477,8 +1477,10 @@ def cmd_hammer(args):
     once the daemon applied the batch), with at least --min-filter-requests
     replies for every filter in every whole second, so one stalled filter
     shows. No request starts after the deadline; with --max-overrun the last
-    reply must come within that many seconds of it. start_ns and
-    last_reply_ns (CLOCK_MONOTONIC) give the interval the edits covered."""
+    reply must come within that many seconds of it. first_request_ns and
+    last_reply_ns (CLOCK_MONOTONIC, read directly) bound the interval the
+    acknowledged edits covered: from the first request sent to the last
+    successful reply."""
     import http.client
     import threading
     bodies = []  # (filter, body, values it applies)
@@ -1493,7 +1495,6 @@ def cmd_hammer(args):
         filt, _, values = item.partition("=")
         values = json.loads(values)
         bodies.append((filt, json.dumps({"Pipewire": {"SetFilterValues": [filt, values]}}), len(values)))
-    start_ns = now_ns()
     start = time.monotonic()
     end = start + args.seconds
     lock = threading.Lock()
@@ -1501,7 +1502,7 @@ def cmd_hammer(args):
     per_second = [0] * seconds
     # Replies per filter in each whole second.
     per_filter = {filt: [0] * seconds for filt, _, _ in bodies}
-    totals = {"requests": 0, "values": 0, "last_reply": start}
+    totals = {"requests": 0, "values": 0, "last_reply": start, "first_request_ns": None, "last_reply_ns": None}
     errors = []
 
     def client():
@@ -1510,6 +1511,7 @@ def cmd_hammer(args):
             for filt, body, count in bodies:
                 if time.monotonic() >= end:
                     return
+                sent_ns = now_ns()
                 try:
                     conn.request("POST", "/api/command", body=body,
                                  headers={"Content-Type": "application/json"})
@@ -1518,6 +1520,7 @@ def cmd_hammer(args):
                 except (OSError, http.client.HTTPException) as e:
                     status, text = 0, repr(e)
                 done = time.monotonic()
+                done_ns = now_ns()
                 with lock:
                     totals["requests"] += 1
                     if status != 200 or '"Err' in text:
@@ -1525,6 +1528,10 @@ def cmd_hammer(args):
                         return
                     totals["values"] += count
                     totals["last_reply"] = max(totals["last_reply"], done)
+                    if totals["first_request_ns"] is None or sent_ns < totals["first_request_ns"]:
+                        totals["first_request_ns"] = sent_ns
+                    if totals["last_reply_ns"] is None or done_ns > totals["last_reply_ns"]:
+                        totals["last_reply_ns"] = done_ns
                     second = int(done - start)
                     if second < seconds:
                         per_second[second] += count
@@ -1539,7 +1546,7 @@ def cmd_hammer(args):
            "values": totals["values"], "errors": errors[:3],
            "rate_per_s": round(totals["values"] / args.seconds), "per_second": per_second,
            "per_filter": per_filter, "overrun_s": round(max(0.0, totals["last_reply"] - end), 3),
-           "start_ns": start_ns, "last_reply_ns": start_ns + int((totals["last_reply"] - start) * 1e9)}
+           "first_request_ns": totals["first_request_ns"], "last_reply_ns": totals["last_reply_ns"]}
     overrun = totals["last_reply"] - end
     slowest = min(per_filter.items(), key=lambda item: min(item[1])) if per_filter else None
     if errors:
@@ -1554,6 +1561,40 @@ def cmd_hammer(args):
     elif slowest and min(slowest[1]) < args.min_filter_requests:
         res["error"] = (f"a second with {min(slowest[1])} replies for {slowest[0]}, "
                         f"expected at least {args.min_filter_requests}")
+    return out(res, "error" not in res)
+
+
+def cmd_probe_bound(args):
+    """A filter that lived within [--from-ns, --until-ns] and ran --cycles
+    cycles, all of --quantum frames, during edits that ran within the
+    --hammer JSON's [first_request_ns, last_reply_ns]: at --quantum frames a
+    callback runs at most RATE/QUANTUM times a second, so at most
+    ceil(d * RATE / QUANTUM) + 1 of its cycles fell in an interval of d
+    outside the edits (the +1 for a cycle across its edge). The cycles left,
+    a lower bound on those during the edits, must reach --fraction of what
+    the quantum gives during them, rounded up."""
+    hammer = json.load(open(args.hammer))
+    edit_from, edit_until = hammer.get("first_request_ns"), hammer.get("last_reply_ns")
+    res = {"check": "probe-bound", "cycles": args.cycles}
+    if edit_from is None or edit_until is None:
+        res["error"] = "the hammer acknowledged no edit"
+        return out(res, False)
+    per = args.quantum * 1_000_000_000  # ns * RATE / per = cycles
+
+    def at_most(d_ns):
+        return -(-max(0, d_ns) * args.rate // per) + 1 if d_ns > 0 else 0
+
+    outside = at_most(edit_from - args.from_ns) + at_most(args.until_ns - edit_until)
+    num, den = args.fraction.split("/")
+    need = -(-(edit_until - edit_from) * args.rate * int(num) // (per * int(den)))
+    under = args.cycles - outside
+    res.update({"edits_s": round((edit_until - edit_from) / 1e9, 4),
+                "outside_s": round((edit_from - args.from_ns + args.until_ns - edit_until) / 1e9, 4),
+                "outside_at_most": outside, "under_at_least": under, "need": need})
+    if args.from_ns > edit_from or args.until_ns < edit_until:
+        res["error"] = "the filter's lifetime does not contain the edits"
+    elif under < need:
+        res["error"] = f"at least {under} cycles during the edits, expected at least {need}"
     return out(res, "error" not in res)
 
 
@@ -1986,6 +2027,16 @@ def main():
                    help="readings of the node in every whole second (the daemon sends 10)")
     p.add_argument("--log", help="write every reading of the node, timed, to this file")
     p.set_defaults(fn=cmd_meter_ws)
+
+    p = sub.add_parser("probe-bound", help="a filter's cycles during a hammer's edits, at least")
+    p.add_argument("--hammer", required=True, help="the hammer's JSON output")
+    p.add_argument("--cycles", type=int, required=True)
+    p.add_argument("--from-ns", type=int, required=True, help="before the filter was added")
+    p.add_argument("--until-ns", type=int, required=True, help="after its callback stopped")
+    p.add_argument("--rate", type=int, required=True)
+    p.add_argument("--quantum", type=int, default=64)
+    p.add_argument("--fraction", default="3/4")
+    p.set_defaults(fn=cmd_probe_bound)
 
     p = sub.add_parser("meter-steps", help="stretches of a meter-ws --log within their bands")
     p.add_argument("--log", required=True)
