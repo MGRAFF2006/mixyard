@@ -204,13 +204,12 @@ filters are part of Pipeweaver's real-time work, outside this change.
   at a graph rate change, do not count); if the callback does not confirm
   within 5 s, the device is muted anyway, since every source it feeds is
   silent in every mix. Mixyard unmutes only a microphone whose mute it owns:
-  one it muted while the desktop had it unmuted, or one already muted when it
-  joined a silent synced source (so a mute Mixyard set before an engine reset
-  is released later); unmuting it from the desktop ends the claim. A mute set
-  from the desktop on a microphone attached to an audible source stays through
-  attaching, engine resets and the source becoming audible. A desktop-muted
-  microphone attached to a silent source is treated as Mixyard's and unmuted
-  when the source becomes audible. A live microphone newly attached to a
+  one it muted itself while the daemon runs. The record survives engine
+  resets (for the same node id and name), not a daemon restart: after one, a
+  microphone Mixyard had muted stays muted until it is unmuted from the
+  desktop. Unmuting it from the desktop ends the claim. A mute set from the
+  desktop stays through attaching the microphone to any strip, engine resets
+  and its sources becoming audible. A live microphone newly attached to a
   silent synced source is muted at once. One no synced source uses any more
   keeps the mute it has. Every mute Mixyard sends (after the fade, or when an
   attach or detach leaves a microphone silent) is sent only if PipeWire still

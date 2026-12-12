@@ -159,16 +159,24 @@ impl VolumeManager for PipewireManager {
     async fn sync_node_mute(&mut self, id: Ulid, muted: bool) -> Result<()> {
         let node_type = self.get_node_type(id).ok_or(anyhow!("Node Not Found"))?;
 
-        // A virtual source's own PipeWire mute is part of its input trim
-        // and independent of the mute buttons.
-        if node_type == NodeType::VirtualTarget {
-            let err = anyhow!("Node not Found");
-            let dev = self.get_virtual_target_mut(id).ok_or(err)?;
+        match node_type {
+            NodeType::VirtualTarget => {
+                let err = anyhow!("Node not Found");
+                let dev = self.get_virtual_target_mut(id).ok_or(err)?;
 
-            dev.mute_state = match muted {
-                true => MuteState::Muted,
-                false => MuteState::Unmuted,
-            };
+                dev.mute_state = match muted {
+                    true => MuteState::Muted,
+                    false => MuteState::Unmuted,
+                };
+            }
+            // Mixyard: a virtual source's own PipeWire mute is part of its input
+            // trim, independent of the mute buttons; it is saved, so a new node
+            // (an engine reset) starts muted too.
+            NodeType::VirtualSource => {
+                let err = anyhow!("Node not Found");
+                self.get_virtual_source_mut(id).ok_or(err)?.muted = muted;
+            }
+            NodeType::PhysicalSource | NodeType::PhysicalTarget => {}
         }
 
         Ok(())

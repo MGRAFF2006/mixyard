@@ -37,6 +37,7 @@ impl Profile {
                                 mute_targets: Default::default(),
                             },
                             volume: 100,
+                            muted: false,
                             filters: vec![],
                         },
                         VirtualSourceDevice {
@@ -54,6 +55,7 @@ impl Profile {
                                 mute_targets: Default::default(),
                             },
                             volume: 100,
+                            muted: false,
                             filters: vec![],
                         },
                     ],

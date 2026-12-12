@@ -121,6 +121,11 @@ pub struct VirtualSourceDevice {
     #[serde(default = "full_volume")]
     pub volume: u8,
 
+    /// Its PipeWire node mute (set from the desktop), restored when the node is
+    /// created again, before the source reaches any mix.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
+
     #[serde(default)]
     pub filters: Vec<Filter>,
 }
@@ -202,6 +207,7 @@ impl Default for VirtualSourceDevice {
             description: Default::default(),
             mute_states: Default::default(),
             volume: full_volume(),
+            muted: false,
             filters: Default::default(),
         }
     }

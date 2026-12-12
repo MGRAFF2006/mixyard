@@ -1,5 +1,7 @@
 use crate::handler::messaging::DaemonMessage;
-use crate::handler::pipewire::manager::{PipewireManagerConfig, run_pipewire_manager};
+use crate::handler::pipewire::manager::{
+    OwnedDeviceMutes, PipewireManagerConfig, run_pipewire_manager,
+};
 use crate::handler::primary_worker::ManagerMessage::{
     Execute, GetAudioConfiguration, SetAudioQuantum, SetMetering,
 };
@@ -86,6 +88,9 @@ impl PrimaryWorker {
         // panicked), so the daemon exits with an error instead of a clean shutdown.
         let mut engine_stop_failed = false;
 
+        // Mixyard: device mutes Mixyard set, carried from one engine to the next.
+        let owned_device_mutes = OwnedDeviceMutes::default();
+
         'main: loop {
             let _ = self.manager_alive.send(false);
 
@@ -145,6 +150,7 @@ impl PrimaryWorker {
 
                 meter_sender: self.meter_broadcast.clone(),
                 ready_sender: Some(ready_sender),
+                owned_device_mutes: owned_device_mutes.clone(),
             };
             task::spawn(run_pipewire_manager(config, stop_sender));
 

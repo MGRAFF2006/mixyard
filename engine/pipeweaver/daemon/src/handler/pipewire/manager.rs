@@ -7,6 +7,7 @@ use crate::handler::pipewire::components::links::LinkManagement;
 use crate::handler::pipewire::components::load_profile::LoadProfile;
 use crate::handler::pipewire::components::matrix::{MatrixManagement, MatrixState};
 use crate::handler::pipewire::components::mute::MuteManager;
+pub(crate) use crate::handler::pipewire::components::mute::OwnedDeviceMutes;
 use crate::handler::pipewire::components::physical::PhysicalDevices;
 use crate::handler::pipewire::components::volume::VolumeManager;
 use crate::handler::pipewire::ipc::IPCHandler;
@@ -24,7 +25,7 @@ use pipeweaver_pipewire::{
 };
 use pipeweaver_profile::Profile;
 use pipeweaver_shared::{AppTarget, DeviceType, FilterConfig, PortDirection};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -88,7 +89,8 @@ pub(crate) struct PipewireManager {
 
     // Devices Mixyard muted because every source they feed is silent; only
     // these are ever unmuted by Mixyard (see MuteManager::sync_device_mutes).
-    pub(crate) owned_device_mutes: HashSet<u32>,
+    // Shared with the next engine of this daemon session.
+    pub(crate) owned_device_mutes: OwnedDeviceMutes,
     // Device mute reconciliations held back while a batch runs.
     pub(crate) device_mute_batch: Option<HashMap<u32, Option<bool>>>,
     // How many batches are open; the outermost one's end reconciles.
@@ -150,7 +152,7 @@ impl PipewireManager {
             physical_source: HashMap::default(),
             physical_target: HashMap::default(),
 
-            owned_device_mutes: HashSet::default(),
+            owned_device_mutes: config.owned_device_mutes,
             device_mute_batch: None,
             device_mute_batch_depth: 0,
             sent_device_mutes: HashMap::default(),
@@ -561,7 +563,7 @@ impl PipewireManager {
                         PipewireReceiver::DeviceRemoved(id) => {
                             debug!("Device Removed: {}", id);
                             // Mixyard: PipeWire may reuse the id for another device.
-                            self.owned_device_mutes.remove(&id);
+                            self.owned_device_mutes.remove(id);
                             self.sent_device_mutes.remove(&id);
                             if let Some(node) = self.device_nodes.remove(&id) {
                                 match node.node_class {
@@ -976,4 +978,7 @@ pub(crate) struct PipewireManagerConfig {
     pub(crate) meter_sender: broadcast::Sender<MeterEvent>,
 
     pub(crate) ready_sender: Option<oneshot::Sender<()>>,
+
+    /// Mixyard: device mutes Mixyard set, kept across engine resets.
+    pub(crate) owned_device_mutes: OwnedDeviceMutes,
 }

@@ -281,7 +281,11 @@ check "explicit attach links Speakers into ci_hw_sink" hw_sink_linked attach
 level_check "attached ci_hw_sink plays Alpha at -6 dB" \
   capture_level ci_hw_sink hw-sink --rel-tol "$M_TOL" --expect "$M_FREQ_alpha=$(db_gain -6)"
 # An engine reset (as from a buffer-size change) stays in the same session:
-# the attachment must come back.
+# the attachment must come back, and so must a desktop mute of a virtual
+# source (its PipeWire node mute): Bravo is muted here, as a volume control
+# would, and must stay silent in every mix after the reset.
+pw-cli set-param "$(pw_id mixyard_bravo)" Props '{ mute: true }' > /dev/null
+sleep 1
 ALPHA_SERIAL=$(pw_serial mixyard_alpha)
 [ -n "$ALPHA_SERIAL" ] || fail "no object.serial for mixyard_alpha before the reset"
 curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio.json"
@@ -319,6 +323,17 @@ for src in alpha bravo delta; do
   eval "M_PLAY_$src=\$PLAY_PID"
 done
 sleep 0.5
+bravo_muted_after_reset() {
+  m_record_mixes reset-muted mon
+  LEVELS_JSON+=("$CASE_OUT/levels-reset-muted-mon.json")
+  # shellcheck disable=SC2046 # m_expect prints separate arguments
+  pwh_ok levels-reset-muted-mon levels --captured "$CASE_OUT/reset-muted-mon.wav" --rel-tol "$M_TOL" \
+    --floor "$M_FLOOR" --min-seconds "$SECONDS_PER_CAPTURE" $(m_expect mon alpha delta) \
+    --expect "$M_FREQ_bravo=0"
+}
+level_check "after the reset, the desktop-muted Bravo stays silent in Mon" bravo_muted_after_reset
+pw-cli set-param "$(pw_id mixyard_bravo)" Props '{ mute: false }' > /dev/null
+sleep 1
 level_check "after the reset, Mon carries each source at its send level" m_capture_and_check reset mon
 # One attachment of each kind the profile stores: physical target (Speakers),
 # physical source and virtual target (Mon).
