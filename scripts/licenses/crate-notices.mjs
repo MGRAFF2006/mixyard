@@ -22,7 +22,7 @@
 //
 // Usage: node crate-notices.mjs CARGO_ABOUT_OUTPUT.md ENGINE_CARGO_TOML
 // Needs the crates fetched (cargo fetch --locked).
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 
@@ -165,6 +165,8 @@ for (const pkg of vendored) {
   const own = files(dir, /^(licen[cs]e|copying|copyright|notice|authors)/i);
   const changes = files(dir, /^MIXYARD\.md$/);
   if (!accepted.has(pkg.license)) problems.push(`${where}: license "${pkg.license}" is not accepted in about.toml`);
+  // MPL-2.0 is accepted for unmodified option-ext only; a modified copy needs its own review.
+  if (/MPL/i.test(pkg.license)) problems.push(`${where}: ${pkg.license} for a modified crate needs a license review`);
   if (!own.some((t) => realCopyright(t.text))) problems.push(`${where}: no license file with a copyright line`);
   if (changes.length === 0) problems.push(`${where}: no MIXYARD.md describing Mixyard's changes`);
   out.push(`### ${pkg.name} ${pkg.version} (\`${where}\`)`, "");
@@ -175,6 +177,56 @@ for (const pkg of vendored) {
     "",
   );
   for (const t of own) out.push(`\`${t.file}\`:`, "", "```text", t.text, "```", "");
+}
+
+// Copyright lines in the crates' own source files. MIT and BSD notices must travel
+// with the code they cover, and some crates carry code from elsewhere with its own
+// notice in a file header (code copied from another crate, or a C library's port).
+// For every crate listed: each distinct line of its .rs, C and assembly sources,
+// outside tests, benches and examples, that names a copyright with a year, "(c)" or
+// "©", or an SPDX-FileCopyrightText, with comment markers stripped.
+const SOURCE = /\.(rs|c|h|cc|cpp|hpp|s|S)$/;
+const SKIP = new Set(["tests", "benches", "examples", "target", "fuzz", ".git"]);
+const NOTICE_LINE = /\bcopyright\b\s*(\(c\)|©|\d{4})|SPDX-FileCopyrightText:/i;
+const sourceNotices = (dir) => {
+  const found = new Set();
+  const walk = (d) => {
+    for (const name of readdirSync(d).sort()) {
+      const path = join(d, name);
+      const st = lstatSync(path);
+      if (st.isDirectory()) {
+        if (!SKIP.has(name)) walk(path);
+      } else if (st.isFile() && SOURCE.test(name)) {
+        for (const raw of readFileSync(path, "utf8").split("\n")) {
+          if (!NOTICE_LINE.test(raw)) continue;
+          const line = raw
+            .replace(/^\s*(\/\/[!/]?|\/?\*+|#|;+)\s*/, "")
+            .replace(/\s*\*\/\s*$/, "")
+            .replace(/\s+/g, " ")
+            .trim();
+          if (line) found.add(line);
+        }
+      }
+    }
+  };
+  walk(dir);
+  return [...found].sort();
+};
+const listed = [
+  ...[...all].sort().map((crate) => [crate, lookup(crate)]),
+  ...vendored.map((pkg) => [`${pkg.name} ${pkg.version}`, pkg]),
+];
+out.push("## Copyright lines in crate sources", "");
+out.push(
+  "The copyright notices in each crate's source files, as MIT, BSD and similar licenses",
+  "require them to accompany the code. The license texts they refer to are above. Crates",
+  "without such lines are not listed.",
+  "",
+);
+for (const [crate, pkg] of listed) {
+  if (!pkg) continue;
+  const lines = sourceNotices(dirname(pkg.manifest_path));
+  if (lines.length > 0) out.push(`### ${crate}`, "", "```text", ...lines, "```", "");
 }
 
 const notices = [];

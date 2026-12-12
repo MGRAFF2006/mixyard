@@ -5652,7 +5652,7 @@ Copyright notice from its upstream repository:
 Copyright (c) 2016 Dropbox, Inc.
 ```
 
-(https://github.com/dropbox/rust-alloc-no-stdlib/blob/master/LICENSE)
+(https://github.com/dropbox/rust-alloc-no-stdlib/blob/3b341ccfa783a136449eef7dcf4f818f81c077f1/LICENSE)
 
 No license file in the package.
 
@@ -5664,7 +5664,7 @@ Source: https://github.com/dropbox/rust-brotli.
 Copyright notice from its upstream repository:
 
 ```text
-Copyright (c) 2016 Dropbox, Inc. (BSD-3-Clause part)
+Copyright (c) 2016 Dropbox, Inc.
 ```
 
 (https://github.com/dropbox/rust-brotli/blob/769efcbca153bfc4737f1986459da5d9d23368b8/LICENSE.BSD-3-Clause)
@@ -6468,7 +6468,7 @@ Copyright notice from its upstream repository:
 Copyright (c) 2022-NOW Rob Ede
 ```
 
-(https://github.com/robjtede/impl-more/blob/main/LICENSE-MIT)
+(https://github.com/robjtede/impl-more/blob/8feb6e952d710665ffa408214aabbf8f6f25bb5d/LICENSE-MIT)
 
 No license file in the package.
 
@@ -6513,7 +6513,7 @@ Copyright notice from its upstream repository:
 Copyright (c) 2020 Henrik Enquist and RealFFT contributors
 ```
 
-(https://github.com/HEnquist/realfft/blob/master/LICENSE)
+(https://github.com/HEnquist/realfft/blob/9fdcf59c60c7ecacbf75774d378a068811a2e6ea/LICENSE)
 
 No license file in the package.
 
@@ -6567,6 +6567,371 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## Copyright lines in crate sources
+
+The copyright notices in each crate's source files, as MIT, BSD and similar licenses
+require them to accompany the code. The license texts they refer to are above. Crates
+without such lines are not listed.
+
+### ashpd 0.13.12
+
+```text
+Copyright (C) 2024-2025 GNOME Foundation
+```
+
+### bincode 1.3.3
+
+```text
+Copyright (c) 2015 Andrew Gallant
+```
+
+### bitflags 2.11.0
+
+```text
+Copyright 2014 The Rust Project Developers. See the COPYRIGHT
+```
+
+### brotli 8.0.2
+
+```text
+Copyright 2010 Google Inc. All Rights Reserved.
+```
+
+### brotli-decompressor 5.0.0
+
+```text
+Copyright 2013 Google Inc. All Rights Reserved.
+```
+
+### cexpr 0.6.0
+
+```text
+(C) Copyright 2016 Jethro G. Beekman
+```
+
+### chrono 0.4.44
+
+```text
+Copyright 2012-2014 The Rust Project Developers. See the COPYRIGHT
+Portions copyright (c) 2015, John Nagle.
+```
+
+### clap_builder 4.6.0
+
+```text
+license: MIT - Copyright (c) 2015 The Rust Project Developers
+```
+
+### clap_derive 4.6.1
+
+```text
+Copyright 2018 Guillaume Pinot (@TeXitoi) <texitoi@texitoi.eu>,
+```
+
+### encoding_rs 0.8.35
+
+```text
+Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
+```
+
+### enum-map 3.1.0
+
+```text
+SPDX-FileCopyrightText: 2017 - 2023 Luna Borowska <luna@borowska.pw>
+SPDX-FileCopyrightText: 2019 Riey <creeper844@gmail.com>
+SPDX-FileCopyrightText: 2020 Amanieu d'Antras <amanieu@gmail.com>
+SPDX-FileCopyrightText: 2021 - 2023 Luna Borowska <luna@borowska.pw>
+SPDX-FileCopyrightText: 2021 Alex Sayers <alex@asayers.com>
+SPDX-FileCopyrightText: 2021 Bruno Corrêa Zimmermann <brunoczim@gmail.com>
+SPDX-FileCopyrightText: 2021 micycle
+SPDX-FileCopyrightText: 2022 Cass Fridkin <cass@cloudflare.com>
+SPDX-FileCopyrightText: 2022 Mateusz Kowalczyk <fuuzetsu@fuuzetsu.co.uk>
+SPDX-FileCopyrightText: 2022 philipp <descpl@yahoo.de>
+SPDX-FileCopyrightText: 2023 Nicolas Carranza <nicarran@yandex.com>
+SPDX-FileCopyrightText: 2024 +merlan #flirora <uruwi@protonmail.com>
+```
+
+### enum-map-derive 1.0.1
+
+```text
+SPDX-FileCopyrightText: 2017 - 2022 Luna Borowska <luna@borowska.pw>
+SPDX-FileCopyrightText: 2018 hcpl <hcpl.prog@gmail.com>
+SPDX-FileCopyrightText: 2019 mara <vmedea@protonmail.com>
+SPDX-FileCopyrightText: 2021 - 2022 Luna Borowska <luna@borowska.pw>
+SPDX-FileCopyrightText: 2021 - 2023 Luna Borowska <luna@borowska.pw>
+SPDX-FileCopyrightText: 2021 Bruno Corrêa Zimmermann <brunoczim@gmail.com>
+SPDX-FileCopyrightText: 2021 Dietrich <dietrich@teilgedanken.de>
+```
+
+### errno 0.3.14
+
+```text
+Copyright 2014 The Rust Project Developers. See the COPYRIGHT
+Copyright 2015 The Rust Project Developers. See the COPYRIGHT
+```
+
+### find-msvc-tools 0.1.9
+
+```text
+Copyright 2015 The Rust Project Developers. See the COPYRIGHT
+Copyright © 2015-2017 winapi-rs developers
+Copyright © 2017 winapi-rs developers
+```
+
+### flate2 1.1.9
+
+```text
+Copyright 2013 The Rust Project Developers. See the COPYRIGHT
+```
+
+### form_urlencoded 1.2.2
+
+```text
+Copyright 2013-2016 The rust-url developers.
+```
+
+### futures-channel 0.3.32
+
+```text
+Copyright (c) 2010-2011 Dmitry Vyukov. All rights reserved.
+```
+
+### glob 0.3.3
+
+```text
+Copyright 2014 The Rust Project Developers. See the COPYRIGHT
+```
+
+### hex 0.4.3
+
+```text
+Copyright (c) 2013-2014 The Rust Project Developers.
+Copyright (c) 2015-2020 The rust-hex Developers.
+```
+
+### icu_provider 2.2.0
+
+```text
+Copyright 2015 The Rust Project Developers. See the COPYRIGHT
+```
+
+### idna 1.1.0
+
+```text
+Copyright 2013 The rust-url developers.
+Copyright 2013-2014 The rust-url developers.
+Copyright 2016 The rust-url developers.
+```
+
+### image 0.25.10
+
+```text
+Copyright (c) 2018 Guillaume Gomez
+This software is copyright (C) 1991-2014, Thomas G. Lane, Guido Vollbeding.
+```
+
+### is-wsl 0.4.0
+
+```text
+Copyright (c) 2015 Siyu Wang
+```
+
+### lock_api 0.4.14
+
+```text
+Copyright 2016 Amanieu d'Antras
+Copyright 2018 Amanieu d'Antras
+```
+
+### log 0.4.33
+
+```text
+Copyright 2014-2015 The Rust Project Developers. See the COPYRIGHT
+Copyright 2015 The Rust Project Developers. See the COPYRIGHT
+```
+
+### minimal-lexical 0.2.1
+
+```text
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+Copyright (C) 2004 by Sun Microsystems, Inc. All rights reserved.
+```
+
+### moxcms 0.8.1
+
+```text
+// Copyright (c) Radzivon Bartoshyk 12/2025. All rights reserved.
+// Copyright (c) Radzivon Bartoshyk 2/2025. All rights reserved.
+// Copyright (c) Radzivon Bartoshyk 3/2025. All rights reserved.
+// Copyright (c) Radzivon Bartoshyk 4/2025. All rights reserved.
+// Copyright (c) Radzivon Bartoshyk 5/2025. All rights reserved.
+// Copyright (c) Radzivon Bartoshyk 6/2025. All rights reserved.
+// Copyright (c) Radzivon Bartoshyk 7/2025. All rights reserved.
+// Copyright (c) Radzivon Bartoshyk 8/2025. All rights reserved.
+// Copyright 2024 (c) the Radzivon Bartoshyk. All rights reserved.
+```
+
+### num-complex 0.4.6
+
+```text
+Copyright 2013 The Rust Project Developers. See the COPYRIGHT
+```
+
+### num-integer 0.1.47
+
+```text
+Copyright 2013-2014 The Rust Project Developers. See the COPYRIGHT
+```
+
+### num-traits 0.2.19
+
+```text
+Copyright 2013-2014 The Rust Project Developers. See the COPYRIGHT
+```
+
+### parking_lot 0.12.5
+
+```text
+Copyright 2016 Amanieu d'Antras
+```
+
+### parking_lot_core 0.9.12
+
+```text
+Copyright 2016 Amanieu d'Antras
+```
+
+### percent-encoding 2.3.2
+
+```text
+Copyright 2013-2016 The rust-url developers.
+```
+
+### pxfm 0.1.28
+
+```text
+// Copyright (c) Radzivon Bartoshyk 4/2025. All rights reserved.
+// Copyright (c) Radzivon Bartoshyk 6/2025. All rights reserved.
+// Copyright (c) Radzivon Bartoshyk 7/2025. All rights reserved.
+// Copyright (c) Radzivon Bartoshyk 8/2025. All rights reserved.
+// Copyright (c) Radzivon Bartoshyk 9/2025. All rights reserved.
+```
+
+### rand 0.10.2
+
+```text
+Copyright 2013-2017 The Rust Project Developers.
+Copyright 2017 The Rust Project Developers.
+Copyright 2018 Developers of the Rand project.
+Copyright 2018-2020 Developers of the Rand project.
+Copyright 2018-2023 Developers of the Rand project.
+Copyright 2018-2024 Developers of the Rand project.
+Copyright 2021 Developers of the Rand project.
+```
+
+### rust-ini 0.21.3
+
+```text
+Copyright (c) 2014 Y. T. CHUNG
+```
+
+### rustc_version 0.4.1
+
+```text
+Copyright 2016 rustc-version-rs developers
+```
+
+### ryu 1.0.23
+
+```text
+Copyright 2018 Ulf Adams
+```
+
+### shlex 1.3.0
+
+```text
+Copyright 2015 Nicholas Allegra (comex).
+```
+
+### simplelog 0.12.2
+
+```text
+Copyright 2016 Victor Brekenfeld
+```
+
+### socket2 0.5.10
+
+```text
+Copyright 2015 The Rust Project Developers.
+```
+
+### socket2 0.6.3
+
+```text
+Copyright 2015 The Rust Project Developers.
+```
+
+### stable_deref_trait 1.2.1
+
+```text
+Copyright 2017 Robert Grosse
+```
+
+### sync_wrapper 1.0.2
+
+```text
+Copyright 2020 Actyx AG
+```
+
+### toml 1.1.4+spec-1.1.0
+
+```text
+Copyright 2017 Serde Developers
+```
+
+### tower 0.5.3
+
+```text
+license. Copyright 2017, Twitter Inc.
+```
+
+### unicode-segmentation 1.13.2
+
+```text
+Copyright 2012-2014 The Rust Project Developers. See the COPYRIGHT
+Copyright 2012-2015 The Rust Project Developers. See the COPYRIGHT
+Copyright 2012-2018 The Rust Project Developers. See the COPYRIGHT
+```
+
+### unicode-width 0.2.2
+
+```text
+Copyright 2012-2025 The Rust Project Developers. See the COPYRIGHT
+```
+
+### unicode-xid 0.2.6
+
+```text
+Copyright 2012-2024 The Rust Project Developers. See the COPYRIGHT
+```
+
+### url 2.5.8
+
+```text
+Copyright 2013-2015 The rust-url developers.
+Copyright 2013-2016 The rust-url developers.
+Copyright 2016 The rust-url developers.
+```
+
+### uuid 1.23.0
+
+```text
+Copyright (c) 2014 The Rust Project Developers
+Copyright (c) 2018-2024 The rust-random Project Developers
+Copyright 2013-2014 The Rust Project Developers.
+Copyright 2018 The Uuid Project Developers.
 ```
 
 ## NOTICE files

@@ -27,7 +27,7 @@ In a terminal, in this directory:
 ```sh
 mkdir -p ~/.local/bin
 cp mixyard mixyard-daemon mixyard-client ~/.local/bin/
-cp starter.json ~/my-profile.json
+cp -i starter.json ~/my-profile.json
 ~/.local/bin/mixyard-daemon --background
 ```
 

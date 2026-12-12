@@ -157,11 +157,12 @@ DEALINGS IN THE SOFTWARE.
 ## Files the daemon ships
 
 `mixyard-daemon` embeds its web UI (`engine/pipeweaver/web`, built by Vite)
-and a tray icon. Every file in `web/public/`, every file in `web/src/` that
-is not source code, and every file the Rust code includes with
-`include_bytes!` (or `include_str!`, apart from code and configuration) is
-listed here with its origin; `scripts/license-inventory.sh --check` fails on
-one that is not.
+and a tray icon. Every file in `web/public/`, every other file under `web/`
+that is not code, configuration or documentation, and every file the Rust
+code includes with `include_bytes!` (or `include_str!`, apart from code and
+configuration) is listed here with its origin; `scripts/license-inventory.sh
+--check` fails on one that is not, and on an `include_dir!` other than the
+UI's build output.
 
 | File (in `engine/pipeweaver/`) | Origin | License |
 | --- | --- | --- |
@@ -186,9 +187,11 @@ license texts. Where cargo-about can only print a generic license text, it adds
 the crate's own copyright notice: from the crate's files, its source files, or a
 notice reviewed from its upstream repository
 (`scripts/licenses/crate-copyrights.json`). CI checks that it matches the
-lockfiles; a crate or package under a license that has not been reviewed, or
-a crate without a copyright notice, fails the check. Licenses that
-need a note:
+lockfiles; a crate or package under a license that has not been reviewed or
+cannot be identified, or a crate without a copyright notice, fails the check.
+It also reproduces the copyright lines in each crate's source files, where
+some crates carry notices for code taken from elsewhere (`is-wsl` from
+`sys-info`, the Brotli crates from Google's Brotli). Licenses that need a note:
 
 - **Font Awesome Free** (`@fortawesome/free-solid-svg-icons`,
   `@fortawesome/fontawesome-svg-core`, `@fortawesome/vue-fontawesome`):

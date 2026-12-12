@@ -9,7 +9,9 @@
 # THIRD_PARTY_LICENSES.md lists every Rust crate in the engine's dependency graph
 # for x86_64 Linux (normal and build dependencies; the root crate `mixyard` is part
 # of that graph) and every production npm package of the embedded web UI, each with
-# its license texts. Unidentified or unaccepted licenses fail (scripts/licenses/).
+# its license texts, plus the copyright notices in the crates' source files and
+# vendored crates (scripts/licenses/crate-notices.mjs). Unidentified or unaccepted
+# licenses fail (scripts/licenses/).
 # THIRD_PARTY_NOTICES.md (hand-written) covers upstream code, assets and system
 # libraries.
 #
@@ -47,35 +49,49 @@ version=$("$CARGO_ABOUT" --version 2> /dev/null | awk '{print $2}') ||
 [ "$version" = "$ABOUT_VERSION" ] || die "cargo-about $version found, $ABOUT_VERSION required"
 
 # Every asset file the binaries embed must have a row in the "Files the daemon ships"
-# table of THIRD_PARTY_NOTICES.md: every file or symlink in the web UI's public/
-# (tracked or not: Vite copies them all, following links), every file in its src/
-# that is not source code, and every file that Rust code outside tests/ includes with
-# include_bytes!, or with include_str! unless it is code or JSON or TOML configuration.
+# table of THIRD_PARTY_NOTICES.md:
+#   - every file or symlink in the web UI's public/ (tracked or not: Vite copies them
+#     all, following links);
+#   - every other file under engine/pipeweaver/web (outside node_modules) that is not
+#     code, configuration or documentation, wherever index.html or the sources may
+#     reference it from;
+#   - every file that Rust code outside tests/ includes with include_bytes!, or with
+#     include_str! unless it is code or JSON or TOML configuration, with any of the
+#     macro delimiters.
 # An include macro whose argument is not a plain string literal fails: its file cannot
 # be checked. Lines that are only a // comment (doc examples) are skipped; a macro
-# anywhere else counts, so a false match fails rather than hides a file. The rest of the Vite output, which the daemon embeds with include_dir!,
-# is covered by the npm inventory. Paths are relative to engine/pipeweaver, or to the
-# repository for files outside it.
+# anywhere else counts, so a false match fails rather than hides a file. include_dir!
+# is allowed only for the Vite output (WEB_CONTENT below), which the npm inventory
+# covers. Paths are relative to engine/pipeweaver, or to the repository for files
+# outside it.
+WEB_CONTENT="engine/pipeweaver/daemon/src/servers/http_server.rs ./daemon/web-content/"
 shipped_assets() {
   local public
   public=$(cd "$ROOT" && find engine/pipeweaver/web/public ! -type d | LC_ALL=C sort)
   [ -n "$public" ] || die "found no files in engine/pipeweaver/web/public; the asset scan is broken"
   printf '%s\n' "$public"
-  (cd "$ROOT" && find engine/pipeweaver/web/src ! -type d) |
-    { grep -Ev '\.(vue|js|mjs|cjs|ts|css|scss|json|html|d\.ts)$' || true; }
+  (cd "$ROOT" && find engine/pipeweaver/web \( -path engine/pipeweaver/web/node_modules \
+    -o -path engine/pipeweaver/web/public \) -prune -o ! -type d -print) |
+    { grep -Ev '\.(vue|js|mjs|cjs|ts|css|scss|json|html|md)$|^engine/pipeweaver/web/\.(editorconfig|gitattributes|gitignore)$' || true; }
   # shellcheck disable=SC2016 # Perl code, not shell.
   (cd "$ROOT" && find src engine/pipeweaver -name '*.rs' -not -path '*/target/*' \
     -not -path '*/node_modules/*' -not -path '*/tests/*' -print0 |
     xargs -0 perl -0777 -ne 's{^[ \t]*//.*$}{}mg;
-    while (/include_(bytes|str)!\s*\(\s*("([^"\\]+)")?/g) {
+    while (/include_(bytes|str|dir)!\s*[\(\[\{]\s*("([^"\\]+)")?/g) {
       my ($m, $t) = ($1, $3);
       if (!defined $t) { print "UNSUPPORTED $ARGV\n"; next; }
+      if ($m eq "dir") { print "DIR $ARGV $t\n"; next; }
       next if $m eq "str" && $t =~ /\.(rs|json|toml)$/;
       (my $d = $ARGV) =~ s{/[^/]+$}{};
       print "$d/$t\n";
     }') | while IFS= read -r path; do
     case $path in
-      "UNSUPPORTED "*) die "${path#UNSUPPORTED }: include_bytes!/include_str! without a plain string literal; the asset check cannot follow it" ;;
+      "UNSUPPORTED "*) die "${path#UNSUPPORTED }: include_bytes!/include_str!/include_dir! without a plain string literal; the asset check cannot follow it" ;;
+      "DIR "*)
+        [ "${path#DIR }" = "$WEB_CONTENT" ] ||
+          die "include_dir! other than the web UI's build output: ${path#DIR }; record what it embeds"
+        continue
+        ;;
     esac
     realpath -m --relative-to="$ROOT" "$ROOT/$path"
   done
@@ -104,7 +120,8 @@ cargo fetch --locked --manifest-path "$ENGINE/Cargo.toml" > /dev/null
 out=$(mktemp)
 rust=$(mktemp)
 trap 'rm -f "$out" "$rust"' EXIT
-"$CARGO_ABOUT" generate --frozen --manifest-path "$ENGINE/Cargo.toml" \
+# --fail: a crate whose license cannot be determined fails instead of being left out.
+"$CARGO_ABOUT" generate --fail --frozen --manifest-path "$ENGINE/Cargo.toml" \
   -c "$ROOT/scripts/licenses/about.toml" "$ROOT/scripts/licenses/rust.hbs" > "$rust"
 {
   cat << EOF
