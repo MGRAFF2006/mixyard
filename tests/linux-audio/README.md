@@ -22,9 +22,10 @@ graph:
 | 9. Explicit attach | A physical target attached by the user plays its mix into the fake sink at the send level and stays attached across an engine reset (which recreates the Mixyard nodes), after which the matrix plays again; a second sink with the same description is not linked in its place; removing a microphone from one of two strips keeps the other's input, and deleting the last strip that uses it releases it; a microphone on two strips and a sink on two physical and two virtual output strips stay linked to every strip after an engine reset; a detached microphone stays released through an engine reset even while saving the profile fails, and the other attachments stay; requests to change the default output or input are refused and the `default` metadata stays | monitor capture, `pw-dump`, `pw-metadata` |
 | 10. Teardown and restart | SIGTERM ends the daemon with status 0, removes its IPC socket, leaves no panic in its log and leaves no Mixyard nodes or links (a crash would free the graph objects too, so the exit status is required; the same holds for the final SIGTERM); after a restart all three kinds of attachment and a seeded application assignment are gone, in the saved profile too, so nothing links to the fake hardware; mixes, sends and each target's mix are kept. Then a strip that syncs volume and mute with its devices (seeded in the profile) sets the attached sink's volume and mute, also after an engine reset that replays the sink onto a second strip; once detached it no longer changes them, and the other strip stays linked | `pw-dump` (node `Props`), profile file, daemon status |
 | 11. No other output | With every other sink removed, WirePlumber may fall back to a Mixyard sink, but from removal to return the `default` metadata (monitored) changes only in the effective default sink: not while the application sink is removed; once the last other output is going (no other `Audio/Sink` or `Audio/Duplex` in a graph dump taken then) only to a Mixyard sink present in that dump, and once the real sink is back only to the starting default, with no second fallback; nothing is removed, and the configured defaults read during the fallback stay as at the start; once the real sink is back, fresh reads show it is the default again and the `default` metadata matches the start (the monitor must still be running then, but its log need not show the restore: one PipeWire 1.0.5 run logged the fallback and not the restore, and a missed entry can only hide a change). The case does not attribute who wrote a change (metadata records no writer): that Mixyard writes no default rests on its compiled-in gates and the checks in cases 1, 9 and 10 (protocol-level check: #154); after the final SIGTERM the graph's nodes match the baseline | `pw-metadata`, `pw-dump` |
+| 12. Real-time safety | PipeWire's data threads make no malloc-family call, futex wait, `sched_yield` or sleep: over each daemon's whole run, teardown included (checked at every stop, in the full suite and in `--matrix-only`), and in three windows of this case, which puts every effect (gain, RNNoise, bleep) on one source: all of them running while their parameters change; edit batches (2000 values each, from four connections) back to back while the source's tone reaches a target at exactly −6 dB in every 10 ms block; and the same edits at a 64-frame quantum, where a lock the callback shared with the edits would be hit many times a second. A meter WebSocket client receives the source's level | `rt-audit.so` (`LD_PRELOAD`) and `pwh.py rt-audit`, `levels`, `pwh.py meter-ws` |
 
 Expected levels come from the dB values the test sets, not from the daemon.
-Cases 3–8 also run on their own at 44.1 kHz (`--rate 44100 --matrix-only`).
+Cases 3–8 and 12 also run on their own at 44.1 kHz (`--rate 44100 --matrix-only`).
 
 `levels` checks each tone in every second and in every 10 ms block: the
 signal must be exactly the expected tones, without silence, clicks or a phase
@@ -58,11 +59,36 @@ command's capture frame that the 800 ms full-level window alone accepts, a fade
 300 ms after that frame, and a mono capture. `lag` and `zero-runs` were checked against synthetic
 signals with a one-quantum delay, silent channels and a gap.
 
-Any deviation fails the run. The engine's audio callback is not real-time
-safe yet, so a capture can contain a dropout; a flaky hosted run is rerun by
-hand, and GitHub records the rerun on the pull request. A failed level check
+Any deviation fails the run, including a dropout. There are no automatic
+retries: a flaky hosted run is rerun by hand, and GitHub records the rerun on
+the pull request. A failed level check
 writes what was measured to the log and the job summary, and CI keeps the
 captures.
+
+## Real-time audit
+
+`rt-audit.c` is built at the start of each run and preloaded into the
+daemon. It interposes the allocator, `syscall` (futex waits, which is how
+Rust's `std` and `parking_lot` block on a lock or channel), `sched_yield`
+(`parking_lot` spinning on a held lock) and the sleep calls, and logs each
+call made on a thread PipeWire names `data-loop` (`pw-data-loop` on 1.0,
+`data-loop.N` later), with a backtrace for a thread's first 200. Once a
+second it logs that each data thread is alive, so a check fails if it saw
+no data thread at all. It counts everything on the thread, PipeWire's own
+work included.
+
+Its limit: a lock taken without contention is a single atomic instruction
+and invisible to it. Case 12 therefore makes contention likely: while edit
+batches run, a shared lock is held for well under 1 % of the time, so at
+CI's quantum (2048) the callback rarely meets it; at 64 frames it does many
+times a second. Checked by mutants on a Boat VM (PipeWire 1.0.5): one
+`Vec` allocated per cycle in the filter callback fails the first window
+(7680 allocations); upstream's per-filter lock, taken by the callback and
+by parameter edits, failed the quantum-64 window in both runs (13 and 17
+futex waits), but passed the windows at CI's quantum in the runs tried. The audit found that
+RNNoise allocated in its first frame on every new data thread (nnnoiseless
+plans its FFTs lazily in thread-locals), now patched (see
+`engine/pipeweaver/vendor/nnnoiseless/MIXYARD.md`).
 
 Case 8 measures from the source node's monitor, not from the player: on
 PipeWire 1.4 the hop from a client stream into a virtual source node can add
@@ -94,5 +120,8 @@ machine. Logs, captures, `pw-dump` snapshots and each check's JSON land in
   1 (fail) or 2 (error).
 - `lib.sh`: shell helpers for playing, recording and checks.
 - `matrix.sh`: the mix matrix cases (3–8).
+- `rt.sh`, `rt-audit.c`: the real-time audit and case 12. The audit needs a C
+  compiler (`install-deps.sh` installs `gcc`) and `addr2line` (binutils) to
+  name the code in a backtrace.
 - `run.sh`: the cases above; `--rate HZ` sets the graph rate and
-  `--matrix-only` runs cases 3–8 alone.
+  `--matrix-only` runs cases 3–8 and 12 alone.

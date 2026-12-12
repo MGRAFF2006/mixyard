@@ -1330,6 +1330,232 @@ def cmd_soak_check(args):
     return out(res, ok)
 
 
+# ---------------------------------------------------------------- real-time audit
+
+def now_ns():
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+
+
+def cmd_now(args):
+    """CLOCK_MONOTONIC in ns, the clock rt-audit.c stamps its events with."""
+    print(now_ns())
+    return 0
+
+
+def read_maps(path):
+    maps = []
+    with open(path) as f:
+        for line in f:
+            cols = line.split(maxsplit=5)
+            if len(cols) < 6 or not cols[5].strip().startswith("/"):
+                continue
+            start, end = (int(x, 16) for x in cols[0].split("-"))
+            maps.append((start, end, int(cols[2], 16), cols[5].strip()))
+    return maps
+
+
+def symbolize(addresses, maps):
+    """'function (file+0xoffset)' per address, via addr2line where available."""
+    located = []
+    for a in addresses:
+        hit = next(((path, a - s + off) for s, e, off, path in maps if s <= a < e), None)
+        located.append(hit)
+    names = {}
+    by_path = {}
+    for hit in located:
+        if hit:
+            by_path.setdefault(hit[0], set()).add(hit[1])
+    for path, offsets in by_path.items():
+        offsets = sorted(offsets)
+        try:
+            text = subprocess.run(["addr2line", "-f", "-C", "-e", path] + [hex(o) for o in offsets],
+                                  capture_output=True, text=True, timeout=60).stdout.splitlines()
+        except (OSError, subprocess.SubprocessError):
+            text = []
+        for i, o in enumerate(offsets):
+            fn = text[2 * i] if 2 * i < len(text) else "??"
+            names[(path, o)] = fn
+    result = []
+    for a, hit in zip(addresses, located):
+        if not hit:
+            result.append(hex(a))
+        else:
+            result.append(f"{names.get(hit, '??')} ({os.path.basename(hit[0])}+{hex(hit[1])})")
+    return result
+
+
+def cmd_rt_audit(args):
+    """No allocation, lock wait or sleep on a PipeWire data thread (rt-audit.c's log)."""
+    events, alive, threads = [], 0, 0
+    with open(args.log) as f:
+        for line in f:
+            cols = line.split()
+            if not cols:
+                continue
+            if cols[0] == "rt-thread":
+                threads += 1
+            elif cols[0] == "alive" and args.since <= int(cols[2]) <= args.until:
+                alive += 1
+            elif cols[0] == "event":
+                t = int(cols[2])
+                if args.since <= t <= args.until:
+                    events.append((cols[1], t, [int(x, 16) for x in cols[4:]]))
+    counts = {}
+    for kind, _, _ in events:
+        counts[kind] = counts.get(kind, 0) + 1
+    res = {"check": "rt-audit", "log": args.log, "data_threads": threads, "alive_reports": alive,
+           "events": counts}
+    if events:
+        # Only a thread's first 200 events carry a backtrace (rt-audit.c).
+        traced = [e for e in events if e[2]]
+        maps = read_maps(args.maps) if args.maps and os.path.exists(args.maps) else []
+        res["first"] = [{"kind": k, "stack": symbolize(trace, maps)[:12]} for k, _, trace in traced[:3]]
+        if not traced:
+            res["first"] = "no backtrace: the thread's first 200 events came before this window"
+    if threads == 0:
+        res["error"] = "the audit saw no PipeWire data thread (is rt-audit.so preloaded?)"
+    elif alive < args.min_alive:
+        res["error"] = f"{alive} reports from a running data thread, expected at least {args.min_alive}"
+    elif events:
+        res["error"] = f"{len(events)} forbidden calls on a PipeWire data thread"
+    return out(res, threads > 0 and alive >= args.min_alive and not events)
+
+
+def cmd_ulid(args):
+    """A new ULID (48-bit ms time, 80 random bits, Crockford base32)."""
+    alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    value = (int(time.time() * 1000) << 80) | int.from_bytes(os.urandom(10), "big")
+    print("".join(alphabet[(value >> (5 * i)) & 31] for i in reversed(range(26))))
+    return 0
+
+
+def cmd_hammer(args):
+    """Parameter edits back to back for --seconds while audio plays, from
+    --clients connections at once: each round sends, per --set
+    FILTER:ID=VALUE, one SetFilterValues batch of --batch copies and one
+    SetFilterValue. Every reply must be 200 without an error."""
+    import http.client
+    import threading
+    sets = []
+    for item in args.set:
+        target, _, value = item.partition("=")
+        filt, _, pid = target.partition(":")
+        sets.append((filt, int(pid), json.loads(value)))
+    bodies = []
+    for filt, pid, value in sets:
+        batch = [{"id": pid, "value": value}] * args.batch
+        bodies.append(json.dumps({"Pipewire": {"SetFilterValues": [filt, batch]}}))
+        bodies.append(json.dumps({"Pipewire": {"SetFilterValue": [filt, pid, value]}}))
+    end = time.monotonic() + args.seconds
+    lock = threading.Lock()
+    totals = {"requests": 0, "values": 0}
+    errors = []
+
+    def client():
+        conn = http.client.HTTPConnection("127.0.0.1", args.port, timeout=30)
+        requests = values = 0
+        while time.monotonic() < end and not errors:
+            for body in bodies:
+                try:
+                    conn.request("POST", "/api/command", body=body,
+                                 headers={"Content-Type": "application/json"})
+                    resp = conn.getresponse()
+                    status, text = resp.status, resp.read().decode(errors="replace")
+                except (OSError, http.client.HTTPException) as e:
+                    status, text = 0, repr(e)
+                requests += 1
+                if status != 200 or '"Err' in text:
+                    with lock:
+                        errors.append({"status": status, "reply": text[:200]})
+                    break
+            values += len(sets) * (args.batch + 1)
+        with lock:
+            totals["requests"] += requests
+            totals["values"] += values
+
+    threads = [threading.Thread(target=client) for _ in range(args.clients)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    res = {"check": "hammer", "clients": args.clients, "requests": totals["requests"],
+           "values": totals["values"], "errors": errors[:3],
+           "rate_per_s": round(totals["values"] / args.seconds)}
+    return out(res, not errors and totals["requests"] > 0)
+
+
+def ws_frames(sock):
+    """Text payloads of server WebSocket frames (unmasked, as a server sends them)."""
+    buf = b""
+    while True:
+        while len(buf) < 2:
+            chunk = sock.recv(65536)
+            if not chunk:
+                return
+            buf += chunk
+        length, head = buf[1] & 0x7F, 2
+        if length == 126:
+            head = 4
+        elif length == 127:
+            head = 10
+        while len(buf) < head:
+            buf += sock.recv(65536)
+        if length == 126:
+            length = struct.unpack(">H", buf[2:4])[0]
+        elif length == 127:
+            length = struct.unpack(">Q", buf[2:10])[0]
+        while len(buf) < head + length:
+            chunk = sock.recv(65536)
+            if not chunk:
+                return
+            buf += chunk
+        opcode, payload, buf = buf[0] & 0x0F, buf[head:head + length], buf[head + length:]
+        if opcode == 1:
+            yield payload.decode()
+        elif opcode == 8:
+            return
+
+
+def cmd_meter_ws(args):
+    """Meter events from the daemon's meter WebSocket for --seconds: the node --id
+    must report at least --min-percent, and events must keep coming (at least
+    --min-rate per second for that node)."""
+    import base64
+    import socket
+    sock = socket.create_connection(("127.0.0.1", args.port), timeout=args.seconds + 5)
+    key = base64.b64encode(os.urandom(16)).decode()
+    sock.sendall((f"GET /api/websocket/meter HTTP/1.1\r\nHost: 127.0.0.1:{args.port}\r\n"
+                  f"Origin: http://127.0.0.1:{args.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                  f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+    head = b""
+    while b"\r\n\r\n" not in head:
+        chunk = sock.recv(1)
+        if not chunk:
+            return out({"check": "meter-ws", "error": "connection closed during the upgrade"}, False)
+        head += chunk
+    if b" 101 " not in head.split(b"\r\n")[0]:
+        return out({"check": "meter-ws", "error": head.split(b"\r\n")[0].decode()}, False)
+    end = time.monotonic() + args.seconds
+    sock.settimeout(1)
+    events, peak = 0, 0
+    frames = ws_frames(sock)
+    while time.monotonic() < end:
+        try:
+            text = next(frames)
+        except socket.timeout:
+            continue
+        except StopIteration:
+            break
+        event = json.loads(text)
+        if event.get("id") == args.id:
+            events += 1
+            peak = max(peak, event.get("percent", 0))
+    sock.close()
+    rate = events / args.seconds
+    res = {"check": "meter-ws", "id": args.id, "events": events, "rate_per_s": round(rate, 1), "peak": peak}
+    return out(res, peak >= args.min_percent and rate >= args.min_rate)
+
+
 # ---------------------------------------------------------------- CLI
 
 def main():
@@ -1547,6 +1773,38 @@ def main():
     p.add_argument("--max-xruns", type=int, default=0)
     p.add_argument("--max-rss-growth-kib", type=int, default=8192)
     p.set_defaults(fn=cmd_soak_check)
+
+    p = sub.add_parser("now", help="CLOCK_MONOTONIC in ns (the rt-audit clock)")
+    p.set_defaults(fn=cmd_now)
+
+    p = sub.add_parser("rt-audit", help="no allocation, lock wait or sleep on a PipeWire data thread")
+    p.add_argument("log", help="the file rt-audit.so wrote (MIXYARD_RT_AUDIT_LOG)")
+    p.add_argument("--since", type=int, default=0, help="CLOCK_MONOTONIC ns; earlier events are ignored")
+    p.add_argument("--until", type=int, default=2**63, help="CLOCK_MONOTONIC ns; later events are ignored")
+    p.add_argument("--min-alive", type=int, default=1,
+                   help="data-thread reports (one per 5 s) required inside the window")
+    p.add_argument("--maps", help="/proc/PID/maps of the audited process, to name the code in a backtrace")
+    p.set_defaults(fn=cmd_rt_audit)
+
+    p = sub.add_parser("ulid", help="print a new ULID")
+    p.set_defaults(fn=cmd_ulid)
+
+    p = sub.add_parser("hammer", help="parameter edits back to back through the daemon's HTTP API")
+    p.add_argument("--port", type=int, default=6498)
+    p.add_argument("--seconds", type=float, required=True)
+    p.add_argument("--batch", type=int, default=1000, help="values per SetFilterValues request")
+    p.add_argument("--clients", type=int, default=1, help="connections sending at the same time")
+    p.add_argument("--set", action="append", required=True,
+                   help='FILTER_ULID:PROPERTY_ID=VALUE_JSON, e.g. 01J...:1={"Float32": -6.0}')
+    p.set_defaults(fn=cmd_hammer)
+
+    p = sub.add_parser("meter-ws", help="meter events for a node from the meter WebSocket")
+    p.add_argument("--port", type=int, default=6498)
+    p.add_argument("--seconds", type=float, default=3)
+    p.add_argument("--id", required=True, help="the node's ULID")
+    p.add_argument("--min-percent", type=int, default=1)
+    p.add_argument("--min-rate", type=float, default=5, help="events per second (the daemon sends 10)")
+    p.set_defaults(fn=cmd_meter_ws)
 
     args = ap.parse_args()
     try:

@@ -21,9 +21,8 @@ check() {
 
 # level_check DESCRIPTION CMD...: a check on captured audio. CMD adds each
 # levels result it writes to LEVELS_JSON. Any deviation fails, including a
-# dropout from the engine's audio callback, which is not real-time safe yet;
-# a flaky hosted run is rerun by hand (GitHub records the rerun). On failure
-# the measured errors go to the log and, in CI, to the job summary.
+# dropout; a flaky hosted run is rerun by hand (GitHub records the rerun). On
+# failure the measured errors go to the log and, in CI, to the job summary.
 LEVELS_JSON=()
 level_check() {
   local desc=$1 why

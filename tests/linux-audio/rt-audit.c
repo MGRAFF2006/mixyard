@@ -1,0 +1,290 @@
+// rt-audit: an LD_PRELOAD library that records what must never happen on a
+// PipeWire data (real-time) thread of the process it is loaded into:
+//
+//   alloc  malloc, calloc, realloc, free and the aligned variants
+//   wait   a futex wait through syscall(2) (how Rust's std and parking_lot
+//          block on a contended lock or a channel), sched_yield (parking_lot
+//          spinning on a held lock), and nanosleep/clock_nanosleep/usleep
+//
+// It does not know which code made the call: everything on the thread counts,
+// PipeWire's own work included. It is a test instrument for the headless
+// audio suite (run.sh); it is never built into or shipped with Mixyard.
+//
+// A data thread is one PipeWire names with pthread_setname_np: "pw-data-loop"
+// in PipeWire 1.0, "data-loop.N" in later versions.
+// Each event is one line in the file $MIXYARD_RT_AUDIT_LOG:
+//
+//   event KIND MONOTONIC_NS TID ADDR ADDR ...   (return addresses, at most 24)
+//
+// plus "rt-thread TID NAME" when a data thread is named, and every second per
+// data thread "alive TID MONOTONIC_NS EPOLL_WAITS", so the suite can tell a
+// running thread from one the audit cannot see. Only the first 200 events of
+// a thread carry a backtrace; all are counted.
+//
+// Build: cc -O2 -shared -fPIC -o rt-audit.so rt-audit.c -ldl -lpthread
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <execinfo.h>
+#include <fcntl.h>
+#include <linux/futex.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/epoll.h>
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
+
+// glibc's own allocator entry points: calling them avoids dlsym (which can
+// allocate) inside the allocation hooks.
+extern void *__libc_malloc(size_t);
+extern void *__libc_calloc(size_t, size_t);
+extern void *__libc_realloc(void *, size_t);
+extern void __libc_free(void *);
+extern void *__libc_memalign(size_t, size_t);
+
+#define MAX_RT_THREADS 16
+#define MAX_TRACE 24
+#define TRACED_EVENTS 200
+
+static _Atomic(pthread_t) rt_threads[MAX_RT_THREADS];
+static atomic_int rt_thread_count;
+static int log_fd = -1;
+
+static long (*real_syscall)(long, ...);
+static int (*real_sched_yield)(void);
+static int (*real_nanosleep)(const struct timespec *, struct timespec *);
+static int (*real_clock_nanosleep)(clockid_t, int, const struct timespec *, struct timespec *);
+static int (*real_usleep)(useconds_t);
+static int (*real_setname)(pthread_t, const char *);
+static int (*real_epoll_wait)(int, struct epoll_event *, int, int);
+
+static __thread int in_hook;
+static __thread int rt_cached; // 1 once this thread is known to be a data thread
+static __thread unsigned long traced;
+static __thread unsigned long epoll_waits;
+static __thread uint64_t last_alive_ns;
+
+static uint64_t now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+
+static int is_rt(void) {
+    if (rt_cached) return 1;
+    pthread_t self = pthread_self();
+    int n = atomic_load(&rt_thread_count);
+    for (int i = 0; i < n && i < MAX_RT_THREADS; i++) {
+        if (pthread_equal(atomic_load(&rt_threads[i]), self)) {
+            rt_cached = 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Minimal formatting without stdio (which may allocate).
+static char *put_str(char *p, const char *s) {
+    while (*s) *p++ = *s++;
+    return p;
+}
+static char *put_u64(char *p, uint64_t v) {
+    char tmp[24];
+    int n = 0;
+    do { tmp[n++] = (char)('0' + v % 10); v /= 10; } while (v);
+    while (n) *p++ = tmp[--n];
+    return p;
+}
+static char *put_hex(char *p, uintptr_t v) {
+    static const char digits[] = "0123456789abcdef";
+    char tmp[20];
+    int n = 0;
+    do { tmp[n++] = digits[v & 15]; v >>= 4; } while (v);
+    p = put_str(p, "0x");
+    while (n) *p++ = tmp[--n];
+    return p;
+}
+
+static void write_line(const char *buf, size_t len) {
+    if (log_fd < 0) return;
+    while (len) {
+        ssize_t w = write(log_fd, buf, len);
+        if (w <= 0) return;
+        buf += w;
+        len -= (size_t)w;
+    }
+}
+
+static void record(const char *kind) {
+    in_hook = 1;
+    char line[64 + MAX_TRACE * 20];
+    char *p = line;
+    p = put_str(p, "event ");
+    p = put_str(p, kind);
+    *p++ = ' ';
+    p = put_u64(p, now_ns());
+    *p++ = ' ';
+    p = put_u64(p, (uint64_t)gettid());
+    if (traced < TRACED_EVENTS) {
+        traced++;
+        void *frames[MAX_TRACE + 2];
+        int n = backtrace(frames, MAX_TRACE + 2);
+        // Skip record() and the hook itself.
+        for (int i = 2; i < n; i++) {
+            *p++ = ' ';
+            p = put_hex(p, (uintptr_t)frames[i]);
+        }
+    }
+    *p++ = '\n';
+    write_line(line, (size_t)(p - line));
+    in_hook = 0;
+}
+
+#define CHECK(kind) \
+    do { if (!in_hook && is_rt()) record(kind); } while (0)
+
+void *malloc(size_t size) {
+    CHECK("alloc");
+    return __libc_malloc(size);
+}
+
+void *calloc(size_t n, size_t size) {
+    CHECK("alloc");
+    return __libc_calloc(n, size);
+}
+
+void *realloc(void *ptr, size_t size) {
+    CHECK("alloc");
+    return __libc_realloc(ptr, size);
+}
+
+void free(void *ptr) {
+    if (ptr) CHECK("alloc");
+    __libc_free(ptr);
+}
+
+int posix_memalign(void **out, size_t align, size_t size) {
+    CHECK("alloc");
+    void *p = __libc_memalign(align, size);
+    if (!p) return ENOMEM;
+    *out = p;
+    return 0;
+}
+
+void *aligned_alloc(size_t align, size_t size) {
+    CHECK("alloc");
+    return __libc_memalign(align, size);
+}
+
+void *memalign(size_t align, size_t size) {
+    CHECK("alloc");
+    return __libc_memalign(align, size);
+}
+
+long syscall(long number, ...) {
+    va_list ap;
+    va_start(ap, number);
+    long a[6];
+    for (int i = 0; i < 6; i++) a[i] = va_arg(ap, long);
+    va_end(ap);
+    if (number == SYS_futex) {
+        int op = (int)a[1] & FUTEX_CMD_MASK;
+        if (op == FUTEX_WAIT || op == FUTEX_WAIT_BITSET || op == FUTEX_LOCK_PI ||
+            op == FUTEX_WAIT_REQUEUE_PI)
+            CHECK("wait");
+    }
+    return real_syscall(number, a[0], a[1], a[2], a[3], a[4], a[5]);
+}
+
+int sched_yield(void) {
+    CHECK("wait");
+    return real_sched_yield();
+}
+
+int nanosleep(const struct timespec *req, struct timespec *rem) {
+    CHECK("wait");
+    return real_nanosleep(req, rem);
+}
+
+int clock_nanosleep(clockid_t clock, int flags, const struct timespec *req, struct timespec *rem) {
+    CHECK("wait");
+    return real_clock_nanosleep(clock, flags, req, rem);
+}
+
+int usleep(useconds_t usec) {
+    CHECK("wait");
+    return real_usleep(usec);
+}
+
+// The data loop waits here once per iteration: the "alive" lines prove the
+// audit sees a running data thread.
+int epoll_wait(int fd, struct epoll_event *events, int max, int timeout) {
+    if (!in_hook && is_rt()) {
+        epoll_waits++;
+        uint64_t now = now_ns();
+        if (now - last_alive_ns >= 1000000000u) {
+            last_alive_ns = now;
+            in_hook = 1;
+            char line[96];
+            char *p = line;
+            p = put_str(p, "alive ");
+            p = put_u64(p, (uint64_t)gettid());
+            *p++ = ' ';
+            p = put_u64(p, now);
+            *p++ = ' ';
+            p = put_u64(p, epoll_waits);
+            *p++ = '\n';
+            write_line(line, (size_t)(p - line));
+            in_hook = 0;
+        }
+    }
+    return real_epoll_wait(fd, events, max, timeout);
+}
+
+int pthread_setname_np(pthread_t thread, const char *name) {
+    if (strstr(name, "data-loop")) {
+        int i = atomic_fetch_add(&rt_thread_count, 1);
+        if (i < MAX_RT_THREADS) {
+            atomic_store(&rt_threads[i], thread);
+            in_hook = 1;
+            char line[96];
+            char *p = line;
+            p = put_str(p, "rt-thread ");
+            p = put_u64(p, (uint64_t)i);
+            *p++ = ' ';
+            p = put_str(p, name);
+            *p++ = '\n';
+            write_line(line, (size_t)(p - line));
+            in_hook = 0;
+        }
+    }
+    return real_setname(thread, name);
+}
+
+__attribute__((constructor)) static void rt_audit_init(void) {
+    in_hook = 1;
+    real_syscall = dlsym(RTLD_NEXT, "syscall");
+    real_sched_yield = dlsym(RTLD_NEXT, "sched_yield");
+    real_nanosleep = dlsym(RTLD_NEXT, "nanosleep");
+    real_clock_nanosleep = dlsym(RTLD_NEXT, "clock_nanosleep");
+    real_usleep = dlsym(RTLD_NEXT, "usleep");
+    real_setname = dlsym(RTLD_NEXT, "pthread_setname_np");
+    real_epoll_wait = dlsym(RTLD_NEXT, "epoll_wait");
+    // backtrace() loads libgcc_s on first use, which allocates: do it now.
+    void *frames[4];
+    backtrace(frames, 4);
+    const char *path = getenv("MIXYARD_RT_AUDIT_LOG");
+    if (path) log_fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    char line[64];
+    char *p = put_str(line, "ready ");
+    p = put_u64(p, (uint64_t)getpid());
+    *p++ = '\n';
+    write_line(line, (size_t)(p - line));
+    in_hook = 0;
+}

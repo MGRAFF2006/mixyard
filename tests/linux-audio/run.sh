@@ -6,7 +6,7 @@
 #   --out DIR      artifact directory (default: ./linux-audio-out)
 #   --seconds N    length of each audio capture (default 3; the nightly run uses more)
 #   --rate HZ      graph rate (default 48000)
-#   --matrix-only  only the mix matrix cases (3-8), e.g. at a second graph rate
+#   --matrix-only  only the mix matrix and real-time cases (3-8, 12), e.g. at a second graph rate
 #
 # Runs in a private PipeWire session with fake hardware (session.sh), never in
 # the caller's audio session. The oracles are independent of the daemon: tone
@@ -39,6 +39,7 @@ export MIXYARD_PW_RATE=$RATE
 source "$MIXYARD_HARNESS/session.sh"
 source "$MIXYARD_HARNESS/lib.sh"
 source "$MIXYARD_HARNESS/matrix.sh"
+source "$MIXYARD_HARNESS/rt.sh"
 
 PORT=6498
 API=http://127.0.0.1:$PORT
@@ -84,9 +85,13 @@ pw_id() { pwh nodes --prop "node.name=$1" | json_get nodes.0.id; }
 # object.serial never repeats in a PipeWire session, so a new serial means a new node.
 pw_serial() { pwh nodes --prop "node.name=$1" 2> /dev/null | json_get nodes.0.serial 2> /dev/null; }
 
+# Every daemon runs with rt-audit.so preloaded (rt.sh); daemon_stop checks its log.
 daemon_start() {
   DAEMON_LOG=$CASE_OUT/daemon-$1.log
-  "$BIN/mixyard-daemon" --background > "$DAEMON_LOG" 2>&1 &
+  DAEMON_RT_LOG=$CASE_OUT/rt-audit-$1.log
+  DAEMON_MAPS=$CASE_OUT/daemon-$1.maps
+  LD_PRELOAD=$RT_AUDIT_SO MIXYARD_RT_AUDIT_LOG=$DAEMON_RT_LOG \
+    "$BIN/mixyard-daemon" --background > "$DAEMON_LOG" 2>&1 &
   DAEMON_PID=$!
   local _
   for _ in $(seq 150); do
@@ -108,8 +113,10 @@ daemon_start() {
 # or the audio engine (including its PipeWire threads) fails to stop cleanly.
 # A panic in any other thread fails the stop too: log-panics logs every panic
 # as "panicked at". grep must report "no match" (status 1); a log it cannot
-# read (status 2) fails the check.
+# read (status 2) fails the check. Over the daemon's whole run, teardown
+# included, its PipeWire data threads may not allocate, wait on a lock or sleep.
 daemon_stop() {
+  cp "/proc/$DAEMON_PID/maps" "$DAEMON_MAPS" 2> /dev/null || true # for rt_audit_check below
   kill -TERM "$DAEMON_PID"
   local _ rc=0
   for _ in $(seq 100); do kill -0 "$DAEMON_PID" 2> /dev/null || break; sleep 0.1; done
@@ -120,6 +127,7 @@ daemon_stop() {
   note "ok: daemon exited with status 0 after SIGTERM ($1)"
   check "daemon removed its IPC socket after SIGTERM ($1)" test ! -e "$SOCK"
   check "daemon logged no panic ($1)" sh -c 'grep -q "panicked at" "$1"; [ "$?" -eq 1 ]' _ "$DAEMON_LOG"
+  check "no allocation, lock wait or sleep on a PipeWire data thread ($1)" rt_audit_check "$1"
 }
 
 hw_untouched() {
@@ -129,6 +137,7 @@ hw_untouched() {
 }
 
 session_start "$CASE_OUT" || fail "PipeWire session did not start"
+rt_audit_build "$SESSION_DIR" || fail "could not build rt-audit.so (needs a C compiler)"
 # The daemon's IPC socket (session_start set XDG_RUNTIME_DIR); daemon_stop checks it is gone.
 SOCK=$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket
 fake_hw_start || fail "fake hardware did not start"
@@ -166,6 +175,7 @@ if [ "$MATRIX_ONLY" = 1 ]; then
   note "matrix cases only, at $RATE Hz"
   daemon_start matrix
   matrix_cases
+  rt_cases
   daemon_stop matrix-only
   check "no Mixyard nodes or links after SIGTERM" pwh_ok no-owned-matrix-only assert-no-owned --wait 5
   exit 0
@@ -267,6 +277,7 @@ done
 
 # ------------------------------------------------------------------------------
 matrix_cases
+rt_cases
 
 # ------------------------------------------------------------------------------
 note "== 9. real devices only on explicit attach; defaults never written"
