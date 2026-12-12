@@ -28,6 +28,11 @@ impl Stop {
         self.sender.send_replace(true);
     }
 
+    /// Whether the stop has been triggered.
+    pub fn triggered(&self) -> bool {
+        *self.receiver.borrow()
+    }
+
     pub async fn recv(&mut self) {
         // The sender lives as long as this Stop, so this only returns once triggered.
         let _ = self.receiver.wait_for(|&stopped| stopped).await;
