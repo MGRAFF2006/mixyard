@@ -51,6 +51,8 @@ pub enum DaemonCommand {
     SetUseBrowser(bool),
     OpenInterface,
     ResetAudio,
+    /// Mixyard: stop the daemon, as SIGTERM does. Accepted on the local socket only.
+    Stop,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

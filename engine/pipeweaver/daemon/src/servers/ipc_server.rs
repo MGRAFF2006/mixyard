@@ -126,20 +126,17 @@ pub async fn spawn_ipc_server(
     loop {
         select! {
             Ok(connection) = listener.accept() => {
-                let mut socket = Socket::new(connection);
-                if !*manager_alive.borrow() {
-                    let _ = socket
-                        .send(DaemonResponse::Err("PipeWire manager is not running".to_string()))
-                        .await;
-                    continue;
-                }
-
+                // Mixyard: every connection is served, whatever state the PipeWire manager is
+                // in; handle_connection answers Stop always and refuses the rest per request
+                // while the manager is down.
+                let socket = Socket::new(connection);
 
                 let usb_tx = usb_tx.clone();
                 let broadcast_tx = broadcast_tx.clone();
                 let alive = manager_alive.clone();
+                let stop = shutdown_signal.clone();
                 tokio::spawn(async move {
-                    handle_connection(socket, broadcast_tx, usb_tx, alive).await;
+                    handle_connection(socket, broadcast_tx, usb_tx, alive, stop).await;
                 });
             }
             () = shutdown_signal.recv() => {
@@ -159,8 +156,13 @@ async fn handle_connection(
     broadcast_tx: Sender<PatchEvent>,
     usb_tx: Messenger,
     mut manager_alive: watch::Receiver<bool>,
+    stop: Stop,
 ) {
     let mut subscriber = broadcast_tx.subscribe();
+    // Mixyard: the receiver is a clone of the listener's, which never marks a change as
+    // seen; without this, a connection made while the manager is down would take that
+    // old change as a new one and be closed before its first request (a Stop, say).
+    manager_alive.borrow_and_update();
 
     loop {
         select! {
@@ -185,6 +187,20 @@ async fn handle_connection(
                 let Some(msg) = msg else {
                     break;
                 };
+                // Mixyard: stopping is the daemon's lifecycle, not the PipeWire worker's: it
+                // works whatever state the worker is in. The reply goes out first.
+                if let Ok(DaemonRequest::Daemon(DaemonCommand::Stop)) = msg {
+                    let _ = socket.send(DaemonResponse::Ok).await;
+                    stop.trigger();
+                    return;
+                }
+                if !*manager_alive.borrow() {
+                    let refused = DaemonResponse::Err("PipeWire manager is not running".to_string());
+                    if socket.send(refused).await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
                 match msg {
                     Ok(msg) => match handle_packet(msg, &usb_tx).await {
                         Ok(response) => {
