@@ -382,8 +382,22 @@ impl LinkManagementLocal for PipewireManager {
             return Ok(false);
         }
 
+        // The serial each real device had when its grant was checked, so PipeWire refuses the
+        // link if the id has been reused for another device since.
+        let serials = [&source, &target]
+            .into_iter()
+            .filter_map(|link| match link {
+                LinkType::UnmanagedNode(node, _) => self
+                    .device_nodes
+                    .get(node)
+                    .map(|device| (*node, device.serial)),
+                _ => None,
+            })
+            .collect();
+
         let (send, recv) = oneshot::channel();
-        let message = PipewireMessage::CreateDeviceLink(source.clone(), target.clone(), send);
+        let message =
+            PipewireMessage::CreateDeviceLink(source.clone(), target.clone(), serials, send);
         self.pipewire().send_message(message)?;
         // PipeWire may never answer (a port that went away mid-request): count
         // that as a failed link rather than hold the command loop.

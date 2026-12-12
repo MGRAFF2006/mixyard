@@ -108,12 +108,14 @@ c_unlinked_within() {
   [ -n "$1" ] && args+=(--from "$1")
   [ -n "$2" ] && args+=(--to "$2")
   while :; do
-    pwh links "${args[@]}" --expect-count 0 > "$CASE_OUT/unlinked-within.json" 2> /dev/null && break
+    # The time is taken before the look, so a look that starts in time and finds the links gone
+    # counts, and one that starts late fails even when it finds them gone.
     elapsed=$(($(date +%s%3N) - C_T0))
     [ "$elapsed" -le "$C_DEADLINE_MS" ] || { cat "$CASE_OUT/unlinked-within.json" >&2; return 1; }
+    pwh links "${args[@]}" --expect-count 0 > "$CASE_OUT/unlinked-within.json" 2> /dev/null && break
     sleep 0.05
   done
-  note "unlinked after $(($(date +%s%3N) - C_T0)) ms"
+  note "unlinked within $elapsed ms"
 }
 
 # c_wav_frames WAV: frames recorded so far (Float32 stereo after a 56-byte header, as in matrix.sh).
@@ -231,6 +233,18 @@ consent_cases() {
     pwh_ok c-race-detach links --from mixyard.bridge-get.ci_hw_source --expect-count 2
   check "Ctap2 is exact silence" c_silent mixyard_ctap2 c-race-detach
   check "Cmic keeps the microphone" c_mic_copy c-race-keep
+  # The same with a revoke, where the bridge goes with its last strip: the queued recovery must
+  # neither link the microphone again nor fail on the bridge that is gone.
+  check "a drop and a revoke at once" \
+    c_race mixyard.bridge-get.ci_hw_source desc:mixyard/cmic consent revoke ci_hw_source
+  check "after the race nothing is linked from ci_hw_source" \
+    pwh_ok c-race-revoke links --from ci_hw_source --expect-count 0
+  check "Ctap is exact silence after the race" c_silent mixyard_ctap c-race-revoke
+  check "the daemon logged no panic in the race" \
+    sh -c 'grep -q "panicked at" "$1"; [ "$?" -eq 1 ]' _ "$DAEMON_LOG"
+  cli consent grant ci_hw_source
+  sleep 0.5
+  check "consent after the race captures the microphone again" c_mic_copy c-race-regrant
   cli node edit Cmic2 remove
   cli node edit Ctap2 remove
 

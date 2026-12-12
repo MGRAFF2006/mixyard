@@ -164,15 +164,24 @@ impl Store {
                     bail!("Unable to Locate Node");
                 };
 
-                let id = node.pw_id.unwrap();
-                let port = node.port_map[location].unwrap();
+                let Some(id) = node.pw_id else {
+                    bail!("Node has no PipeWire id yet");
+                };
+                let Some(port) = node.port_map[location] else {
+                    bail!("Node has no port at {:?}", location);
+                };
 
                 Ok((id, PortRef::Id(port)))
             }
             LinkType::Filter(id) => {
-                let filter = self.managed_filter_get(*id).unwrap();
-
-                let id = filter.pw_id.unwrap();
+                // Mixyard: a queued link repair may name a filter removed meanwhile (a capture
+                // bridge whose last strip let go); fail that link instead of the PipeWire thread.
+                let Some(filter) = self.managed_filter_get(*id) else {
+                    bail!("Unable to Locate Filter");
+                };
+                let Some(id) = filter.pw_id else {
+                    bail!("Filter has no PipeWire id yet");
+                };
                 let port = filter.port_map[direction][location];
 
                 Ok((id, PortRef::Id(port)))

@@ -58,11 +58,18 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       after `arm`; both are per device, held in memory and forgotten when the
       audio engine starts again (daemon start, audio reset, buffer-size change,
       crash, PipeWire restart) or the device's node goes away (a device that
-      comes back has a new `object.serial`). Revoking or disarming unlinks at
-      once. A dropped link to a real device is recovered only while the device
+      comes back has a new `object.serial`; a device whose ports change is
+      unlinked and listed again without its grant). Every link to a real device
+      carries the serial its grant was checked against, so a node id PipeWire
+      reuses for another device is not linked. Revoking or disarming unlinks as
+      soon as the daemon handles the command; it handles one command at a time,
+      and a link request PipeWire never answers holds the next one for at most
+      5 s. A dropped link to a real device is recovered only while the device
       holds its grant and its strip still lists it, which closes the detach
       race in [#153](https://github.com/MGRAFF2006/mixyard/issues/153); renaming
-      a virtual output relinks its devices (#153, item 2).
+      a virtual output relinks its devices (#153, item 2). Consent and arming
+      govern the links Mixyard makes; a link another program makes to a real
+      device is a foreign link (next item).
 - [x] Foreign links (links another PipeWire client made that touch a
       Mixyard node). A foreign link that closes a feedback loop is removed:
       one whose input node reaches its output node again through the graph's

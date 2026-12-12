@@ -34,8 +34,10 @@ type Receiver = mpsc::Receiver<PipewireInternalMessage>;
 pub enum PipewireMessage {
     CreateDeviceNode(NodeProperties),
     CreateFilterNode(FilterProperties),
-    /// The sender reports whether PipeWire created every port link.
-    CreateDeviceLink(LinkType, LinkType, oneshot::Sender<bool>),
+    /// The sender reports whether PipeWire created every port link. The list holds each real
+    /// device's node id with the `object.serial` the caller expects it to have: a link is
+    /// refused when PipeWire reused the id for another node meanwhile.
+    CreateDeviceLink(LinkType, LinkType, Vec<(u32, u32)>, oneshot::Sender<bool>),
 
     /// Create the matrix filter; its `ready_sender` fires once it has a node id.
     CreateMatrix(MatrixProperties),
@@ -82,6 +84,7 @@ pub enum PipewireInternalMessage {
     CreateDeviceLink(
         LinkType,
         LinkType,
+        Vec<(u32, u32)>,
         oneshot::Sender<bool>,
         oneshot::Sender<Result<()>>,
     ),
@@ -225,8 +228,8 @@ impl PipewireRunner {
             PipewireMessage::CreateFilterNode(f) => {
                 PipewireInternalMessage::CreateFilterNode(f, tx)
             }
-            PipewireMessage::CreateDeviceLink(lt, lt2, cb) => {
-                PipewireInternalMessage::CreateDeviceLink(lt, lt2, cb, tx)
+            PipewireMessage::CreateDeviceLink(lt, lt2, serials, cb) => {
+                PipewireInternalMessage::CreateDeviceLink(lt, lt2, serials, cb, tx)
             }
             PipewireMessage::CreateMatrix(props) => {
                 PipewireInternalMessage::CreateMatrix(props, tx)

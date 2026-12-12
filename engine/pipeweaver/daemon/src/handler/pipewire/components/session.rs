@@ -170,13 +170,28 @@ impl SessionGrants for PipewireManager {
                     .and_then(|node| node.name.clone())
                     .unwrap_or_else(|| String::from("Unknown"));
                 let (put, get) = self.filter_bridge_create(name).await?;
-                // Recorded first, so a failed link below still leaves a bridge revoke removes.
                 self.bridged_filters.insert(node_id, (put, get));
-                self.link_create_unmanaged_to_filter(node_id, put).await?;
+                let linked = self
+                    .link_create_type_to_type_checked(
+                        LinkType::UnmanagedNode(node_id, None),
+                        LinkType::Filter(put),
+                    )
+                    .await;
+                if let Err(e) = linked {
+                    // A bridge the microphone never reached must not be reused by a later grant.
+                    self.capture_bridge_drop_unused(node_id).await;
+                    return Err(e);
+                }
                 get
             }
         };
-        self.link_create_filter_to_filter(bridge, strip).await?;
+        let linked = self
+            .link_create_type_to_type_checked(LinkType::Filter(bridge), LinkType::Filter(strip))
+            .await;
+        if let Err(e) = linked {
+            self.capture_bridge_drop_unused(node_id).await;
+            return Err(e);
+        }
 
         // Record the use, so that removing this device from another strip does not destroy
         // the bridge this one still uses.
@@ -221,15 +236,13 @@ impl SessionGrants for PipewireManager {
             );
             return Ok(());
         }
-        match self.get_node_type(strip) {
-            Some(NodeType::PhysicalTarget) => {
-                self.link_create_filter_to_unmanaged(strip, node_id).await
-            }
-            Some(NodeType::VirtualTarget) => {
-                self.link_create_node_to_unmanaged(strip, node_id).await
-            }
+        let source = match self.get_node_type(strip) {
+            Some(NodeType::PhysicalTarget) => LinkType::Filter(strip),
+            Some(NodeType::VirtualTarget) => LinkType::Node(strip),
             _ => bail!("{} is not a target strip", strip),
-        }
+        };
+        self.link_create_type_to_type_checked(source, LinkType::UnmanagedNode(node_id, None))
+            .await
     }
 
     async fn playback_unlink(&mut self, strip: Ulid, node_id: u32) -> Result<()> {
@@ -438,6 +451,21 @@ impl SessionGrants for PipewireManager {
             states.insert(strip.description.id, list);
         }
         states
+    }
+}
+
+trait SessionGrantsLocal {
+    /// Removes a real input's capture bridge once no strip uses it.
+    async fn capture_bridge_drop_unused(&mut self, node_id: u32);
+}
+
+impl SessionGrantsLocal for PipewireManager {
+    async fn capture_bridge_drop_unused(&mut self, node_id: u32) {
+        let used = (self.physical_source.values().flatten()).any(|&user| user == node_id);
+        if !used && let Some((put, get)) = self.bridged_filters.remove(&node_id) {
+            let _ = self.filter_remove(put).await;
+            let _ = self.filter_remove(get).await;
+        }
     }
 }
 

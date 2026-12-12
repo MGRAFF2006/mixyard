@@ -56,11 +56,13 @@ What differs from upstream at runtime:
   after `mixyard-client arm <device>` (`<device>` is a node id or `node.name`;
   the web UI's channel menu has the same switches). Grants are per device and
   per audio-engine session: an engine start of any kind forgets them, and so
-  does the device's node going away. `consent revoke` and `disarm` unlink at
-  once. The status lists `consented`, `armed` and `serial` per device and,
-  in `attachments`, why each attached device is or is not linked
-  (`Active`, `NeedsConsent`, `Disarmed`, `Missing`, `Unusable`). Links that
-  other programs make to a real device stay theirs.
+  does the device's node going away. `consent revoke` and `disarm` unlink as
+  soon as the daemon handles them (one command at a time; a link request
+  PipeWire never answers holds the next command for at most 5 s). The
+  status lists `consented`, `armed` and `serial` per device and, in
+  `attachments`, why each attached device is or is not linked (`Active`,
+  `NeedsConsent`, `Disarmed`, `Missing`, `Unusable`). Links that other
+  programs make to a real device stay theirs.
 - **Foreign links:** a link another program made to a Mixyard node is removed
   when it closes a feedback loop (rules in the
   [roadmap](../docs/ROADMAP.md)); other such links stay, and the status

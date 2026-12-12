@@ -242,8 +242,24 @@ impl PipewireManager {
         &mut self,
         source: LinkType,
         dest: LinkType,
+        serials: Vec<(u32, u32)>,
         sender: Sender<bool>,
     ) -> Result<()> {
+        // Mixyard: the caller checked consent or arming for the device it knew by this id; if
+        // the id now names another node, refuse rather than link that one.
+        {
+            let mut store = self.store.borrow_mut();
+            for (id, serial) in &serials {
+                let current = store
+                    .unmanaged_device_node_get(*id)
+                    .map(|n| n.object_serial);
+                if current != Some(*serial) {
+                    warn!("Not linking node {id}: expected serial {serial}, found {current:?}");
+                    let _ = sender.send(false);
+                    return Ok(());
+                }
+            }
+        }
         let listener_store = Rc::downgrade(&self.store);
         self.store.borrow_mut().create_link(
             &self.core,
@@ -466,12 +482,19 @@ pub fn run_pw_main_loop(
             PipewireInternalMessage::CreateFilterNode(props, result) => {
                 let _ = result.send(manager.borrow_mut().create_filter(props));
             }
-            PipewireInternalMessage::CreateDeviceLink(source, destination, sender, result) => {
-                let _ = result.send(
-                    manager
-                        .borrow_mut()
-                        .create_link(source, destination, sender),
-                );
+            PipewireInternalMessage::CreateDeviceLink(
+                source,
+                destination,
+                serials,
+                sender,
+                result,
+            ) => {
+                let _ = result.send(manager.borrow_mut().create_link(
+                    source,
+                    destination,
+                    serials,
+                    sender,
+                ));
             }
 
             PipewireInternalMessage::CreateMatrix(props, result) => {
