@@ -59,7 +59,11 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       audio engine starts again (daemon start, audio reset, buffer-size change,
       crash, PipeWire restart) or the device's node goes away (a device that
       comes back has a new `object.serial`; a device whose ports change is
-      unlinked and listed again without its grant). Every link to a real device
+      unlinked and listed again without its grant). A grant or arm names the
+      node id, `object.serial` and `node.name` the client saw, and the daemon
+      refuses it when the serial or the name differs, so a client that missed a
+      PipeWire restart cannot grant another device that now has the id and
+      serial (#167). Every link to a real device
       carries the serial its grant was checked against, checked when the link
       is requested and again when PipeWire confirms it (by then PipeWire has
       announced any device that took over a reused id), and a mismatch drops

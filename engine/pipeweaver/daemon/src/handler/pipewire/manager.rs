@@ -598,12 +598,12 @@ impl PipewireManager {
                             if self.capture_allowed(id)
                                 && let Some(serial) = self.device_nodes.get(&id).map(|n| n.serial)
                             {
-                                let _ = guard!(&mut exit_rx, self.set_mic_consent(id, serial, false), pipewire_exited);
+                                let _ = guard!(&mut exit_rx, self.set_mic_consent(id, serial, "", false), pipewire_exited);
                             }
                             if self.playback_allowed(id)
                                 && let Some(serial) = self.device_nodes.get(&id).map(|n| n.serial)
                             {
-                                let _ = guard!(&mut exit_rx, self.set_output_armed(id, serial, false), pipewire_exited);
+                                let _ = guard!(&mut exit_rx, self.set_output_armed(id, serial, "", false), pipewire_exited);
                             }
                             if let Some(node) = self.device_nodes.remove(&id) {
                                 // Mixyard: consent and arming end with this appearance of the device.

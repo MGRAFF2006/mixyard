@@ -266,10 +266,19 @@ consent_cases() {
   check "after the device changed, Ctap is exact silence" c_silent mixyard_ctap c-changed
   check "status: the attachment needs consent again" c_attachment Cmic 0 NeedsConsent
   curl -s -X POST -H 'Content-Type: application/json' \
-    --data "{\"Pipewire\":{\"SetMicConsent\":[$(pw_id ci_hw_source),$old_serial,true]}}" \
+    --data "{\"Pipewire\":{\"SetMicConsent\":[$(pw_id ci_hw_source),$old_serial,\"ci_hw_source\",true]}}" \
     "$API/api/command" > "$CASE_OUT/c-stale-grant.json"
   check "granting with the old device's serial is refused" grep -q 'changed since it was listed' "$CASE_OUT/c-stale-grant.json"
   check "and links nothing" pwh_ok c-stale links --from ci_hw_source --expect-count 0
+  # #167: after a PipeWire restart ids and serials start over, so a client that missed it can
+  # hold the right id and serial for another device. The node name it saw must match too.
+  curl -s -X POST -H 'Content-Type: application/json' \
+    --data "{\"Pipewire\":{\"SetMicConsent\":[$(pw_id ci_hw_source),$(pw_serial ci_hw_source),\"ci_hw_other_mic\",true]}}" \
+    "$API/api/command" > "$CASE_OUT/c-wrong-name-grant.json"
+  check "granting with the right serial but another device's name is refused" \
+    grep -q 'changed since it was listed' "$CASE_OUT/c-wrong-name-grant.json"
+  check "and links nothing either" pwh_ok c-wrong-name links --from ci_hw_source --expect-count 0
+  check "status: ci_hw_source still has no consent" c_device_flag Source ci_hw_source consented false
   cli consent grant ci_hw_source
   sleep 0.5
   check "consent for the new device captures it" c_mic_copy c-new-device
