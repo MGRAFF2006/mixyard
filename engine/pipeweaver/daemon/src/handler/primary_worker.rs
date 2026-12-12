@@ -158,17 +158,12 @@ impl PrimaryWorker {
             // shutdown during the start stops the engine there. Mixyard (#193): the
             // manager waits for the devices present at the start before it reports ready
             // and may notify this worker meanwhile; take those notifications here, so it
-            // never blocks on a full queue. The status is read once it is ready anyway.
-            let mut early_profile_change = false;
-            let mut early_stop = false;
+            // never blocks on a full queue.
+            let mut notes = StartNotes::default();
             let ready = loop {
                 select! {
                     ready = &mut ready_receiver => break Some(ready),
-                    Some(message) = worker_receiver.recv() => match message {
-                        WorkerMessage::TransientChange => {}
-                        WorkerMessage::ProfileChanged => early_profile_change = true,
-                        WorkerMessage::ManagerStopped => early_stop = true,
-                    },
+                    Some(message) = worker_receiver.recv() => notes.note(message),
                     _ = self.shutdown.recv() => break None,
                 }
             };
@@ -205,15 +200,25 @@ impl PrimaryWorker {
 
             debug!("[PrimaryWorker] Pipewire Manager Ready, Loading Initial Status");
 
+            // Load the initial status. Mixyard (#193): it covers every change before it,
+            // and the notifications are still taken while the manager answers.
+            if !notes.stopped {
+                notes.changed = false;
+                let initial = self.update_status(&command_sender, true);
+                while_noting(initial, &mut worker_receiver, &mut notes).await;
+            }
             // Mixyard (#193): an engine that stopped while starting is not reported alive.
-            if !early_stop {
-                // Load the initial status
-                self.update_status(&command_sender, true).await;
+            if !notes.stopped {
+                // A change after the initial status's snapshot is read again.
+                if notes.changed {
+                    self.update_status(&command_sender, false).await;
+                }
 
                 // Set the manager as alive
                 let _ = self.manager_alive.send(true);
             }
-            let mut profile_changed = early_profile_change;
+            let mut profile_changed = notes.profile_changed;
+            let mut early_stop = notes.stopped;
 
             loop {
                 // Mixyard (#193): the manager stopped while this worker waited for it.
@@ -719,6 +724,43 @@ pub enum WorkerMessage {
     ManagerStopped,
 }
 
+/// Mixyard (#193): what the manager reported while the worker waited for its start.
+#[derive(Default)]
+struct StartNotes {
+    changed: bool,
+    profile_changed: bool,
+    stopped: bool,
+}
+
+impl StartNotes {
+    fn note(&mut self, message: WorkerMessage) {
+        match message {
+            WorkerMessage::TransientChange => self.changed = true,
+            WorkerMessage::ProfileChanged => {
+                self.changed = true;
+                self.profile_changed = true;
+            }
+            WorkerMessage::ManagerStopped => self.stopped = true,
+        }
+    }
+}
+
+/// Mixyard (#193): runs `future` while taking the manager's notifications, so a manager
+/// that `future` waits for never blocks on a full worker queue meanwhile.
+async fn while_noting<F: std::future::Future>(
+    future: F,
+    receiver: &mut mpsc::Receiver<WorkerMessage>,
+    notes: &mut StartNotes,
+) -> F::Output {
+    tokio::pin!(future);
+    loop {
+        select! {
+            output = &mut future => return output,
+            Some(message) = receiver.recv() => notes.note(message),
+        }
+    }
+}
+
 pub async fn start_primary_worker(
     message_receiver: mpsc::Receiver<DaemonMessage>,
     shutdown: Stop,
@@ -830,6 +872,42 @@ mod tests {
         let (tx, rx) = oneshot::channel::<PipewireStop>();
         drop(tx);
         assert_eq!(engine_stop_within(rx, limit).await, EngineStop::Unclean);
+    }
+
+    /// A stand-in for an engine that reports more changes than the worker queue holds before
+    /// it reads its next command, as the real one may while it starts.
+    fn busy_engine() -> (Manage, mpsc::Receiver<WorkerMessage>) {
+        let (tx, mut rx) = mpsc::channel(8);
+        let (worker_tx, worker_rx) = mpsc::channel(4);
+        tokio::spawn(async move {
+            let _ = worker_tx.send(WorkerMessage::ProfileChanged).await;
+            for _ in 0..16 {
+                let _ = worker_tx.send(WorkerMessage::TransientChange).await;
+            }
+            if let Some(ManagerMessage::GetAudioConfiguration(reply)) = rx.recv().await {
+                let _ = reply.send(AudioConfiguration::default());
+            }
+        });
+        (tx, worker_rx)
+    }
+
+    /// Mixyard (#193): the first status read after the start takes the engine's notifications
+    /// meanwhile; without that, an engine blocked on the full queue never answers it.
+    #[tokio::test]
+    async fn the_first_status_is_read_while_the_engine_reports_changes() {
+        let limit = Duration::from_secs(5);
+        let (pw_tx, mut worker_rx) = busy_engine();
+        let mut notes = StartNotes::default();
+        let mut worker = worker();
+        let status = worker.update_status(&pw_tx, true);
+        let read = time::timeout(limit, while_noting(status, &mut worker_rx, &mut notes)).await;
+        assert_eq!(read.ok(), Some(true), "the engine blocked");
+        assert!(notes.changed && notes.profile_changed && !notes.stopped);
+
+        let (pw_tx, _worker_rx) = busy_engine();
+        let short = Duration::from_millis(200);
+        let plain = time::timeout(short, worker.update_status(&pw_tx, true)).await;
+        assert!(plain.is_err(), "without the notes the engine never answers");
     }
 
     #[tokio::test]

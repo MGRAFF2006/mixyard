@@ -84,7 +84,7 @@ status_json() { curl -sf "$API/api/get-devices"; }
 engine_up() {
   local _
   for _ in $(seq 150); do
-    curl -sf -o /dev/null "$API/api/get-devices" && return 0
+    curl -sf -m 2 -o /dev/null "$API/api/get-devices" && return 0
     sleep 0.2
   done
   return 1
