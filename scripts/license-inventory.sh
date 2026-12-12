@@ -60,11 +60,11 @@ version=$("$CARGO_ABOUT" --version 2> /dev/null | awk '{print $2}') ||
 #   - every file that Rust code outside tests/ includes with include_bytes!, or with
 #     include_str! unless it is code or JSON or TOML configuration, with any of the
 #     macro delimiters.
-# An include macro whose argument is not a plain string literal fails: its file cannot
-# be checked. Lines that are only a // comment (doc examples) are skipped; anywhere
-# else a macro counts, also with comments between its name, "!" and the delimiter, so
-# a false match fails rather than hides a file. include_dir! is allowed only for the
-# Vite output (WEB_CONTENT below), which the npm inventory covers. Paths are relative to engine/pipeweaver, or to the repository for files
+# scripts/licenses/rust-includes.mjs finds the include macros outside comments, with
+# a lexer for Rust's comments and literals. One whose argument is not a plain string
+# literal, or a renamed one, fails: its file cannot be checked. include_dir! is
+# allowed only for the Vite output (WEB_CONTENT below), which the npm inventory
+# covers. Paths are relative to engine/pipeweaver, or to the repository for files
 # outside it.
 WEB_CONTENT="engine/pipeweaver/daemon/src/servers/http_server.rs ./daemon/web-content/"
 WEB_PROJECT_FILES='^engine/pipeweaver/web/(\.editorconfig|\.gitattributes|\.gitignore|\.vscode/extensions\.json|README\.md|index\.html|jsconfig\.json|package\.json|package-lock\.json)$'
@@ -77,19 +77,9 @@ shipped_assets() {
     -o -path engine/pipeweaver/web/public -o -path engine/pipeweaver/web/dist \) -prune \
     -o ! -type d -print) |
     { grep -Ev '\.(vue|js|mjs|cjs|ts|css|scss)$' || true; } | { grep -Ev "$WEB_PROJECT_FILES" || true; }
-  # shellcheck disable=SC2016 # Perl code, not shell.
   (cd "$ROOT" && find src engine/pipeweaver -name '*.rs' -not -path '*/target/*' \
-    -not -path '*/node_modules/*' -not -path '*/tests/*' -print0 |
-    xargs -0 perl -0777 -ne 's{^[ \t]*//.*$}{}mg;
-    my $gap = qr{(?:\s|/\*.*?\*/|//[^\n]*\n)*}s;
-    while (/include_(bytes|str|dir)$gap!$gap[\(\[\{]\s*("([^"\\]+)")?/g) {
-      my ($m, $t) = ($1, $3);
-      if (!defined $t) { print "UNSUPPORTED $ARGV\n"; next; }
-      if ($m eq "dir") { print "DIR $ARGV $t\n"; next; }
-      next if $m eq "str" && $t =~ /\.(rs|json|toml)$/;
-      (my $d = $ARGV) =~ s{/[^/]+$}{};
-      print "$d/$t\n";
-    }') | while IFS= read -r path; do
+    -not -path '*/node_modules/*' -not -path '*/tests/*' -print0 | LC_ALL=C sort -z |
+    xargs -0 node "$ROOT/scripts/licenses/rust-includes.mjs") | while IFS= read -r path; do
     case $path in
       "UNSUPPORTED "*) die "${path#UNSUPPORTED }: include_bytes!/include_str!/include_dir! without a plain string literal; the asset check cannot follow it" ;;
       "DIR "*)

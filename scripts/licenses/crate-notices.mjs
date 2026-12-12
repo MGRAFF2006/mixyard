@@ -194,7 +194,8 @@ for (const pkg of vendored) {
 const SOURCE = /\.(rs|c|h|cc|cpp|hpp|s|S)$/;
 const SKIP = new Set(["tests", "benches", "examples", "target", "fuzz", ".git"]);
 const NOTICE_LINE = /\bcopyright\b\s*(\(c\)|©|ⓒ|\d{4})|SPDX-FileCopyrightText:/i;
-const NAMED_LINE = /\b[Cc]opyright\s+(?!(notice|holder|owner|license|law|string|text|statement|info)\b)[A-Z]/;
+const NAMED_LINE =
+  /\b[Cc]opyright\s+(?!(?:[Nn]otice|[Hh]olders?|[Oo]wner|[Ll]icense|[Ll]aw|[Ss]tring|[Tt]ext|[Ss]tatement|[Ii]nfo)\b)[A-Z]/;
 const GRANT = /Redistribution and use in source and binary forms|Permission is hereby granted|Permission to use, copy, modify/i;
 const stripComment = (raw) => {
   let line = raw.replace(/\s*\*\/\s*$/, "");
@@ -214,8 +215,15 @@ const grantBlock = (lines, i) => {
     from = open;
     while (to < lines.length - 1 && !lines[to].includes("*/")) to++;
   } else {
-    while (from > 0 && /^\s*\/\//.test(lines[from - 1])) from--;
-    while (to < lines.length - 1 && /^\s*\/\//.test(lines[to + 1])) to++;
+    // A block of line comments with the grant's marker (//, /// or //!), across blank
+    // lines between them.
+    const marker = (l) => /^\s*(\/\/[/!]?)/.exec(l)?.[1];
+    const own = marker(lines[i]);
+    const sameOrBlank = (l) => /^\s*$/.test(l) || marker(l) === own;
+    while (from > 0 && sameOrBlank(lines[from - 1])) from--;
+    while (to < lines.length - 1 && sameOrBlank(lines[to + 1])) to++;
+    while (from < i && marker(lines[from]) !== own) from++;
+    while (to > i && marker(lines[to]) !== own) to--;
   }
   return lines.slice(from, to + 1).map((l) => l.trimEnd()).join("\n");
 };

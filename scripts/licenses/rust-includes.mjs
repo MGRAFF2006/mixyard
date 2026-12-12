@@ -1,0 +1,98 @@
+// The files Rust sources include at compile time, for the asset check in
+// scripts/license-inventory.sh (#186).
+//
+// Usage: node rust-includes.mjs FILE.rs...
+// Prints one line per include_bytes!/include_str!/include_dir! invocation:
+//   DIR/LITERAL            include_bytes!, or include_str! of anything but .rs, .json
+//                          or .toml, with DIR the including file's directory
+//   DIR FILE LITERAL       include_dir!
+//   UNSUPPORTED FILE       an argument that is not a plain string literal, or a macro
+//                          renamed with `as`, which the check cannot follow
+// Comments are removed by a small lexer that knows Rust's nested block comments,
+// strings, raw strings and character literals, so a doc example does not count and a
+// comment cannot hide an invocation.
+import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
+
+const IDENT = /[A-Za-z0-9_]/;
+
+// stripComments(src): src with each comment replaced by a space.
+function stripComments(src) {
+  let out = "";
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const c = src[i];
+    const d = src[i + 1];
+    if (c === "/" && d === "/") {
+      while (i < n && src[i] !== "\n") i++;
+      out += " ";
+      continue;
+    }
+    if (c === "/" && d === "*") {
+      let depth = 1;
+      i += 2;
+      while (i < n && depth > 0) {
+        if (src[i] === "/" && src[i + 1] === "*") {
+          depth++;
+          i += 2;
+        } else if (src[i] === "*" && src[i + 1] === "/") {
+          depth--;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+      out += " ";
+      continue;
+    }
+    // Raw strings (r"..", r#".."#, br"..") end only at their own delimiter.
+    if ((c === "r" || (c === "b" && d === "r")) && !(i > 0 && IDENT.test(src[i - 1]))) {
+      const m = /^b?r(#*)"/.exec(src.slice(i, i + 256));
+      if (m) {
+        const close = `"${m[1]}`;
+        const end = src.indexOf(close, i + m[0].length);
+        const stop = end === -1 ? n : end + close.length;
+        out += src.slice(i, stop);
+        i = stop;
+        continue;
+      }
+    }
+    if (c === '"') {
+      let j = i + 1;
+      while (j < n && src[j] !== '"') j += src[j] === "\\" ? 2 : 1;
+      out += src.slice(i, j + 1);
+      i = j + 1;
+      continue;
+    }
+    // A character literal ('"', '\'', '\u{..}'); otherwise a lifetime's quote.
+    if (c === "'") {
+      const m = /^'(\\(u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|.)|[^\\'\n])'/u.exec(src.slice(i, i + 16));
+      if (m) {
+        out += m[0];
+        i += m[0].length;
+        continue;
+      }
+    }
+    out += c;
+    i++;
+  }
+  return out;
+}
+
+const MACRO = /\binclude_(bytes|str|dir)\s*!\s*[([{]\s*/g;
+const RENAMED = /\binclude_(bytes|str|dir)\s+as\b/;
+for (const file of process.argv.slice(2)) {
+  const code = stripComments(readFileSync(file, "utf8"));
+  if (RENAMED.test(code)) console.log(`UNSUPPORTED ${file}`);
+  for (const m of code.matchAll(MACRO)) {
+    const literal = /^"([^"\\]+)"/.exec(code.slice(m.index + m[0].length));
+    if (!literal) {
+      console.log(`UNSUPPORTED ${file}`);
+    } else if (m[1] === "dir") {
+      console.log(`DIR ${file} ${literal[1]}`);
+    } else if (!(m[1] === "str" && /\.(rs|json|toml)$/.test(literal[1]))) {
+      console.log(`${dirname(file)}/${literal[1]}`);
+    }
+  }
+}
