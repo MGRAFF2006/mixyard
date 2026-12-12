@@ -100,7 +100,8 @@ pub enum APICommand {
     /// Mixyard: microphone consent for a real input, for this engine session.
     /// Node id, then the `serial` and `name` its status shows, then granted. Granting fails
     /// when the serial or the node name no longer matches (the device changed, or PipeWire
-    /// restarted and gave the id and serial to another device); revoking always unlinks it.
+    /// restarted and gave the id and serial to another device). Revoking checks neither: it
+    /// unlinks whichever device the node id names now.
     SetMicConsent(u32, u32, String, bool),
     /// Mixyard: arm or disarm a real output, like `SetMicConsent`.
     SetOutputArmed(u32, u32, String, bool),

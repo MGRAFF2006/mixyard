@@ -302,8 +302,8 @@ fn get_node_id_by_name(status: &DaemonStatus, name: &str) -> Result<Ulid> {
     bail!("Node name {} not Found", name);
 }
 
-/// A real device the daemon lists, by PipeWire node id or node.name: its node id and serial.
-/// The node id, serial and node name of a device, as a grant names it.
+/// A real device the daemon lists, by PipeWire node id or node.name: its node id, serial and
+/// node name, as a grant names it.
 fn find_device(
     status: &DaemonStatus,
     kind: DeviceType,

@@ -62,8 +62,10 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       unlinked and listed again without its grant). A grant or arm names the
       node id, `object.serial` and `node.name` the client saw, and the daemon
       refuses it when the serial or the name differs, so a client that missed a
-      PipeWire restart cannot grant another device that now has the id and
-      serial (#167). Every link to a real device
+      PipeWire restart cannot grant a device with another `node.name` that now
+      has the id and serial (#167). Two identical devices whose names PipeWire
+      tells apart only by order (`…analog-stereo`, `…analog-stereo.2`) can
+      still trade places across such a restart. Every link to a real device
       carries the serial its grant was checked against, checked when the link
       is requested and again when PipeWire confirms it (by then PipeWire has
       announced any device that took over a reused id), and a mismatch drops
