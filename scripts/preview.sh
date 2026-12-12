@@ -257,12 +257,13 @@ purge_store() {
   say "Deleted $STORE"
 }
 
-# symlink_in_path PATH: PATH or one of its ancestors is a symbolic link.
+# symlink_in_path PATH: absolute PATH or one of its ancestors is a symbolic link.
+# String operations walk up, so a name ending in a newline keeps it.
 symlink_in_path() {
   local p=$1
-  while [ "$p" != / ] && [ -n "$p" ]; do
+  while [ -n "$p" ]; do
     [ -L "$p" ] && return 0
-    p=$(dirname "$p")
+    p=${p%/*}
   done
   return 1
 }
@@ -311,13 +312,13 @@ cmd_install() {
     die "cannot write a service for $INSTALL_DIR: the path contains a quote, backslash, \$ or %" ;;
   esac
 
-  mkdir -p "$INSTALL_DIR" "$(dirname "$unit")"
+  mkdir -p "$INSTALL_DIR" "${unit%/*}"
   local bin
   for bin in "${BINARIES[@]}"; do
     install -m 0755 "$BUILD_DIR/$bin" "$INSTALL_DIR/$bin"
   done
   local tmp
-  tmp=$(mktemp "$(dirname "$unit")/.$UNIT_NAME.XXXXXX")
+  tmp=$(mktemp "${unit%/*}/.$UNIT_NAME.XXXXXX")
   cat > "$tmp" << EOF
 $UNIT_MARK; 'scripts/preview.sh uninstall' removes it.
 [Unit]
@@ -343,7 +344,7 @@ EOF
   if [ "$loaded" != "$unit" ]; then
     rm -f -- "$unit"
     systemctl --user daemon-reload
-    die "systemd's user manager does not load units from $(dirname "$unit") (is XDG_CONFIG_HOME different in your session?); use 'scripts/preview.sh run' instead"
+    die "systemd's user manager does not load units from ${unit%/*} (is XDG_CONFIG_HOME different in your session?); use 'scripts/preview.sh run' instead"
   fi
   # The service replaces the UI's "start on login" entry; both would race at login.
   remove_autostart
