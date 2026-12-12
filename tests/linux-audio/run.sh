@@ -90,8 +90,10 @@ daemon_start() {
 }
 
 # daemon_stop LABEL: SIGTERM; the daemon must exit by itself with status 0 and
-# remove its IPC socket (a crash would also free its graph objects, so the
-# graph checks after a stop cannot tell a clean shutdown from one).
+# remove its IPC socket ($SOCK, set and checked in case 2). A crash would also
+# free its graph objects, so the graph checks after a stop cannot tell a clean
+# shutdown from one. The daemon exits nonzero when its worker, its IPC server
+# or the audio engine fails to stop cleanly.
 daemon_stop() {
   kill -TERM "$DAEMON_PID"
   local _ rc=0
@@ -101,7 +103,7 @@ daemon_stop() {
   DAEMON_PID=""
   [ "$rc" -eq 0 ] || fail "daemon exited with status $rc after SIGTERM ($1): $(tail -5 "$DAEMON_LOG")"
   note "ok: daemon exited with status 0 after SIGTERM ($1)"
-  check "daemon removed its IPC socket after SIGTERM ($1)" test ! -e "$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket"
+  check "daemon removed its IPC socket after SIGTERM ($1)" test ! -e "$SOCK"
 }
 
 hw_untouched() {
