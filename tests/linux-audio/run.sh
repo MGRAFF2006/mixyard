@@ -73,7 +73,8 @@ pw_id() { pwh nodes --prop "node.name=$1" | json_get nodes.0.id; }
 pw_serial() { pwh nodes --prop "node.name=$1" 2> /dev/null | json_get nodes.0.serial 2> /dev/null; }
 
 daemon_start() {
-  "$BIN/mixyard-daemon" --background > "$CASE_OUT/daemon-$1.log" 2>&1 &
+  DAEMON_LOG=$CASE_OUT/daemon-$1.log
+  "$BIN/mixyard-daemon" --background > "$DAEMON_LOG" 2>&1 &
   DAEMON_PID=$!
   local _
   for _ in $(seq 150); do
@@ -88,14 +89,19 @@ daemon_start() {
   sleep 1 # let the daemon finish linking its filters
 }
 
-# daemon_stop: SIGTERM, then the graph must be free of Mixyard objects.
+# daemon_stop LABEL: SIGTERM; the daemon must exit by itself with status 0 and
+# remove its IPC socket (a crash would also free its graph objects, so the
+# graph checks after a stop cannot tell a clean shutdown from one).
 daemon_stop() {
   kill -TERM "$DAEMON_PID"
-  local _
+  local _ rc=0
   for _ in $(seq 100); do kill -0 "$DAEMON_PID" 2> /dev/null || break; sleep 0.1; done
   kill -0 "$DAEMON_PID" 2> /dev/null && fail "daemon still running 10 s after SIGTERM"
-  wait "$DAEMON_PID" || true
+  wait "$DAEMON_PID" || rc=$?
   DAEMON_PID=""
+  [ "$rc" -eq 0 ] || fail "daemon exited with status $rc after SIGTERM ($1): $(tail -5 "$DAEMON_LOG")"
+  note "ok: daemon exited with status 0 after SIGTERM ($1)"
+  check "daemon removed its IPC socket after SIGTERM ($1)" test ! -e "$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket"
 }
 
 hw_untouched() {
@@ -493,7 +499,7 @@ kill "$MUSIC_PLAY"; wait "$MUSIC_PLAY" 2> /dev/null || true
 
 # ------------------------------------------------------------------------------
 note "== 6. SIGTERM teardown; restart does not re-attach real devices"
-daemon_stop
+daemon_stop first
 check "no Mixyard nodes or links after SIGTERM" pwh_ok no-owned-after-stop assert-no-owned --wait 5
 check "fake hardware unlinked after stop" hw_untouched after-stop
 # Seed an application assignment, as upstream's default profile had, so that
@@ -652,7 +658,7 @@ check "default metadata: no change while another output existed, at most a fallb
   pwh_ok metadata-changes metadata-changes "$CASE_OUT/metadata-monitor.log" --baseline "$CASE_OUT/default-metadata-before.json" \
   --window-dump "$CASE_OUT/no-other-sink.pw-dump.json" --window-start "$WINDOW_START" --window-end "$WINDOW_END"
 check "default metadata as before" pwh_ok metadata-sink-back metadata --expect "$CASE_OUT/default-metadata-before.json"
-daemon_stop
+daemon_stop final
 check "no Mixyard nodes or links after the second SIGTERM" pwh_ok no-owned-final assert-no-owned --wait 5
 pwh node-names > "$CASE_OUT/final-nodes.txt" || fail "no final node list"
 check "graph nodes back to the baseline" diff "$CASE_OUT/baseline-nodes.txt" "$CASE_OUT/final-nodes.txt"
