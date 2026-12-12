@@ -15,7 +15,7 @@ graph:
 | 2. Control surface | Socket directory 0700 and socket 0600, owned by the user; the daemon's only listener is `127.0.0.1:6498`; a connection to a non-loopback address is refused; a foreign `Host` (DNS rebinding, or `localhost`) and a command or WebSocket upgrade from another origin (including another loopback address) get 403; responses forbid framing; the client refuses a runtime directory other users can write | `stat`, `ss`, `curl` |
 | 3. Mix matrix | Four sources (one tone each) into three mixes: every tone at `AMP · 10^(dB/20)` of its send within 0.01 dB in every second and every 10 ms block, with no glitch, sends from −40 to +12 dB; a tone without a send below −90 dB in every block | per-frequency correlation of the captures (`pwh.py levels`) |
 | 4. One send change, mix switch | Changing one send moves only that tone, only in that mix; a target switched to another mix while it plays carries that mix's tones at its send levels from two seconds into the capture (the switch is not ramped, so the second it falls in is not checked) | `levels` on all three mixes and on the switched target |
-| 5. Mutes | A send muted mid-capture fades on both channels, not before the capture frame at which the command was sent: full level until 10 ms before the end, then a linear 10 ms fade (the peak of each 2.5 ms quarter inside the linear envelope), no step above twice the bound of a 10 ms fade, then exact zeros; so does a send removed mid-capture; a mute button and a target mute give exact zeros; unmute restores the level | `pwh.py click`, `silence`, `levels` |
+| 5. Mutes | A send muted mid-capture fades on both channels, not before the capture frame at which the command was sent and at most 200 ms after it: full level until 10 ms before the end, then a linear 10 ms fade (the peak of each 2.5 ms quarter inside the linear envelope), no step above twice the bound of a 10 ms fade, then exact zeros; so does a send removed mid-capture; a mute button and a target mute give exact zeros; unmute restores the level | `pwh.py click`, `silence`, `levels` |
 | 6. Live add | Adding a source and a mix while a mix plays: no run of exact zeros and every level held in that mix; a tone then played into the new source is in that mix at its send level; the new mix plays at once | `levels`, `pwh.py zero-runs` |
 | 7. Source loss | Removing a source while two mixes play: the other tones keep their levels, with no run of zeros; afterwards the lost tone is absent | `levels`, `zero-runs` |
 | 8. Latency | A 0 dB send through the matrix and target node is a bit-exact copy, in the same cycle (lag 0), of the signal entering the matrix, on each channel; the ramp's right channel is −0.5 times its left, so a left channel fed to both sides fails | `pwh.py lag`: index-coded ramp, the source's monitor and the target's in one recording per channel |
@@ -37,8 +37,10 @@ both channels; case 8 checks that each channel reaches its own side.
 
 `click` checks the fade's shape against an envelope (each quarter's peak within
 3 % of a linear fade's), so a slightly curved fade inside it passes. With the
-command's capture frame it bounds how early the fade may start, not how late:
-a fade some hundred milliseconds after the command passes too.
+command's capture frame it bounds when the fade starts: not before that frame
+(less 20 ms) and not more than 200 ms after it. The capture file lags the graph
+by about a quantum, so a fade up to that much later than the engine could
+have started it passes.
 
 Negative controls check that `levels`, `silence` and `click` detect a 0.02 dB
 error, a tone that should be absent, a short gap, a skipped buffer, one second
@@ -46,8 +48,8 @@ at half gain, another tone mixed in, 10 ms at 95 % gain, an absent send heard
 for 10 ms, sound where silence is expected, an unramped cut (also one at a
 zero crossing with a silent channel), fades ten times or 20 % too long or
 of the wrong shape, a fade 300 ms before the mute command, a fade before the
-command's capture frame that the 800 ms full-level window alone accepts, and a
-mono capture. `lag` and `zero-runs` were checked against synthetic
+command's capture frame that the 800 ms full-level window alone accepts, a fade
+300 ms after that frame, and a mono capture. `lag` and `zero-runs` were checked against synthetic
 signals with a one-quantum delay, silent channels and a gap.
 
 Any deviation fails the run. The engine's audio callback is not real-time

@@ -27,7 +27,8 @@ use pipewire::properties::properties;
 use pipewire::spa::pod::Pod;
 use pipewire::spa::pod::builder::Builder;
 use pipewire::spa::sys::{
-    SPA_TYPE_OBJECT_ParamProcessLatency, spa_process_latency_build, spa_process_latency_info,
+    SPA_IO_Buffers, SPA_STATUS_HAVE_DATA, SPA_TYPE_OBJECT_ParamProcessLatency, spa_hook,
+    spa_io_buffers, spa_process_latency_build, spa_process_latency_info,
 };
 use pipewire::spa::utils;
 use pipewire::sys as pw_sys;
@@ -36,14 +37,25 @@ use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 use std::rc::Weak;
 use std::slice;
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use strum::IntoEnumIterator;
 use ulid::Ulid;
 
 /// A filter port handle the process callback may use: the port data pointer
-/// `pw_filter_add_port` returned.
+/// `pw_filter_add_port` returned. The port data itself is the port's buffer
+/// io area, as PipeWire last set it (see [`on_io_changed`]).
 #[derive(Clone)]
 pub(crate) struct MatrixPort(NonNull<c_void>);
+
+impl MatrixPort {
+    fn io(&self) -> &AtomicPtr<spa_io_buffers> {
+        // SAFETY: the port data is a pointer-sized block PipeWire allocated
+        // zeroed (a null pointer) and aligned (checked in add_pair), used
+        // only as this atomic, and alive as long as the port (see Send below).
+        unsafe { self.0.cast::<AtomicPtr<spa_io_buffers>>().as_ref() }
+    }
+}
 
 // SAFETY: the pointer is the user data PipeWire allocated for the port; it
 // stays valid until the filter is destroyed. The matrix never removes ports,
@@ -55,6 +67,9 @@ unsafe impl Send for MatrixPort {}
 struct Io {
     /// Samples per channel this cycle, at most a matrix buffer's.
     frames: u32,
+    /// Output ports skipped this cycle because their last buffer was not
+    /// consumed yet (see [`Io::output`]).
+    held: u64,
 }
 
 impl PortIo<MatrixPort> for Io {
@@ -66,33 +81,120 @@ impl PortIo<MatrixPort> for Io {
         for _ in 0..MAX_INPUT_BACKLOG {
             // SAFETY: called from this filter's process callback.
             match unsafe { dsp_buffer(port, None) } {
-                Some(buffer) => newest = Some(&*buffer),
+                Some(samples) => newest = Some(samples),
                 None => break,
             }
         }
-        newest
+        // SAFETY: the span lies in a buffer mapped for this cycle (see
+        // dsp_buffer), which the callback only reads; an input may be mapped
+        // read-only, so it is never borrowed mutably.
+        newest.map(|(data, len)| unsafe { slice::from_raw_parts(data.cast_const(), len) })
     }
 
     fn output(&mut self, port: &MatrixPort) -> Option<&mut [f32]> {
-        // SAFETY: called from this filter's process callback.
+        // PipeWire moves a queued output buffer to the port's io area only
+        // once the consumer has taken the one there, and only one per cycle.
+        // A buffer queued while the last one is still unconsumed (or while
+        // the port has no io area) would wait behind it, and the port would
+        // stay a quantum late for good, behind its other channel. Skip the
+        // port for this cycle instead: its consumer gets the waiting buffer.
+        let io = port.io().load(Ordering::Acquire);
+        // SAFETY: PipeWire keeps an io area valid while it is set on the port;
+        // the status is read the way filter.c reads it in the same cycle.
+        if io.is_null() {
+            return None;
+        }
+        if unsafe { ptr::read_volatile(&raw const (*io).status) } == HAVE_DATA {
+            self.held += 1;
+            return None;
+        }
+        // SAFETY: called from this filter's process callback; an output
+        // buffer is this filter's to write for the cycle, and each port's
+        // buffer is borrowed once per cycle.
         unsafe { dsp_buffer(port, Some(self.frames)) }
+            .map(|(data, len)| unsafe { slice::from_raw_parts_mut(data, len) })
     }
 }
 
 const SAMPLE: usize = size_of::<f32>();
+const HAVE_DATA: i32 = SPA_STATUS_HAVE_DATA as i32;
+
+/// Filter events with only `io_changed` set (see [`on_io_changed`]).
+static IO_EVENTS: pw_sys::pw_filter_events = {
+    // SAFETY: every field is an integer or an optional function pointer,
+    // for which zero is valid (none).
+    let mut events: pw_sys::pw_filter_events = unsafe { std::mem::zeroed() };
+    events.version = pw_sys::PW_VERSION_FILTER_EVENTS;
+    events.io_changed = Some(on_io_changed);
+    events
+};
+
+/// Record a port's buffer io area in its port data, where [`Io::output`]
+/// reads it. PipeWire sets the area (or clears it) on the main loop and
+/// keeps it valid until it sets another one.
+unsafe extern "C" fn on_io_changed(
+    _data: *mut c_void,
+    port_data: *mut c_void,
+    id: u32,
+    area: *mut c_void,
+    size: u32,
+) {
+    if port_data.is_null() || id != SPA_IO_Buffers {
+        return;
+    }
+    // As filter.c itself takes the area.
+    let io = if !area.is_null() && size as usize >= size_of::<spa_io_buffers>() {
+        area.cast()
+    } else {
+        ptr::null_mut()
+    };
+    // SAFETY: every port of the matrix filter is a MatrixPort, whose port
+    // data is the atomic (see MatrixPort::io).
+    let port = MatrixPort(unsafe { NonNull::new_unchecked(port_data) });
+    port.io().store(io, Ordering::Release);
+}
+
+/// The [`IO_EVENTS`] registration on a filter; dropping it unregisters, so
+/// it must drop before the filter does.
+struct IoHook(Box<spa_hook>);
+
+impl IoHook {
+    fn add(filter: &FilterRc) -> Self {
+        // SAFETY: a zeroed hook is an unlinked one; it stays boxed, in place,
+        // until Drop removes it.
+        let mut hook = IoHook(Box::new(unsafe { std::mem::zeroed() }));
+        // SAFETY: a live filter; the events are static and take no data.
+        unsafe {
+            pw_sys::pw_filter_add_listener(
+                filter.as_raw_ptr(),
+                &mut *hook.0,
+                &IO_EVENTS,
+                ptr::null_mut(),
+            );
+        }
+        hook
+    }
+}
+
+impl Drop for IoHook {
+    fn drop(&mut self) {
+        utils::hook::remove(*self.0);
+    }
+}
 
 /// `pw_filter_get_dsp_buffer` with bounds: dequeue the port's next buffer,
-/// hand it back, and return its samples. An input returns only its chunk's
-/// valid span; an output (given the cycle's frames) returns at most what the
-/// buffer holds, and its chunk says exactly that much was written (the
-/// matrix writes every sample of the slice). None when the port has no
-/// buffer, or one the callback cannot use.
+/// hand it back, and return where its samples are and how many. An input
+/// returns only its chunk's valid span; an output (given the cycle's frames)
+/// returns at most what the buffer holds, and its chunk says exactly that much
+/// was written (the matrix writes every sample it is given). None when the
+/// port has no buffer, or one the callback cannot use. No reference into the
+/// buffer is made here: the caller decides whether it reads or writes.
 ///
 /// # Safety
 ///
-/// Only from the process callback of the filter that owns `port`; the slice
-/// is valid until the callback returns.
-unsafe fn dsp_buffer<'a>(port: &MatrixPort, output_frames: Option<u32>) -> Option<&'a mut [f32]> {
+/// Only from the process callback of the filter that owns `port`; the span is
+/// valid until the callback returns.
+unsafe fn dsp_buffer(port: &MatrixPort, output_frames: Option<u32>) -> Option<(*mut f32, usize)> {
     let port = port.0.as_ptr();
     // SAFETY: a port of this filter, in its process callback.
     let buffer = unsafe { pw_sys::pw_filter_dequeue_buffer(port) };
@@ -113,24 +215,26 @@ unsafe fn dsp_buffer<'a>(port: &MatrixPort, output_frames: Option<u32>) -> Optio
 /// # Safety
 ///
 /// `buffer` is a buffer dequeued from a port in the running process callback.
-unsafe fn buffer_samples<'a>(
+unsafe fn buffer_samples(
     buffer: *mut pw_sys::pw_buffer,
     output_frames: Option<u32>,
-) -> Option<&'a mut [f32]> {
+) -> Option<(*mut f32, usize)> {
     // SAFETY: a dequeued pw_buffer points to its spa_buffer, whose datas
-    // array holds n_datas entries; every pointer is checked before use.
+    // array holds n_datas entries; every pointer is checked before use, and
+    // fields are read and written through raw pointers only (an input's
+    // chunk may be read-only).
     unsafe {
         let spa = (*buffer).buffer;
         if spa.is_null() || (*spa).n_datas == 0 || (*spa).datas.is_null() {
             return None;
         }
-        let data = &mut *(*spa).datas;
-        let base = data.data.cast::<u8>();
-        let chunk = data.chunk;
+        let data = (*spa).datas;
+        let base = (*data).data.cast::<u8>();
+        let chunk = (*data).chunk;
         if base.is_null() || chunk.is_null() || !base.cast::<f32>().is_aligned() {
             return None;
         }
-        let max = data.maxsize as usize;
+        let max = (*data).maxsize as usize;
         let (offset, bytes) = match output_frames {
             Some(frames) => {
                 let samples = (frames as usize).min(max / SAMPLE);
@@ -150,10 +254,7 @@ unsafe fn buffer_samples<'a>(
                 (offset, bytes)
             }
         };
-        Some(slice::from_raw_parts_mut(
-            base.add(offset).cast::<f32>(),
-            bytes / SAMPLE,
-        ))
+        Some((base.add(offset).cast::<f32>(), bytes / SAMPLE))
     }
 }
 
@@ -171,6 +272,9 @@ pub(crate) struct ManagedMatrix {
     logged_missing: Vec<u64>,
     /// Oversized-cycle count at the last stats line.
     logged_oversized: u64,
+    /// Output buffers the callback found still unconsumed, so it skipped the
+    /// port for that cycle (see [`Io::output`]).
+    held_outputs: Arc<AtomicU64>,
     /// Sync requests whose ports PipeWire knows, waiting for the callback to
     /// render exactly their spec (see [`Control::settled`]). There is no
     /// fallback: the daemon gives up after its own timeout and reports it,
@@ -182,6 +286,8 @@ pub(crate) struct ManagedMatrix {
     // thread no longer runs the process callback the listener owns (both
     // leaked if the disconnect fails).
     listener: Option<FilterListener<()>>,
+    /// The [`IO_EVENTS`] registration, removed like the listener.
+    io_hook: Option<IoHook>,
     filter: FilterRc,
     /// Set once [`Self::close`] ran.
     closed: bool,
@@ -208,10 +314,12 @@ impl ManagedMatrix {
                 self.id
             );
             std::mem::forget(self.listener.take());
+            std::mem::forget(self.io_hook.take());
             std::mem::forget(self.filter.clone());
             return false;
         }
         self.listener.take();
+        self.io_hook.take();
         true
     }
 }
@@ -278,7 +386,7 @@ impl ManagedMatrix {
         let shared = self.control.shared();
         debug!(
             "[{}] Matrix: cycles {}, core swaps {}, gain commands {}, silent cycles {}, \
-             dropped source blocks {}, render errors {}",
+             dropped source blocks {}, render errors {}, held outputs {}",
             self.id,
             shared.cycles.load(Ordering::Relaxed),
             shared.swaps.load(Ordering::Relaxed),
@@ -286,6 +394,7 @@ impl ManagedMatrix {
             shared.silent_cycles.load(Ordering::Relaxed),
             shared.dropped_sources.load(Ordering::Relaxed),
             shared.render_errors.load(Ordering::Relaxed),
+            self.held_outputs.load(Ordering::Relaxed),
         );
         let oversized = shared.oversized_cycles.load(Ordering::Relaxed);
         if oversized > self.logged_oversized {
@@ -352,6 +461,9 @@ fn add_pair(filter: &FilterRc, direction: utils::Direction, slot: Slot) -> Resul
             )
         };
         let port = NonNull::new(port).ok_or_else(|| anyhow!("Matrix port creation failed"))?;
+        if !port.cast::<AtomicPtr<spa_io_buffers>>().is_aligned() {
+            bail!("Matrix port data is not aligned");
+        }
         ports.push(MatrixPort(port));
     }
     let right = ports.pop().expect("two ports");
@@ -394,6 +506,8 @@ impl Store {
         }
 
         let id = props.matrix_id;
+        let held_outputs = Arc::new(AtomicU64::new(0));
+        let held = held_outputs.clone();
         let listener = filter
             .add_local_listener_with_user_data(())
             .state_changed(move |filter, _, _old, new| {
@@ -417,11 +531,19 @@ impl Store {
                 // a matrix buffer holds, whatever the clock reports.
                 let mut io = Io {
                     frames: frames.min(mixyard_engine_matrix::MAX_FRAMES) as u32,
+                    held: 0,
                 };
                 rt.process(rate, frames, &mut io);
+                if io.held > 0 {
+                    held.fetch_add(io.held, Ordering::Relaxed);
+                }
             })
             .register()
             .map_err(|e| anyhow!("Unable to register the matrix filter: {e:?}"))?;
+        // The binding's io_changed hides the port data, so listen directly,
+        // before the filter connects and its ports get io areas. (Declared
+        // after the filter: on an error below it drops first.)
+        let io_hook = IoHook::add(&filter);
 
         // Zero added latency: the matrix renders within the cycle.
         let mut buffer = vec![];
@@ -450,9 +572,11 @@ impl Store {
             ticks: 0,
             logged_missing: vec![],
             logged_oversized: 0,
+            held_outputs,
             waiting: vec![],
             ready_sender: props.ready_sender,
             listener: Some(listener),
+            io_hook: Some(io_hook),
             filter,
             closed: false,
         });

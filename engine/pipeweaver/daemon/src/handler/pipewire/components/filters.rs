@@ -141,6 +141,11 @@ impl FilterManagement for PipewireManager {
     }
 
     async fn source_link_to_filters(&self, id: Ulid, is_node: bool) -> Result<()> {
+        let source = if is_node {
+            LinkType::Node(id)
+        } else {
+            LinkType::Filter(id)
+        };
         let filter_ids: Vec<Ulid> = self
             .get_device_filters(id)?
             .iter()
@@ -154,12 +159,10 @@ impl FilterManagement for PipewireManager {
             };
 
             if filter_config.state == FilterState::Running {
-                if is_node {
-                    self.link_create_node_to_filter(id, filter_id).await?;
-                } else {
-                    self.link_create_filter_to_filter(id, filter_id).await?;
-                }
-                return Ok(());
+                // Mixyard: checked, like the rest of the chain.
+                return self
+                    .link_create_type_to_type_checked(source, LinkType::Filter(filter_id))
+                    .await;
             }
         }
 
@@ -169,13 +172,8 @@ impl FilterManagement for PipewireManager {
             .get(&id)
             .expect("No pass-through filter found for source");
 
-        if is_node {
-            self.link_create_node_to_filter(id, *pass_id).await?;
-        } else {
-            self.link_create_filter_to_filter(id, *pass_id).await?;
-        }
-
-        Ok(())
+        self.link_create_type_to_type_checked(source, LinkType::Filter(*pass_id))
+            .await
     }
 
     async fn channel_load_filters(&mut self, id: Ulid) -> Result<()> {

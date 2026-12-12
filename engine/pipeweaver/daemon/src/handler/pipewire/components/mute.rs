@@ -16,6 +16,7 @@ use pipeweaver_pipewire::PipewireMessage;
 use pipeweaver_profile::MuteStates;
 use pipeweaver_shared::{MuteState, MuteTarget, NodeType};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use ulid::Ulid;
 
 pub(crate) trait MuteManager {
@@ -61,6 +62,14 @@ pub(crate) trait MuteManager {
     /// [`Self::sync_device_mutes`] for that one device (a newly attached
     /// microphone must not stay live behind a silent source).
     fn reconcile_device_mute(&mut self, node: u32, before: Option<bool>);
+    /// Hold [`Self::reconcile_device_mute`] calls until
+    /// [`Self::end_device_mute_batch`], which reconciles each device once,
+    /// from its state before the batch: while a profile loads or a device
+    /// joins several strips, a device must not be judged half-attached (a
+    /// silent strip replayed first would claim a desktop mute that an
+    /// audible strip replayed next then releases).
+    fn begin_device_mute_batch(&mut self);
+    fn end_device_mute_batch(&mut self);
     /// The desktop changed a device's mute: an unmute ends Mixyard's
     /// ownership of the mute, so Mixyard never unmutes it later.
     fn device_mute_observed(&mut self, node: u32, muted: bool);
@@ -101,6 +110,31 @@ pub(crate) fn device_mute_action(
         // Muted already while it stays in use, or unmuting a device whose
         // mute Mixyard does not own.
         DeviceMuteAction::Nothing
+    }
+}
+
+/// How long a device mute Mixyard sent stands in for PipeWire's report of it.
+/// PipeWire reports a change within milliseconds, but may fold two quick
+/// changes into one report, or report none when the value did not change.
+const DEVICE_MUTE_ECHO: Duration = Duration::from_secs(2);
+
+/// What a device mute report from PipeWire is, given the mute Mixyard sent
+/// last and still waits to see reported (`sent`).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DeviceMuteReport {
+    /// The mute Mixyard sent last.
+    Echo,
+    /// An earlier mute Mixyard sent: the last one is still on its way.
+    Earlier,
+    /// Nothing Mixyard is waiting for: a change from outside.
+    Outside,
+}
+
+pub(crate) fn device_mute_report(sent: Option<bool>, reported: bool) -> DeviceMuteReport {
+    match sent {
+        Some(sent) if sent == reported => DeviceMuteReport::Echo,
+        Some(_) => DeviceMuteReport::Earlier,
+        None => DeviceMuteReport::Outside,
     }
 }
 
@@ -274,6 +308,11 @@ impl MuteManager for PipewireManager {
                 warn!("Muting devices without a confirmed matrix fade: {e}");
             }
             for node in mute {
+                // The desktop may have muted it during the fade; then the
+                // mute is the desktop's, not Mixyard's.
+                if self.observed_device_mute(node) {
+                    continue;
+                }
                 self.set_owned_device_mute(node, true);
             }
         }
@@ -293,6 +332,10 @@ impl MuteManager for PipewireManager {
     }
 
     fn reconcile_device_mute(&mut self, node: u32, before: Option<bool>) {
+        if let Some(batch) = self.device_mute_batch.as_mut() {
+            batch.entry(node).or_insert(before);
+            return;
+        }
         let Some(muted) = self.synced_device_mute(node) else {
             return;
         };
@@ -306,7 +349,32 @@ impl MuteManager for PipewireManager {
         }
     }
 
+    fn begin_device_mute_batch(&mut self) {
+        self.device_mute_batch.get_or_insert_with(HashMap::new);
+    }
+
+    fn end_device_mute_batch(&mut self) {
+        let Some(batch) = self.device_mute_batch.take() else {
+            return;
+        };
+        for (node, before) in batch {
+            self.reconcile_device_mute(node, before);
+        }
+    }
+
     fn device_mute_observed(&mut self, node: u32, muted: bool) {
+        match device_mute_report(self.sent_device_mute(node), muted) {
+            DeviceMuteReport::Echo => {
+                self.sent_device_mutes.remove(&node);
+                return;
+            }
+            // An unmute Mixyard sent before its last mute must not cost that
+            // mute its ownership.
+            DeviceMuteReport::Earlier => return,
+            DeviceMuteReport::Outside => {
+                self.sent_device_mutes.remove(&node);
+            }
+        }
         if !muted && self.owned_device_mutes.remove(&node) {
             debug!("Device {node} unmuted outside Mixyard; its mute is no longer Mixyard's");
         }
@@ -316,6 +384,8 @@ impl MuteManager for PipewireManager {
 trait MuteManagerLocal {
     fn device_mute_action(&self, node: u32, before: Option<bool>, muted: bool) -> DeviceMuteAction;
     fn set_owned_device_mute(&mut self, node: u32, muted: bool);
+    fn observed_device_mute(&self, node: u32) -> bool;
+    fn sent_device_mute(&self, node: u32) -> Option<bool>;
     fn get_source_mute_states(&self, source: Ulid) -> Result<&MuteStates>;
     fn get_source_mute_states_mut(&mut self, source: Ulid) -> Result<&mut MuteStates>;
     fn is_device_effectively_muted(&self, node_id: u32) -> bool;
@@ -323,10 +393,20 @@ trait MuteManagerLocal {
 
 impl MuteManagerLocal for PipewireManager {
     fn device_mute_action(&self, node: u32, before: Option<bool>, muted: bool) -> DeviceMuteAction {
-        // The node list is current before a new device is attached; the
-        // device map is filled after it.
-        let observed = self
-            .device_nodes
+        let observed = self.observed_device_mute(node);
+        let owned = self.owned_device_mutes.contains(&node);
+        device_mute_action(before, muted, observed, owned)
+    }
+
+    /// The device's mute: the one Mixyard sent last while PipeWire has not
+    /// reported it yet, otherwise the one PipeWire last reported. The node
+    /// list is current before a new device is attached; the device map is
+    /// filled after it.
+    fn observed_device_mute(&self, node: u32) -> bool {
+        if let Some(sent) = self.sent_device_mute(node) {
+            return sent;
+        }
+        self.device_nodes
             .get(&node)
             .map(|device| device.muted)
             .or_else(|| {
@@ -336,9 +416,14 @@ impl MuteManagerLocal for PipewireManager {
                     .find(|device| device.node_id == node)
                     .map(|device| device.muted)
             })
-            .unwrap_or(false);
-        let owned = self.owned_device_mutes.contains(&node);
-        device_mute_action(before, muted, observed, owned)
+            .unwrap_or(false)
+    }
+
+    fn sent_device_mute(&self, node: u32) -> Option<bool> {
+        self.sent_device_mutes
+            .get(&node)
+            .filter(|(_, at)| at.elapsed() < DEVICE_MUTE_ECHO)
+            .map(|(muted, _)| *muted)
     }
 
     fn set_owned_device_mute(&mut self, node: u32, muted: bool) {
@@ -348,6 +433,7 @@ impl MuteManagerLocal for PipewireManager {
         } else {
             self.owned_device_mutes.remove(&node);
         }
+        self.sent_device_mutes.insert(node, (muted, Instant::now()));
         let _ = self
             .pipewire()
             .send_message(PipewireMessage::SetDeviceMute(node, muted));
@@ -391,7 +477,7 @@ impl MuteManagerLocal for PipewireManager {
 
 #[cfg(test)]
 mod tests {
-    use super::{DeviceMuteAction::*, device_mute_action};
+    use super::{DeviceMuteAction::*, DeviceMuteReport, device_mute_action, device_mute_report};
 
     #[test]
     fn a_desktop_mute_survives_attach_and_reset() {
@@ -427,5 +513,26 @@ mod tests {
         assert_eq!(device_mute_action(None, false, false, false), Nothing);
         // Unchanged effective state never touches the hardware.
         assert_eq!(device_mute_action(Some(true), true, false, true), Nothing);
+    }
+
+    #[test]
+    fn a_quick_unmute_and_mute_leaves_the_device_muted_and_owned() {
+        // Mixyard owns a device's mute and releases it: it sends an unmute,
+        // which PipeWire has not reported yet (the device still reads muted).
+        assert_eq!(device_mute_action(Some(true), false, true, true), Release);
+        let mut sent = Some(false);
+        // The source falls silent again before the report: the sent unmute
+        // stands in for it, so Mixyard mutes the device again (the stale
+        // report would have said "muted already" and done nothing).
+        let reported = true;
+        let observed = sent.unwrap_or(reported);
+        assert_eq!(device_mute_action(Some(false), true, observed, false), Mute);
+        sent = Some(true);
+        // The unmute is reported first: not a desktop unmute, so the new mute
+        // stays Mixyard's.
+        assert_eq!(device_mute_report(sent, false), DeviceMuteReport::Earlier);
+        // Then the mute itself; afterwards reports are the desktop's.
+        assert_eq!(device_mute_report(sent, true), DeviceMuteReport::Echo);
+        assert_eq!(device_mute_report(None, false), DeviceMuteReport::Outside);
     }
 }

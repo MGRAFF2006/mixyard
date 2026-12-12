@@ -34,6 +34,11 @@ impl Store {
             return self.unmanaged_link_remove(id);
         }
 
+        // Mixyard: a link of a group still being created fails that group.
+        if self.pending_link_removed(id) {
+            return;
+        }
+
         // Something may be trying to mess with a managed link, if so, completely drop our links
         // and report back to whatever is calling us that it's happened, so they can action it.
         if let Some(id) = self.is_managed_link(id)

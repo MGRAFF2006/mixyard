@@ -133,7 +133,7 @@ m_send_mute() {
   record_stop "$CAPTURE_FRAMES"
   pwh_ok "click-send-mute" click --captured "$CASE_OUT/send-mute.wav" --freq "$M_FREQ_alpha" \
     --amplitude "$AMP" --ramp-ms 10 --max-ratio 2 --min-zero-frames "$RATE" --min-full-ms 800 \
-    --command-bytes "$bytes"
+    --command-bytes "$bytes" --command-max-ms 200
 }
 
 # m_send_remove: Alpha is the only send in Solo; remove the send mid-capture,
@@ -149,7 +149,7 @@ m_send_remove() {
   sleep 0.5
   pwh_ok "click-send-remove" click --captured "$CASE_OUT/send-remove.wav" --freq "$M_FREQ_alpha" \
     --amplitude "$AMP" --ramp-ms 10 --max-ratio 2 --min-zero-frames "$RATE" --min-full-ms 800 \
-    --command-bytes "$bytes"
+    --command-bytes "$bytes" --command-max-ms 200
 }
 
 # m_live_add: while Mon records, add a source with a send into Mon and a target
@@ -357,6 +357,16 @@ matrix_cases() {
     pwh_quiet negative-click-anchor click --captured "$CASE_OUT/before-command.wav" --freq "$M_FREQ_alpha" \
     --amplitude "$AMP" --min-zero-frames "$RATE" --min-full-ms 800 \
     --command-bytes $((56 + RATE * 12 / 10 * 8))
+  # A fade 300 ms after the command's capture frame: only the upper bound catches it.
+  pwh tone "$CASE_OUT/late-fade.wav" --tone "$M_FREQ_alpha=$AMP" --seconds 3 --rate "$RATE" \
+    --cut-frame $((RATE * 15 / 10)) --fade-ms 10 > /dev/null
+  pwh_ok late-fade-plain click --captured "$CASE_OUT/late-fade.wav" --freq "$M_FREQ_alpha" \
+    --amplitude "$AMP" --min-zero-frames "$RATE" --min-full-ms 800 --command-bytes $((56 + RATE * 12 / 10 * 8)) ||
+    fail "the late fade must pass with only the lower bound (control)"
+  expect_fail "click detects a fade 300 ms after the command's capture frame" \
+    pwh_quiet negative-click-late click --captured "$CASE_OUT/late-fade.wav" --freq "$M_FREQ_alpha" \
+    --amplitude "$AMP" --min-zero-frames "$RATE" --min-full-ms 800 \
+    --command-bytes $((56 + RATE * 12 / 10 * 8)) --command-max-ms 200
   pwh tone "$CASE_OUT/mono-fade.wav" --tone "$M_FREQ_alpha=$AMP" --seconds 3 --rate "$RATE" \
     --cut-frame $((RATE * 13 / 10)) --fade-ms 10 --channels 1 > /dev/null
   expect_fail "click detects a mono capture" \

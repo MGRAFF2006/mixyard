@@ -108,6 +108,11 @@ fn keep_ab_backup(path: &Path, bytes: &[u8]) -> Result<bool> {
         // Anything but a readable A/B profile there is not a backup, and migrating without one
         // would lose the A/B profile.
         check_ab_backup(&backup)?;
+        // The start that wrote it may have stopped before its data reached the disk (a copy
+        // read from the page cache validates either way): sync it before the original goes.
+        File::open(&backup)
+            .and_then(|f| f.sync_all())
+            .with_context(|| format!("syncing {:?}", backup))?;
         if fs::read(&backup).with_context(|| format!("reading {:?}", backup))? != bytes
             && !already_kept(&backup, bytes)?
         {

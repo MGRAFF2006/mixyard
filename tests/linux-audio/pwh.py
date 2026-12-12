@@ -593,7 +593,9 @@ def cmd_click(args):
 
     With --command-bytes (the capture file's size just before the command was
     sent), the fade starts no earlier than that frame less --command-slack-ms:
-    the file lags the graph, so that frame is at or before the command."""
+    the file lags the graph, so that frame is at or before the command. With
+    --command-max-ms too, it starts no later than that frame plus that much (the
+    file's lag and the command's handling: about one quantum in practice)."""
     rate, ch, samp, data_at = read_wav(args.captured, offset=True)
     ramp = max(1, round(args.ramp_ms * rate / 1000))
     period = max(1, round(rate / args.freq))
@@ -601,11 +603,14 @@ def cmd_click(args):
     res = {"check": "click", "captured": args.captured, "rate": rate, "ramp_frames": ramp, "bound": bound,
            "non_finite": non_finite(samp)}
     errors = []
-    earliest = command_frame = None
+    earliest = latest = command_frame = None
     if args.command_bytes is not None:
         command_frame = max(0, args.command_bytes - data_at) // (4 * ch)
         earliest = command_frame - round(args.command_slack_ms * rate / 1000)
         res.update(command_frame=command_frame, earliest_fade_frame=earliest)
+        if args.command_max_ms is not None:
+            latest = command_frame + round(args.command_max_ms * rate / 1000)
+            res.update(latest_fade_frame=latest)
     if ch != args.channels:
         errors.append(f"{ch} channels, not {args.channels}")
     channels = []
@@ -637,6 +642,9 @@ def cmd_click(args):
         if earliest is not None and fade_start < earliest:
             errors.append(f"channel {c}: the fade starts at frame {fade_start}, before the command "
                           f"at frame {command_frame} less {args.command_slack_ms} ms")
+        if latest is not None and fade_start > latest:
+            errors.append(f"channel {c}: the fade starts at frame {fade_start}, more than "
+                          f"{args.command_max_ms} ms after the command at frame {command_frame}")
         if info["zero_tail_frames"] < args.min_zero_frames:
             errors.append(f"channel {c}: zero tail {info['zero_tail_frames']} < {args.min_zero_frames} frames")
         if step > args.max_ratio * bound:
@@ -1364,6 +1372,8 @@ def main():
     p.add_argument("--command-bytes", type=int,
                    help="capture file size just before the command: the fade must start after it")
     p.add_argument("--command-slack-ms", type=float, default=20)
+    p.add_argument("--command-max-ms", type=float,
+                   help="with --command-bytes: the fade starts at most this long after that frame")
     p.set_defaults(fn=cmd_click)
 
     p = sub.add_parser("zero-runs", help="no run of all-zero frames after the onset")
