@@ -128,7 +128,7 @@ binaries or packages.
 | --- | --- | --- |
 | actix-web, actix-ws, actix-cors | Control API and WebSockets | MIT or Apache-2.0 |
 | rubato | Resampling in the noise filter | MIT or Apache-2.0 |
-| nnnoiseless | RNNoise noise suppression | BSD-3-Clause |
+| nnnoiseless | RNNoise noise suppression; a patched copy of 0.5.2 is vendored in `engine/pipeweaver/vendor/nnnoiseless` with its `COPYING` and `AUTHORS` | BSD-3-Clause |
 | Font Awesome Free (`@fortawesome/*`) | SVG icons in the web UI | Icons CC BY 4.0, code MIT |
 | Vue, @shopify/draggable, focus-trap, click-outside-vue3, fast-json-patch | Web UI | MIT |
 | lilv-sys / lv2_raw, Lilv | LV2 plugin host, **not built** (the `lv2` feature is off) | MIT / ISC |
