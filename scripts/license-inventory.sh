@@ -77,7 +77,7 @@ shipped_assets() {
   (cd "$ROOT" && find src engine/pipeweaver -name '*.rs' -not -path '*/target/*' \
     -not -path '*/node_modules/*' -not -path '*/tests/*' -print0 |
     xargs -0 perl -0777 -ne 's{^[ \t]*//.*$}{}mg;
-    while (/include_(bytes|str|dir)!\s*[\(\[\{]\s*("([^"\\]+)")?/g) {
+    while (/include_(bytes|str|dir)\s*!\s*[\(\[\{]\s*("([^"\\]+)")?/g) {
       my ($m, $t) = ($1, $3);
       if (!defined $t) { print "UNSUPPORTED $ARGV\n"; next; }
       if ($m eq "dir") { print "DIR $ARGV $t\n"; next; }

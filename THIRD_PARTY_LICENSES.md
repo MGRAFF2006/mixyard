@@ -6572,8 +6572,10 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## Copyright lines in crate sources
 
 The copyright notices in each crate's source files, as MIT, BSD and similar licenses
-require them to accompany the code. The license texts they refer to are above. Crates
-without such lines are not listed.
+require them to accompany the code. The license texts they refer to are above, or, for
+source files with a license of their own, in the next section. The list is a superset:
+it includes build-only crates and code behind disabled features. Crates without such
+lines are not listed.
 
 ### ashpd 0.13.12
 
@@ -6618,9 +6620,16 @@ Copyright 2012-2014 The Rust Project Developers. See the COPYRIGHT
 Portions copyright (c) 2015, John Nagle.
 ```
 
+### clap 4.6.1
+
+```text
+Copyright ⓒ 2015-2016 Kevin B. Knapp and [`clap-rs` contributors](https://github.com/clap-rs/clap/graphs/contributors).
+```
+
 ### clap_builder 4.6.0
 
 ```text
+Copyright ⓒ 2015-2016 Kevin B. Knapp and [`clap-rs` contributors](https://github.com/clap-rs/clap/graphs/contributors).
 license: MIT - Copyright (c) 2015 The Rust Project Developers
 ```
 
@@ -6633,6 +6642,7 @@ Copyright 2018 Guillaume Pinot (@TeXitoi) <texitoi@texitoi.eu>,
 ### encoding_rs 0.8.35
 
 ```text
+Copyright Mozilla Foundation. See the COPYRIGHT
 Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
 ```
 
@@ -6723,6 +6733,13 @@ Copyright 2015 The Rust Project Developers. See the COPYRIGHT
 Copyright 2013 The rust-url developers.
 Copyright 2013-2014 The rust-url developers.
 Copyright 2016 The rust-url developers.
+Copyright The rust-url developers.
+```
+
+### idna_adapter 1.2.1
+
+```text
+Copyright The rust-url developers.
 ```
 
 ### image 0.25.10
@@ -6736,6 +6753,19 @@ This software is copyright (C) 1991-2014, Thomas G. Lane, Guido Vollbeding.
 
 ```text
 Copyright (c) 2015 Siyu Wang
+```
+
+### libspa 0.10.1
+
+```text
+Copyright The pipewire-rs Contributors.
+Copyright The pipewire-rs contributors
+```
+
+### libspa-sys 0.10.1
+
+```text
+Copyright The pipewire-rs Contributors.
 ```
 
 ### lock_api 0.4.14
@@ -6762,15 +6792,15 @@ Copyright (C) 2004 by Sun Microsystems, Inc. All rights reserved.
 ### moxcms 0.8.1
 
 ```text
-// Copyright (c) Radzivon Bartoshyk 12/2025. All rights reserved.
-// Copyright (c) Radzivon Bartoshyk 2/2025. All rights reserved.
-// Copyright (c) Radzivon Bartoshyk 3/2025. All rights reserved.
-// Copyright (c) Radzivon Bartoshyk 4/2025. All rights reserved.
-// Copyright (c) Radzivon Bartoshyk 5/2025. All rights reserved.
-// Copyright (c) Radzivon Bartoshyk 6/2025. All rights reserved.
-// Copyright (c) Radzivon Bartoshyk 7/2025. All rights reserved.
-// Copyright (c) Radzivon Bartoshyk 8/2025. All rights reserved.
-// Copyright 2024 (c) the Radzivon Bartoshyk. All rights reserved.
+Copyright (c) Radzivon Bartoshyk 12/2025. All rights reserved.
+Copyright (c) Radzivon Bartoshyk 2/2025. All rights reserved.
+Copyright (c) Radzivon Bartoshyk 3/2025. All rights reserved.
+Copyright (c) Radzivon Bartoshyk 4/2025. All rights reserved.
+Copyright (c) Radzivon Bartoshyk 5/2025. All rights reserved.
+Copyright (c) Radzivon Bartoshyk 6/2025. All rights reserved.
+Copyright (c) Radzivon Bartoshyk 7/2025. All rights reserved.
+Copyright (c) Radzivon Bartoshyk 8/2025. All rights reserved.
+Copyright 2024 (c) the Radzivon Bartoshyk. All rights reserved.
 ```
 
 ### num-complex 0.4.6
@@ -6809,14 +6839,26 @@ Copyright 2016 Amanieu d'Antras
 Copyright 2013-2016 The rust-url developers.
 ```
 
+### pipewire 0.10.1
+
+```text
+Copyright The pipewire-rs Contributors.
+```
+
+### pipewire-sys 0.10.1
+
+```text
+Copyright The pipewire-rs Contributors.
+```
+
 ### pxfm 0.1.28
 
 ```text
-// Copyright (c) Radzivon Bartoshyk 4/2025. All rights reserved.
-// Copyright (c) Radzivon Bartoshyk 6/2025. All rights reserved.
-// Copyright (c) Radzivon Bartoshyk 7/2025. All rights reserved.
-// Copyright (c) Radzivon Bartoshyk 8/2025. All rights reserved.
-// Copyright (c) Radzivon Bartoshyk 9/2025. All rights reserved.
+Copyright (c) Radzivon Bartoshyk 4/2025. All rights reserved.
+Copyright (c) Radzivon Bartoshyk 6/2025. All rights reserved.
+Copyright (c) Radzivon Bartoshyk 7/2025. All rights reserved.
+Copyright (c) Radzivon Bartoshyk 8/2025. All rights reserved.
+Copyright (c) Radzivon Bartoshyk 9/2025. All rights reserved.
 ```
 
 ### rand 0.10.2
@@ -6847,6 +6889,12 @@ Copyright 2016 rustc-version-rs developers
 
 ```text
 Copyright 2018 Ulf Adams
+```
+
+### serde_json 1.0.150
+
+```text
+copyright Alexander Huszagh.
 ```
 
 ### shlex 1.3.0
@@ -6925,6 +6973,12 @@ Copyright 2013-2016 The rust-url developers.
 Copyright 2016 The rust-url developers.
 ```
 
+### utf8_iter 1.0.4
+
+```text
+Copyright Mozilla Foundation
+```
+
 ### uuid 1.23.0
 
 ```text
@@ -6932,6 +6986,726 @@ Copyright (c) 2014 The Rust Project Developers
 Copyright (c) 2018-2024 The rust-random Project Developers
 Copyright 2013-2014 The Rust Project Developers.
 Copyright 2018 The Uuid Project Developers.
+```
+
+## License texts in crate sources
+
+Source files that carry a license grant of their own, usually for code taken from
+elsewhere. Each grant's comment block is reproduced as written.
+
+### encoding_rs 0.8.35
+
+In `src/data.rs`, `src/gb18030_2022.rs`, `src/lib.rs`:
+
+```text
+// Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+// 1. Redistributions of source code must retain the above copyright notice, this
+//    list of conditions and the following disclaimer.
+//
+// 2. Redistributions in binary form must reproduce the above copyright notice,
+//    this list of conditions and the following disclaimer in the documentation
+//    and/or other materials provided with the distribution.
+//
+// 3. Neither the name of the copyright holder nor the names of its
+//    contributors may be used to endorse or promote products derived from
+//    this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### futures-channel 0.3.32
+
+In `src/mpsc/queue.rs`:
+
+```text
+/* Copyright (c) 2010-2011 Dmitry Vyukov. All rights reserved.
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *
+ *    1. Redistributions of source code must retain the above copyright notice,
+ *       this list of conditions and the following disclaimer.
+ *
+ *    2. Redistributions in binary form must reproduce the above copyright
+ *       notice, this list of conditions and the following disclaimer in the
+ *       documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY DMITRY VYUKOV "AS IS" AND ANY EXPRESS OR IMPLIED
+ * WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT
+ * SHALL DMITRY VYUKOV OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+ * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+ * LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
+ * OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
+ * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ *
+ * The views and conclusions contained in the software and documentation are
+ * those of the authors and should not be interpreted as representing official
+ * policies, either expressed or implied, of Dmitry Vyukov.
+ */
+```
+
+### image 0.25.10
+
+In `src/codecs/jpeg/transform.rs`:
+
+```text
+/*
+fdct is a Rust translation of jfdctint.c from the
+Independent JPEG Group's libjpeg version 9a
+obtained from http://www.ijg.org/files/jpegsr9a.zip
+It comes with the following conditions of distribution and use:
+
+    In plain English:
+
+    1. We don't promise that this software works.  (But if you find any bugs,
+        please let us know!)
+    2. You can use this software for whatever you want.  You don't have to pay us.
+    3. You may not pretend that you wrote this software.  If you use it in a
+       program, you must acknowledge somewhere in your documentation that
+       you've used the IJG code.
+
+    In legalese:
+
+    The authors make NO WARRANTY or representation, either express or implied,
+    with respect to this software, its quality, accuracy, merchantability, or
+    fitness for a particular purpose.  This software is provided "AS IS", and you,
+    its user, assume the entire risk as to its quality and accuracy.
+
+    This software is copyright (C) 1991-2014, Thomas G. Lane, Guido Vollbeding.
+    All Rights Reserved except as specified below.
+
+    Permission is hereby granted to use, copy, modify, and distribute this
+    software (or portions thereof) for any purpose, without fee, subject to these
+    conditions:
+    (1) If any part of the source code for this software is distributed, then this
+    README file must be included, with this copyright and no-warranty notice
+    unaltered; and any additions, deletions, or changes to the original files
+    must be clearly indicated in accompanying documentation.
+    (2) If only executable code is distributed, then the accompanying
+    documentation must state that "this software is based in part on the work of
+    the Independent JPEG Group".
+    (3) Permission for use of this software is granted only if the user accepts
+    full responsibility for any undesirable consequences; the authors accept
+    NO LIABILITY for damages of any kind.
+
+    These conditions apply to any software derived from or based on the IJG code,
+    not just to the unmodified library.  If you use our work, you ought to
+    acknowledge us.
+
+    Permission is NOT granted for the use of any IJG author's name or company name
+    in advertising or publicity relating to this software or products derived from
+    it.  This software may be referred to only as "the Independent JPEG Group's
+    software".
+
+    We specifically permit and encourage the use of this software as the basis of
+    commercial products, provided that all warranty or liability claims are
+    assumed by the product vendor.
+*/
+```
+
+### is-wsl 0.4.0
+
+In `src/lib.rs`:
+
+```text
+// This function is copied from the sys-info crate to avoid taking a dependency on all of sys-info
+// https://docs.rs/sys-info/0.9.1/src/sys_info/lib.rs.html#426-433
+//
+// The MIT License (MIT)
+//
+// Copyright (c) 2015 Siyu Wang
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+```
+
+### minimal-lexical 0.2.1
+
+In `src/libm.rs`:
+
+```text
+/*
+ * ====================================================
+ * Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+ *
+ * Developed at SunPro, a Sun Microsystems, Inc. business.
+ * Permission to use, copy, modify, and distribute this
+ * software is freely granted, provided that this notice
+ * is preserved.
+ * ====================================================
+ */
+```
+
+### minimal-lexical 0.2.1
+
+In `src/libm.rs`:
+
+```text
+/*
+ * ====================================================
+ * Copyright (C) 2004 by Sun Microsystems, Inc. All rights reserved.
+ *
+ * Permission to use, copy, modify, and distribute this
+ * software is freely granted, provided that this notice
+ * is preserved.
+ * ====================================================
+ */
+```
+
+### minimal-lexical 0.2.1
+
+In `src/libm.rs`:
+
+```text
+/*
+ * ====================================================
+ * Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+ *
+ * Developed at SunSoft, a Sun Microsystems, Inc. business.
+ * Permission to use, copy, modify, and distribute this
+ * software is freely granted, provided that this notice
+ * is preserved.
+ * ====================================================
+ */
+```
+
+### moxcms 0.8.1
+
+In `src/chad.rs`, `src/cicp.rs`, `src/conversions/gray2rgb.rs`, `src/conversions/interpolator.rs`, `src/conversions/lut_transforms.rs`, `src/conversions/mod.rs`, `src/conversions/rgb2gray.rs`, `src/conversions/rgb2gray_extended.rs`, `src/conversions/rgbxyz.rs`, `src/conversions/rgbxyz_float.rs`, `src/err.rs`, `src/lab.rs`, `src/lib.rs`, `src/matrix.rs`, `src/mlaf.rs`, `src/nd_array.rs`, `src/profile.rs`, `src/transform.rs`, `src/trc.rs`:
+
+```text
+/*
+ * // Copyright (c) Radzivon Bartoshyk 2/2025. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+```
+
+### moxcms 0.8.1
+
+In `src/chromaticity.rs`, `src/conversions/katana/finalizers.rs`, `src/xyy.rs`:
+
+```text
+/*
+ * // Copyright (c) Radzivon Bartoshyk 8/2025. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+```
+
+### moxcms 0.8.1
+
+In `src/conversions/avx/interpolator.rs`, `src/conversions/avx/interpolator_q0_15.rs`, `src/conversions/avx/lut4_to_3.rs`, `src/conversions/avx/lut4_to_3_q0_15.rs`, `src/conversions/avx/mod.rs`, `src/conversions/avx/rgb_xyz.rs`, `src/conversions/avx/rgb_xyz_opt.rs`, `src/conversions/avx/rgb_xyz_q2_13_opt.rs`, `src/conversions/avx/t_lut3_to_3.rs`, `src/conversions/avx/t_lut3_to_3_q0_15.rs`, `src/conversions/avx512/rgb_xyz_q2_13_opt.rs`, `src/conversions/bpc.rs`, `src/conversions/lut3x3.rs`, `src/conversions/lut3x4.rs`, `src/conversions/lut4.rs`, `src/conversions/mab.rs`, `src/conversions/mab4x3.rs`, `src/conversions/mba3x4.rs`, `src/conversions/neon/interpolator.rs`, `src/conversions/neon/interpolator_q0_15.rs`, `src/conversions/neon/lut4_to_3.rs`, `src/conversions/neon/lut4_to_3_q0_15.rs`, `src/conversions/neon/mod.rs`, `src/conversions/neon/rgb_xyz.rs`, `src/conversions/neon/rgb_xyz_opt.rs`, `src/conversions/neon/rgb_xyz_q1_30_opt.rs`, `src/conversions/neon/rgb_xyz_q2_13_opt.rs`, `src/conversions/neon/t_lut3_to_3.rs`, `src/conversions/neon/t_lut3_to_3_q0_15.rs`, `src/conversions/rgbxyz_fixed.rs`, `src/conversions/sse/interpolator.rs`, `src/conversions/sse/interpolator_q0_15.rs`, `src/conversions/sse/lut4_to_3.rs`, `src/conversions/sse/lut4_to_3_q0_15.rs`, `src/conversions/sse/mod.rs`, `src/conversions/sse/rgb_xyz.rs`, `src/conversions/sse/rgb_xyz_opt.rs`, `src/conversions/sse/rgb_xyz_q2_13_opt.rs`, `src/conversions/sse/t_lut3_to_3.rs`, `src/conversions/sse/t_lut3_to_3_q0_15.rs`, `src/conversions/transform_lut3_to_3.rs`, `src/conversions/transform_lut3_to_4.rs`, `src/conversions/transform_lut4_to_3.rs`, `src/dat.rs`, `src/defaults.rs`, `src/gamma.rs`, `src/gamut.rs`, `src/ictcp.rs`, `src/jzazbz.rs`, `src/jzczhz.rs`, `src/reader.rs`, `src/safe_math.rs`, `src/tag.rs`, `src/writer.rs`, `src/yrg.rs`:
+
+```text
+/*
+ * // Copyright (c) Radzivon Bartoshyk 3/2025. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+```
+
+### moxcms 0.8.1
+
+In `src/conversions/avx512/mod.rs`, `src/conversions/avx512/rgb_xyz_opt.rs`:
+
+```text
+/*
+ * // Copyright (c) Radzivon Bartoshyk 5/2025. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+```
+
+### moxcms 0.8.1
+
+In `src/conversions/gray2rgb_extended.rs`:
+
+```text
+/*
+ * // Copyright (c) Radzivon Bartoshyk 7/2025. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+```
+
+### moxcms 0.8.1
+
+In `src/conversions/katana/md3x3.rs`, `src/conversions/katana/md4x3.rs`, `src/conversions/katana/md_3xn.rs`, `src/conversions/katana/md_nx3.rs`, `src/conversions/katana/md_pipeline.rs`, `src/conversions/katana/mod.rs`, `src/conversions/katana/pcs_stages.rs`, `src/conversions/katana/rgb_xyz.rs`, `src/conversions/katana/stages.rs`, `src/conversions/katana/xyz_lab.rs`, `src/conversions/katana/xyz_rgb.rs`, `src/conversions/md_lut.rs`, `src/conversions/md_luts_factory.rs`, `src/conversions/xyz_lab.rs`, `src/dt_ucs.rs`, `src/helpers.rs`, `src/lut_hint.rs`, `src/matan/curve_shape.rs`, `src/matan/degeneration.rs`, `src/matan/discontinuity.rs`, `src/matan/mod.rs`, `src/matan/monotonic.rs`, `src/matan/slope_limit.rs`, `src/math/mod.rs`, `src/srlab2.rs`:
+
+```text
+/*
+ * // Copyright (c) Radzivon Bartoshyk 6/2025. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+```
+
+### moxcms 0.8.1
+
+In `src/conversions/prelude_lut_xyz_rgb.rs`, `src/conversions/rgb_xyz_factory.rs`:
+
+```text
+/*
+ * // Copyright (c) Radzivon Bartoshyk 4/2025. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+```
+
+### moxcms 0.8.1
+
+In `src/conversions/reduction.rs`, `src/interceptors/cmyka.rs`, `src/interceptors/mod.rs`:
+
+```text
+/*
+ * // Copyright (c) Radzivon Bartoshyk 12/2025. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+```
+
+### pxfm 0.1.28
+
+In `src/acos.rs`, `src/acosf.rs`, `src/acospi.rs`, `src/acospif.rs`, `src/asin.rs`, `src/asin_eval_dyadic.rs`, `src/asinf.rs`, `src/asinpi.rs`, `src/asinpif.rs`, `src/bits.rs`, `src/csc.rs`, `src/cube_roots/cbrt.rs`, `src/double_double.rs`, `src/dyadic_float.rs`, `src/exponents/exp10f.rs`, `src/exponents/exp2m1f.rs`, `src/exponents/expm1f.rs`, `src/hyperbolic/coshf.rs`, `src/hyperbolic/sinhf.rs`, `src/hyperbolic/tanhf.rs`, `src/lib.rs`, `src/logs/log10p1_tables.rs`, `src/logs/log1p_dyadic_tables.rs`, `src/logs/log1pf.rs`, `src/logs/log2p1_tables.rs`, `src/logs/log2p1f.rs`, `src/logs/log_dyadic.rs`, `src/logs/log_range_reduction.rs`, `src/rounding/round.rs`, `src/sin.rs`, `src/sincos.rs`, `src/sincos_dyadic.rs`, `src/sincospi.rs`, `src/sincospi_tables.rs`, `src/tangent/atan2.rs`, `src/tangent/atan2pif.rs`, `src/tangent/atanpif.rs`, `src/tangent/tan.rs`, `src/tangent/tanf.rs`, `src/tangent/tanpif.rs`:
+
+```text
+/*
+ * // Copyright (c) Radzivon Bartoshyk 6/2025. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+```
+
+### pxfm 0.1.28
+
+In `src/bessel/alpha0.rs`, `src/bessel/alpha1.rs`, `src/bessel/beta0.rs`, `src/bessel/beta1.rs`, `src/bessel/i2.rs`, `src/bessel/i2f.rs`, `src/bessel/j0_coeffs_taylor.rs`, `src/bessel/j1_coeffs_taylor.rs`, `src/bessel/k0.rs`, `src/bessel/k0e.rs`, `src/bessel/k1.rs`, `src/bessel/k1e.rs`, `src/bessel/k2f.rs`, `src/bessel/y0_coeffs_taylor.rs`, `src/bessel/y1_coeffs_taylor.rs`, `src/compound/compound_d.rs`, `src/compound/compound_m1.rs`, `src/compound/compound_m1f.rs`, `src/compound/compoundf.rs`, `src/compound/mod.rs`, `src/compound/powm1.rs`, `src/compound/powm1f.rs`, `src/cosm1.rs`, `src/cube_roots/mod.rs`, `src/cube_roots/rcbrt.rs`, `src/cube_roots/rcbrtf.rs`, `src/err/inverf.rs`, `src/err/inverfcf.rs`, `src/err/inverff.rs`, `src/err/rerf.rs`, `src/err/rerf_poly.rs`, `src/exponents/auxiliary.rs`, `src/gamma/digamma.rs`, `src/gamma/digamma_coeffs.rs`, `src/gamma/digammaf.rs`, `src/gamma/lgamma.rs`, `src/gamma/lgammaf.rs`, `src/gamma/mod.rs`, `src/gamma/tgamma.rs`, `src/gamma/tgammaf.rs`, `src/gamma/trigamma.rs`, `src/gamma/trigammaf.rs`, `src/logs/fast_log.rs`, `src/logs/fast_log_dd.rs`, `src/logs/log10dd.rs`, `src/logs/log10dd_coeffs.rs`, `src/logs/log10td.rs`, `src/logs/log10td_coeffs.rs`, `src/logs/log1pmx.rs`, `src/logs/log1pmxf.rs`, `src/logs/log2dd.rs`, `src/logs/log2dd_coeffs.rs`, `src/logs/log2td.rs`, `src/logs/log2td_coeffs.rs`, `src/logs/log_dd.rs`, `src/logs/log_dd_coeffs.rs`, `src/logs/log_td.rs`, `src/logs/log_td_table.rs`, `src/sin_cosf/argument_reduction.rs`, `src/sin_cosf/argument_reduction_pi.rs`, `src/sin_cosf/cosf.rs`, `src/sin_cosf/cosm1f.rs`, `src/sin_cosf/cospif.rs`, `src/sin_cosf/cscf.rs`, `src/sin_cosf/mod.rs`, `src/sin_cosf/secf.rs`, `src/sin_cosf/sincf.rs`, `src/sin_cosf/sincosf.rs`, `src/sin_cosf/sincosf_eval.rs`, `src/sin_cosf/sincospif.rs`, `src/sin_cosf/sinf.rs`, `src/sin_cosf/sinmxf.rs`, `src/sin_cosf/sinpif.rs`, `src/sinmx.rs`, `src/square_root/mod.rs`, `src/square_root/rsqrt.rs`, `src/square_root/rsqrtf.rs`, `src/tangent/cotpi.rs`, `src/tangent/cotpif.rs`:
+
+```text
+/*
+ * // Copyright (c) Radzivon Bartoshyk 8/2025. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+```
+
+### pxfm 0.1.28
+
+In `src/bessel/bessel_exp.rs`, `src/bessel/trigo_bessel.rs`, `src/err/erfcx.rs`, `src/err/erfcxf.rs`, `src/err/inverfc.rs`, `src/exponents/logistic.rs`, `src/exponents/logisticf.rs`, `src/gamma/beta.rs`, `src/gamma/betaf.rs`, `src/gamma/betainc.rs`, `src/gamma/betaincf.rs`, `src/gamma/gamma_p.rs`, `src/gamma/gamma_pf.rs`, `src/gamma/gamma_q.rs`, `src/gamma/gamma_qf.rs`, `src/gamma/lgamma_r.rs`, `src/gamma/lgamma_rf.rs`, `src/gamma/lnbeta.rs`, `src/gamma/lnbetaf.rs`, `src/logs/logit.rs`, `src/logs/logitf.rs`, `src/rounding/ceil.rs`, `src/rounding/floor.rs`, `src/rounding/mod.rs`, `src/rounding/rint.rs`, `src/rounding/rintf.rs`, `src/rounding/round_ties_even.rs`, `src/rounding/trunc.rs`, `src/rounding/truncf.rs`, `src/sin_cosf/sincpif.rs`, `src/sincpi.rs`, `src/square_root/sqrt1pm1.rs`, `src/square_root/sqrt1pm1f.rs`, `src/tangent/evalf.rs`, `src/tangent/tanpi_table.rs`, `src/triangle/cathetus.rs`, `src/triangle/cathetusf.rs`, `src/triangle/hypot.rs`, `src/triangle/hypot3f.rs`, `src/triangle/hypotf.rs`, `src/triangle/mod.rs`:
+
+```text
+/*
+ * // Copyright (c) Radzivon Bartoshyk 9/2025. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+```
+
+### pxfm 0.1.28
+
+In `src/bessel/i0.rs`, `src/bessel/i0e.rs`, `src/bessel/i0ef.rs`, `src/bessel/i0f.rs`, `src/bessel/i1.rs`, `src/bessel/i1e.rs`, `src/bessel/i1ef.rs`, `src/bessel/i1f.rs`, `src/bessel/j0.rs`, `src/bessel/j0_coeffs_remez.rs`, `src/bessel/j0f.rs`, `src/bessel/j0f_coeffs.rs`, `src/bessel/j1.rs`, `src/bessel/j1_coeffs.rs`, `src/bessel/j1f.rs`, `src/bessel/j1f_coeffs.rs`, `src/bessel/jincpi.rs`, `src/bessel/jincpif.rs`, `src/bessel/k0ef.rs`, `src/bessel/k0f.rs`, `src/bessel/k1ef.rs`, `src/bessel/k1f.rs`, `src/bessel/mod.rs`, `src/bessel/y0.rs`, `src/bessel/y0_coeffs.rs`, `src/bessel/y0f.rs`, `src/bessel/y0f_coeffs.rs`, `src/bessel/y1.rs`, `src/bessel/y1_coeffs.rs`, `src/bessel/y1f.rs`, `src/bessel/y1f_coeffs.rs`, `src/err/erf.rs`, `src/err/erf_poly.rs`, `src/err/erfc.rs`, `src/err/erff.rs`, `src/err/erffc.rs`, `src/err/mod.rs`, `src/err/rerff.rs`, `src/exponents/exp.rs`, `src/exponents/exp10.rs`, `src/exponents/exp10m1.rs`, `src/exponents/exp10m1f.rs`, `src/exponents/exp2.rs`, `src/exponents/exp2f.rs`, `src/exponents/exp2m1.rs`, `src/exponents/exp_f128.rs`, `src/exponents/expm1.rs`, `src/exponents/mod.rs`, `src/hyperbolic/acosh.rs`, `src/hyperbolic/acoshf.rs`, `src/hyperbolic/asinh.rs`, `src/hyperbolic/asinhf.rs`, `src/hyperbolic/atanh.rs`, `src/hyperbolic/atanhf.rs`, `src/hyperbolic/cosh.rs`, `src/hyperbolic/mod.rs`, `src/hyperbolic/sinh.rs`, `src/hyperbolic/tanh.rs`, `src/logs/log.rs`, `src/logs/log10.rs`, `src/logs/log10f.rs`, `src/logs/log10p1.rs`, `src/logs/log10p1f.rs`, `src/logs/log1p.rs`, `src/logs/log1p_dd.rs`, `src/logs/log1p_dyadic.rs`, `src/logs/log2.rs`, `src/logs/log2f.rs`, `src/logs/log2p1.rs`, `src/logs/log2p1_dyadic_tables.rs`, `src/logs/logf.rs`, `src/logs/mod.rs`, `src/polyeval.rs`, `src/pow_exec.rs`, `src/pow_tables.rs`, `src/powf_tables.rs`, `src/sec.rs`, `src/shared_eval.rs`, `src/sin_helper.rs`, `src/sin_table.rs`, `src/sinc.rs`, `src/sincos_reduce.rs`, `src/sincos_reduce_tables.rs`, `src/tangent/atan.rs`, `src/tangent/atan2f.rs`, `src/tangent/atan2pi.rs`, `src/tangent/atanpi.rs`, `src/tangent/cot.rs`, `src/tangent/cotf.rs`, `src/tangent/mod.rs`, `src/tangent/tanpi.rs`, `src/triple_double.rs`:
+
+```text
+/*
+ * // Copyright (c) Radzivon Bartoshyk 7/2025. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+```
+
+### pxfm 0.1.28
+
+In `src/common.rs`, `src/cube_roots/cbrtf.rs`, `src/exponents/expf.rs`, `src/pow.rs`, `src/powf.rs`, `src/square_root/sqrtf.rs`, `src/tangent/atanf.rs`:
+
+```text
+/*
+ * // Copyright (c) Radzivon Bartoshyk 4/2025. All rights reserved.
+ * //
+ * // Redistribution and use in source and binary forms, with or without modification,
+ * // are permitted provided that the following conditions are met:
+ * //
+ * // 1.  Redistributions of source code must retain the above copyright notice, this
+ * // list of conditions and the following disclaimer.
+ * //
+ * // 2.  Redistributions in binary form must reproduce the above copyright notice,
+ * // this list of conditions and the following disclaimer in the documentation
+ * // and/or other materials provided with the distribution.
+ * //
+ * // 3.  Neither the name of the copyright holder nor the names of its
+ * // contributors may be used to endorse or promote products derived from
+ * // this software without specific prior written permission.
+ * //
+ * // THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * // IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * // DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+ * // FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * // DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * // SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+ * // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+ * // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+```
+
+### rust-ini 0.21.3
+
+In `src/lib.rs`:
+
+```text
+// Permission is hereby granted, free of charge, to any person obtaining a copy of
+// this software and associated documentation files (the "Software"), to deal in
+// the Software without restriction, including without limitation the rights to
+// use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+// the Software, and to permit persons to whom the Software is furnished to do so,
+// subject to the following conditions:
+```
+
+### uuid 1.23.0
+
+In `src/rng.rs`:
+
+```text
+        /*
+        This module preserves the stabilized behavior of `uuid` that requires the
+        `js` feature to enable rng on `wasm32-unknown-unknown`, which it inherited
+        from `getrandom` `0.2`.
+
+        Vendored from `getrandom`: https://github.com/rust-random/getrandom/blob/ce3b017fdee0233c6ecd61e68b96a84bf6f911bf/src/backends/wasm_js.rs
+
+        Copyright (c) 2018-2024 The rust-random Project Developers
+        Copyright (c) 2014 The Rust Project Developers
+
+        Permission is hereby granted, free of charge, to any
+        person obtaining a copy of this software and associated
+        documentation files (the "Software"), to deal in the
+        Software without restriction, including without
+        limitation the rights to use, copy, modify, merge,
+        publish, distribute, sublicense, and/or sell copies of
+        the Software, and to permit persons to whom the Software
+        is furnished to do so, subject to the following
+        conditions:
+
+        The above copyright notice and this permission notice
+        shall be included in all copies or substantial portions
+        of the Software.
+
+        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+        ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+        TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+        PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+        SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+        CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+        OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+        IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+        DEALINGS IN THE SOFTWARE.
+        */
 ```
 
 ## NOTICE files

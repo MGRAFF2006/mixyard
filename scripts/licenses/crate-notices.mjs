@@ -179,17 +179,49 @@ for (const pkg of vendored) {
   for (const t of own) out.push(`\`${t.file}\`:`, "", "```text", t.text, "```", "");
 }
 
-// Copyright lines in the crates' own source files. MIT and BSD notices must travel
-// with the code they cover, and some crates carry code from elsewhere with its own
-// notice in a file header (code copied from another crate, or a C library's port).
-// For every crate listed: each distinct line of its .rs, C and assembly sources,
-// outside tests, benches and examples, that names a copyright with a year, "(c)" or
-// "©", or an SPDX-FileCopyrightText, with comment markers stripped.
+// Notices in the crates' own source files. MIT and BSD notices must travel with the
+// code they cover, and some crates carry code from elsewhere with its own notice, or
+// its own license, in a file header (code copied from another crate, or a port of a
+// C library). For every crate listed, from its .rs, C and assembly sources outside
+// tests, benches and examples:
+//   - each distinct line naming a copyright: "copyright" followed by a year, "(c)",
+//     "©", "ⓒ" or a capitalised name, or an SPDX-FileCopyrightText, with comment
+//     markers stripped;
+//   - verbatim, each comment block that grants a license of its own ("Redistribution
+//     and use in source and binary forms", "Permission is hereby granted", "Permission
+//     to use, copy, modify"), since the crate's own license texts may not include it.
+// The lists are a superset: they include build-only crates and disabled features.
 const SOURCE = /\.(rs|c|h|cc|cpp|hpp|s|S)$/;
 const SKIP = new Set(["tests", "benches", "examples", "target", "fuzz", ".git"]);
-const NOTICE_LINE = /\bcopyright\b\s*(\(c\)|©|\d{4})|SPDX-FileCopyrightText:/i;
+const NOTICE_LINE = /\bcopyright\b\s*(\(c\)|©|ⓒ|\d{4})|SPDX-FileCopyrightText:/i;
+const NAMED_LINE = /\b[Cc]opyright\s+(?!(notice|holder|owner|license|law|string|text|statement|info)\b)[A-Z]/;
+const GRANT = /Redistribution and use in source and binary forms|Permission is hereby granted|Permission to use, copy, modify/i;
+const stripComment = (raw) => {
+  let line = raw.replace(/\s*\*\/\s*$/, "");
+  for (let before = ""; before !== line; ) {
+    before = line;
+    line = line.replace(/^\s*(\/\/[!/]?|\/?\*+|#|;+)\s*/, "");
+  }
+  return line.replace(/\s+/g, " ").trim();
+};
+// grantBlock(lines, i): the comment block around line i, as written.
+const grantBlock = (lines, i) => {
+  let from = i;
+  let to = i;
+  const open = lines.slice(0, i + 1).map((l) => l.includes("/*")).lastIndexOf(true);
+  const closed = lines.slice(0, i).map((l) => l.includes("*/")).lastIndexOf(true);
+  if (open !== -1 && open > closed) {
+    from = open;
+    while (to < lines.length - 1 && !lines[to].includes("*/")) to++;
+  } else {
+    while (from > 0 && /^\s*\/\//.test(lines[from - 1])) from--;
+    while (to < lines.length - 1 && /^\s*\/\//.test(lines[to + 1])) to++;
+  }
+  return lines.slice(from, to + 1).map((l) => l.trimEnd()).join("\n");
+};
 const sourceNotices = (dir) => {
   const found = new Set();
+  const grants = new Map(); // block -> files that carry it
   const walk = (d) => {
     for (const name of readdirSync(d).sort()) {
       const path = join(d, name);
@@ -197,36 +229,51 @@ const sourceNotices = (dir) => {
       if (st.isDirectory()) {
         if (!SKIP.has(name)) walk(path);
       } else if (st.isFile() && SOURCE.test(name)) {
-        for (const raw of readFileSync(path, "utf8").split("\n")) {
-          if (!NOTICE_LINE.test(raw)) continue;
-          const line = raw
-            .replace(/^\s*(\/\/[!/]?|\/?\*+|#|;+)\s*/, "")
-            .replace(/\s*\*\/\s*$/, "")
-            .replace(/\s+/g, " ")
-            .trim();
-          if (line) found.add(line);
-        }
+        const lines = readFileSync(path, "utf8").replace(/\r/g, "").split("\n");
+        lines.forEach((raw, i) => {
+          const line = stripComment(raw);
+          if (line && (NOTICE_LINE.test(raw) || NAMED_LINE.test(line))) found.add(line);
+          if (GRANT.test(raw)) {
+            const block = grantBlock(lines, i);
+            const file = relative(dir, path);
+            const files = grants.get(block) ?? [];
+            if (!files.includes(file)) files.push(file);
+            grants.set(block, files);
+          }
+        });
       }
     }
   };
   walk(dir);
-  return [...found].sort();
+  return { lines: [...found].sort(), grants: [...grants].map(([block, files]) => ({ block, files })) };
 };
 const listed = [
   ...[...all].sort().map((crate) => [crate, lookup(crate)]),
   ...vendored.map((pkg) => [`${pkg.name} ${pkg.version}`, pkg]),
 ];
+const scanned = listed.filter(([, pkg]) => pkg).map(([crate, pkg]) => [crate, sourceNotices(dirname(pkg.manifest_path))]);
 out.push("## Copyright lines in crate sources", "");
 out.push(
   "The copyright notices in each crate's source files, as MIT, BSD and similar licenses",
-  "require them to accompany the code. The license texts they refer to are above. Crates",
-  "without such lines are not listed.",
+  "require them to accompany the code. The license texts they refer to are above, or, for",
+  "source files with a license of their own, in the next section. The list is a superset:",
+  "it includes build-only crates and code behind disabled features. Crates without such",
+  "lines are not listed.",
   "",
 );
-for (const [crate, pkg] of listed) {
-  if (!pkg) continue;
-  const lines = sourceNotices(dirname(pkg.manifest_path));
+for (const [crate, { lines }] of scanned) {
   if (lines.length > 0) out.push(`### ${crate}`, "", "```text", ...lines, "```", "");
+}
+out.push("## License texts in crate sources", "");
+out.push(
+  "Source files that carry a license grant of their own, usually for code taken from",
+  "elsewhere. Each grant's comment block is reproduced as written.",
+  "",
+);
+for (const [crate, { grants }] of scanned) {
+  for (const g of grants) {
+    out.push(`### ${crate}`, "", `In ${g.files.map((f) => `\`${f}\``).join(", ")}:`, "", "```text", g.block, "```", "");
+  }
 }
 
 const notices = [];

@@ -189,9 +189,11 @@ notice reviewed from its upstream repository
 (`scripts/licenses/crate-copyrights.json`). CI checks that it matches the
 lockfiles; a crate or package under a license that has not been reviewed or
 cannot be identified, or a crate without a copyright notice, fails the check.
-It also reproduces the copyright lines in each crate's source files, where
-some crates carry notices for code taken from elsewhere (`is-wsl` from
-`sys-info`, the Brotli crates from Google's Brotli). Licenses that need a note:
+It also reproduces the copyright lines in each crate's source files, and
+verbatim every source comment that grants a license of its own, where some
+crates carry code taken from elsewhere (`is-wsl` from `sys-info`, the Brotli
+crates from Google's Brotli, `futures-channel`'s queue under Dmitry Vyukov's
+BSD license). Licenses that need a note:
 
 - **Font Awesome Free** (`@fortawesome/free-solid-svg-icons`,
   `@fortawesome/fontawesome-svg-core`, `@fortawesome/vue-fontawesome`):
