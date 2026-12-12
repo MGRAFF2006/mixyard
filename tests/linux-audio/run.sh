@@ -136,7 +136,7 @@ daemon_start() {
 # A panic in any other thread fails the stop too: log-panics logs every panic
 # as "panicked at". grep must report "no match" (status 1); a log it cannot
 # read (status 2) fails the check. Over the daemon's whole run, teardown
-# included, its PipeWire data threads may not allocate, wait on a lock or sleep.
+# included, its PipeWire data threads may not allocate, wait on a lock, wake a thread or sleep.
 daemon_stop() {
   cp "/proc/$DAEMON_PID/maps" "$DAEMON_MAPS" 2> /dev/null || true # for rt_audit_check below
   kill -TERM "$DAEMON_PID"
@@ -149,7 +149,7 @@ daemon_stop() {
   note "ok: daemon exited with status 0 after SIGTERM ($1)"
   check "daemon removed its IPC socket after SIGTERM ($1)" test ! -e "$SOCK"
   check "daemon logged no panic ($1)" sh -c 'grep -q "panicked at" "$1"; [ "$?" -eq 1 ]' _ "$DAEMON_LOG"
-  check "no allocation, lock wait or sleep on a PipeWire data thread ($1)" rt_audit_check "$1"
+  check "no allocation, lock wait, wake or sleep on a PipeWire data thread ($1)" rt_audit_check "$1"
 }
 
 hw_untouched() {

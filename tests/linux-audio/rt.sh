@@ -98,11 +98,16 @@ rt_cases() {
   play=$PLAY_PID
   sleep 1
 
-  # Each effect is in the signal path: RNNoise (on by default) takes a steady
-  # tone, which is not speech, at least 10 dB further down than the gain's
-  # -6 dB; the bleep, when on, replaces the signal with its own tone.
-  level_check "RNNoise suppresses a steady tone on FxOut (at least 10 dB below the gain's -6 dB)" \
-    capture_level mixyard_fxout fx-rnnoise --floor "$(db_gain -16)" --expect "$RT_FREQ=0"
+  # Each effect is in the signal path. RNNoise (on by default) passes the
+  # tone, which its voice detector takes for speech; with the detector's
+  # threshold at 1, nothing counts as speech and its gate (60 dB by default)
+  # takes the tone at least 20 dB further down than the gain's -6 dB. The
+  # bleep, when on, replaces the signal with its own tone.
+  rt_set "$rnnoise" 2 '{"Float32":1.0}' || fail "could not set RNNoise's VAD threshold"
+  sleep 1 # past the VAD grace period and the gate's release
+  level_check "RNNoise's gate, with nothing taken for speech, holds FxOut's tone 20 dB below the gain's -6 dB" \
+    capture_level mixyard_fxout fx-rnnoise --floor "$(db_gain -26)" --expect "$RT_FREQ=0"
+  rt_set "$rnnoise" 2 '{"Float32":0.6}' || fail "could not set RNNoise's VAD threshold"
   rt_set "$bleep" 0 '{"Bool":true}' || fail "could not enable the Bleep filter"
   sleep 0.5
   level_check "Bleep replaces FxOut's signal with its own tone" \

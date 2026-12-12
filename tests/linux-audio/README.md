@@ -26,7 +26,7 @@ graph:
 | 13. Output arming | An attached output that is not armed gets no link and exact zeros; armed, it plays its mix at the send level; a disarm unlinks it within 1 s with exact zeros from 1 s after the command; a drop and a disarm handled before the queued recovery leave it unlinked and silent; an output that comes back is disarmed; an engine reset forgets consent and arming | `pw-dump`, monitor capture (`levels`, `silence`), daemon status |
 | 14. Foreign links | A foreign link from Mon's monitor into Alpha (a loop through the matrix) is removed within 1 s and reported as removed; a foreign link from the microphone into Bravo stays and is reported; application streams are not reported; a removed foreign link is no longer reported | `pw-dump`, daemon status |
 | 15. Link endpoints | (Test-only hook, see Run it.) Arming a sink makes Mixyard's link land on another sink that was never armed, as PipeWire 1.0 does when the armed sink's port id passed to another device before it handled the request (#163): for a physical and a virtual output, the daemon logs that it destroyed the link that joined the other sink, the other sink has no link within 1 s and hears at most 50 ms of sound (exact zeros afterwards), and the armed sink ends disarmed and unlinked | daemon log, `pw-dump`, monitor capture (`pwh.py sound-frames`, `silence`), daemon status |
-| 16. Real-time safety | (Runs after case 15.) PipeWire's data threads make no malloc-family call, futex wait or wake, contended pthread lock wait, condition wait, `sched_yield` or sleep: over each daemon's whole run, teardown included (checked at every stop, in the full suite and in `--matrix-only`), and in three windows of this case, which puts every effect (gain, RNNoise, bleep) on one source. First each effect shows in the target's audio: RNNoise takes a steady tone at least 10 dB below the gain's −6 dB, the bleep replaces it with its own tone. Then the windows: all effects running while their parameters change, with a meter WebSocket reading the source in every second; edit batches (2000 values each, from four connections, at least 10 000 values/s applied) back to back while the source's tone reaches the target at exactly −6 dB in every 10 ms block; and the same edits at a 64-frame quantum, where a lock the callback shared with the edits would be hit many times a second. Each effect's callback cycle count, logged when it is removed, shows the 64-frame window ran | `rt-audit.so` (`LD_PRELOAD`) and `pwh.py rt-audit`, `levels`, `hammer`, `meter-ws`, daemon log |
+| 16. Real-time safety | (Runs after case 15.) PipeWire's data threads make no malloc-family call, futex wait or wake, contended pthread lock wait, condition wait, `sched_yield` or sleep: over each daemon's whole run, teardown included (checked at every stop, in the full suite and in `--matrix-only`), and in three windows of this case, which puts every effect (gain, RNNoise, bleep) on one source. First each effect shows in the target's audio: RNNoise, with its voice detector's threshold at 1 so nothing counts as speech, gates the tone at least 20 dB below the gain's −6 dB; the bleep replaces it with its own tone. Then the windows: all effects running while their parameters change, with a meter WebSocket reading the source in every second; edit batches (2000 values each, from four connections, at least 10 000 values/s applied) back to back while the source's tone reaches the target at exactly −6 dB in every 10 ms block; and the same edits at a 64-frame quantum, where a lock the callback shared with the edits would be hit many times a second. Each effect's callback cycle count, logged when it is removed, shows the 64-frame window ran | `rt-audit.so` (`LD_PRELOAD`) and `pwh.py rt-audit`, `levels`, `hammer`, `meter-ws`, daemon log |
 
 Expected levels come from the dB values the test sets, not from the daemon.
 Cases 3–8 and 16 also run on their own at 44.1 kHz (`--rate 44100 --matrix-only`).
@@ -72,24 +72,34 @@ captures.
 ## Real-time audit
 
 `rt-audit.c` is built at the start of each run and preloaded into the
-daemon. It interposes the allocator, `syscall` (futex waits, which is how
-Rust's `std` and `parking_lot` block on a lock or channel), `sched_yield`
-(`parking_lot` spinning on a held lock) and the sleep calls, and logs each
-call made on a thread PipeWire names `data-loop` (`pw-data-loop` on 1.0,
-`data-loop.N` later), with a backtrace for a thread's first 200. Once a
-second it logs that each data thread is alive, so a check fails if it saw
-no data thread at all. It counts everything on the thread, PipeWire's own
-work included.
+daemon. It interposes the allocator; `syscall` for futex waits (how Rust's
+`std` and `parking_lot` block on a lock or channel) and futex wakes (how a
+channel send or task waker hands work to a waiting thread, even when it
+neither allocates nor blocks); `sched_yield` (`parking_lot` spinning on a
+held lock); the sleep calls; pthread mutexes, rwlocks and semaphores (tried
+first, so only a lock another thread holds counts); and condition waits. It
+logs each such call made on a thread PipeWire names `data-loop`
+(`pw-data-loop` on 1.0, `data-loop.N` later), with a backtrace for a
+thread's first 200. Once a second it logs that each data thread is alive, so
+a check fails if it saw no data thread at all. It counts everything on the
+thread, PipeWire's own work included. Each daemon gets a fresh log, and a
+check accepts only that daemon's process in it.
 
-Its limit: a lock taken without contention is a single atomic instruction
-and invisible to it. Case 16 therefore makes contention likely: while edit
-batches run, a shared lock is held for well under 1 % of the time, so at
-CI's quantum (2048) the callback rarely meets it; at 64 frames it does many
-times a second. Checked by mutants on a Boat VM (PipeWire 1.0.5): one
-`Vec` allocated per cycle in the filter callback fails the first window
-(7680 allocations); upstream's per-filter lock, taken by the callback and
-by parameter edits, failed the quantum-64 window in both runs (13 and 17
-futex waits), but passed the windows at CI's quantum in the runs tried. The audit found that
+Its limits: a lock taken without contention is a single atomic instruction;
+glibc's own internal futex calls, other system calls (PipeWire signals its
+graph with `write` and `read` on eventfds) and lock-free spinning leave no
+trace either. Case 16 therefore makes contention likely: while edit batches
+run (at least 10 000 values/s), a shared lock is held for well under 1 % of
+the time, so at CI's quantum (2048) the callback rarely meets it; at 64
+frames it does many times a second, and the filters' cycle counts show that
+window ran. Checked by mutants on a Boat VM (PipeWire 1.0.5), one
+`--matrix-only` run each: one `Vec` allocated per cycle in the filter
+callback fails the first window (4880 allocations); upstream's per-filter
+lock, taken by the callback and by parameter edits, fails the quantum-64
+window (52 waits in `parking_lot`'s rwlock); a `try_send` per cycle on a
+channel whose receiver waits, which neither allocates nor blocks, fails the
+first window (2461 wakes). The lock mutant passed the windows at CI's
+quantum in earlier runs, which is why the 64-frame window exists. The audit found that
 RNNoise allocated in its first frame on every new data thread (nnnoiseless
 plans its FFTs lazily in thread-locals), now patched (see
 `engine/pipeweaver/vendor/nnnoiseless/MIXYARD.md`).

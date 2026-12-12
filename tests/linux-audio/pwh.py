@@ -1825,7 +1825,7 @@ def main():
     p = sub.add_parser("now", help="CLOCK_MONOTONIC in ns (the rt-audit clock)")
     p.set_defaults(fn=cmd_now)
 
-    p = sub.add_parser("rt-audit", help="no allocation, lock wait or sleep on a PipeWire data thread")
+    p = sub.add_parser("rt-audit", help="no allocation, lock wait, wake or sleep on a PipeWire data thread")
     p.add_argument("log", help="the file rt-audit.so wrote (MIXYARD_RT_AUDIT_LOG)")
     p.add_argument("--since", type=int, default=0, help="CLOCK_MONOTONIC ns; earlier events are ignored")
     p.add_argument("--until", type=int, default=2**63, help="CLOCK_MONOTONIC ns; later events are ignored")

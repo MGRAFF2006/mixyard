@@ -45,13 +45,16 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
 - [x] Real-time-safe audio callbacks: no allocation, lock, wait or channel
       send on PipeWire's data thread in any filter Mixyard creates (matrix,
       gain, volume, pass-through, meter, microphone bridge, RNNoise, bleep).
-      Parameters travel through atomics, meters through an atomic peak read
-      off the thread, and RNNoise's FFTs are planned when the filter is
-      created (patched nnnoiseless). Every filter disconnects before its
-      callback is freed and skips an output port whose last buffer is
-      unconsumed. The suite audits the data thread over every daemon run and
-      while parameter edits run back to back. The LV2 host stays off: a
-      plugin's `run()` is third-party code.
+      Parameters travel through atomics, a batch as one set, meters through
+      an atomic peak read off the thread, and RNNoise's FFTs are planned when
+      the filter is created (patched nnnoiseless). Every filter disconnects
+      before its callback is freed and skips an output port whose last buffer
+      is unconsumed. The suite audits the data thread (allocations, futex
+      waits and wakes, contended pthread locks, sleeps) over every daemon run
+      and while parameter edits run back to back, and shows each effect in
+      the audio. The LV2 host stays off: a plugin's `connect_port()` and
+      `run()` are third-party code, and its URID mapper is not real-time
+      safe.
 - [ ] Soak test: 30–60 minutes with bounded xruns and memory.
 - [ ] Source loss gives silence and leaves no nodes or links behind. (Done:
       removing a source leaves the other sources in every mix untouched.)
