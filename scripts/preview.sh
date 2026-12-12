@@ -176,14 +176,22 @@ cmd_build() {
 daemon_running() {
   local status store rc=0
   store=$(mktemp -d) || return 1
-  status=$("$1" status --store "$store" 2> /dev/null) || rc=1
+  status=$(timeout 5 "$1" status --store "$store" 2> /dev/null) || rc=1
   rm -rf -- "$store"
   [ $rc = 0 ] && [[ $status == *'"running": true'* ]]
 }
 
 # daemon_alive: a mixyard-daemon process of this user exists, whether or not its
-# audio engine is up or it answers.
-daemon_alive() { pgrep -u "$(id -u)" -x mixyard-daemon > /dev/null 2>&1; }
+# audio engine is up or it answers. A failing pgrep stops the script.
+daemon_alive() {
+  local rc=0
+  pgrep -u "$(id -u)" -x mixyard-daemon > /dev/null 2>&1 || rc=$?
+  case $rc in
+    0) return 0 ;;
+    1) return 1 ;;
+    *) die "pgrep failed (exit $rc); cannot tell whether a Mixyard daemon runs" ;;
+  esac
+}
 
 # port_in_use: something accepts connections on the UI's address, which the daemon
 # needs to bind.
@@ -198,16 +206,34 @@ refuse_if_running() {
   fi
 }
 
-# unit_file: where the systemd user manager looks for units (its own XDG_CONFIG_HOME,
-# which can differ from this shell's).
-unit_file() {
-  local env config home
-  env=$(systemctl --user show-environment 2> /dev/null) || env=""
-  config=$(sed -n 's/^XDG_CONFIG_HOME=//p' <<< "$env")
-  home=$(sed -n 's/^HOME=//p' <<< "$env")
-  [[ $home == /* ]] || home=$HOME
-  [[ $config == /* ]] || config=$home/.config
-  printf '%s\n' "$config/systemd/user/$UNIT_NAME"
+# The service unit goes to ~/.config/systemd/user. A user manager with its own
+# XDG_CONFIG_HOME is not supported (install the unit by hand there).
+UNIT_FILE=$HOME/.config/systemd/user/$UNIT_NAME
+check_unit_location() {
+  local env
+  env=$(systemctl --user show-environment) || die "cannot read the systemd user manager's environment"
+  if grep -q '^XDG_CONFIG_HOME=' <<< "$env" && ! grep -qxF "XDG_CONFIG_HOME=$HOME/.config" <<< "$env"; then
+    die "your systemd user manager sets its own XDG_CONFIG_HOME; this script installs only to $HOME/.config/systemd/user. Use 'scripts/preview.sh run', or install a unit yourself"
+  fi
+}
+
+# loaded_unit: the file systemd loads mixyard-daemon.service from (empty if none).
+loaded_unit() { systemctl --user show -p FragmentPath --value "$UNIT_NAME" 2> /dev/null || true; }
+
+# check_unit_ours PATH: refuse to touch a unit this script did not write.
+check_unit_ours() {
+  [ ! -e "$1" ] || grep -qF "$UNIT_MARK" "$1" ||
+    die "$1 was not written by this script; remove it yourself first"
+}
+
+# symlink_in_path PATH: PATH or one of its ancestors is a symbolic link.
+symlink_in_path() {
+  local p=$1
+  while [ "$p" != / ] && [ -n "$p" ]; do
+    [ -L "$p" ] && return 0
+    p=$(dirname "$p")
+  done
+  return 1
 }
 
 # remove_autostart: delete the login autostart entry the UI's "start on login" writes.
@@ -243,11 +269,13 @@ cmd_install() {
   if ! systemctl --user is-active --quiet "$UNIT_NAME"; then
     refuse_if_running
   fi
-  local unit
-  unit=$(unit_file)
-  if [ -e "$unit" ] && ! grep -qF "$UNIT_MARK" "$unit"; then
-    die "$unit exists and was not written by this script; remove it yourself first"
+  check_unit_location
+  local unit=$UNIT_FILE loaded
+  loaded=$(loaded_unit)
+  if [ -n "$loaded" ] && [ "$loaded" != "$unit" ]; then
+    die "systemd already has $UNIT_NAME from $loaded; remove it first"
   fi
+  check_unit_ours "$unit"
   # systemd reads ExecStart with its own quoting and specifiers.
   case $INSTALL_DIR in *[\"\\\$%]* | *$'\n'*)
     die "cannot write a service for $INSTALL_DIR: the path contains a quote, backslash, \$ or %" ;;
@@ -260,7 +288,9 @@ cmd_install() {
   done
   # The service replaces the UI's "start on login" entry; both would race at login.
   remove_autostart
-  cat > "$unit.tmp" << EOF
+  local tmp
+  tmp=$(mktemp "$(dirname "$unit")/.$UNIT_NAME.XXXXXX")
+  cat > "$tmp" << EOF
 $UNIT_MARK; 'scripts/preview.sh uninstall' removes it.
 [Unit]
 Description=Mixyard audio routing daemon (Linux preview)
@@ -278,7 +308,8 @@ RestartSec=5
 [Install]
 WantedBy=default.target
 EOF
-  mv -f -- "$unit.tmp" "$unit"
+  chmod 0644 "$tmp"
+  mv -f -- "$tmp" "$unit"
   systemctl --user daemon-reload
   systemctl --user enable "$UNIT_NAME"
   # A reinstall replaces the binary the running service uses.
@@ -307,14 +338,17 @@ cmd_uninstall() {
     *) die "usage: scripts/preview.sh uninstall [--purge]" ;;
   esac
 
+  # First stop everything that runs Mixyard; nothing is removed before it has exited.
   local unit=""
-  command -v systemctl > /dev/null && unit=$(unit_file)
-  if [ -n "$unit" ] && [ -f "$unit" ]; then
-    grep -qF "$UNIT_MARK" "$unit" || die "$unit was not written by this script; remove it yourself"
-    systemctl --user disable --now "$UNIT_NAME" || die "could not stop $UNIT_NAME; see systemctl --user status $UNIT_NAME"
-    rm -f -- "$unit"
-    systemctl --user daemon-reload
-    say "Removed $unit"
+  if command -v systemctl > /dev/null && systemctl --user show-environment > /dev/null 2>&1; then
+    unit=$(loaded_unit)
+    [ -n "$unit" ] || unit=$UNIT_FILE
+    if [ -f "$unit" ]; then
+      check_unit_ours "$unit"
+      systemctl --user disable --now "$UNIT_NAME" || die "could not stop $UNIT_NAME; see systemctl --user status $UNIT_NAME"
+    fi
+  elif [ -f "$UNIT_FILE" ]; then
+    die "$UNIT_FILE exists but no systemd user manager answers; run this from your desktop session"
   fi
   # A daemon started by hand (scripts/preview.sh run) is stopped too. `mixyard stop` is
   # a no-op when nothing listens.
@@ -336,6 +370,11 @@ cmd_uninstall() {
   if daemon_alive; then
     die "mixyard-daemon ($(pgrep -u "$(id -u)" -x mixyard-daemon | tr '\n' ' ')) is still running; nothing was deleted. Stop it ('mixyard stop', or kill it) and run this again"
   fi
+  if [ -n "$unit" ] && [ -f "$unit" ]; then
+    rm -f -- "$unit"
+    systemctl --user daemon-reload
+    say "Removed $unit"
+  fi
   say "No Mixyard daemon is running"
   # Everything that starts Mixyard goes: the binaries, and the login autostart entry
   # that the UI's "start on login" setting writes.
@@ -354,7 +393,13 @@ cmd_uninstall() {
   [[ ${XDG_RUNTIME_DIR:-} == /* ]] && dirs+=("$XDG_RUNTIME_DIR/mixyard-daemon")
   if [ $purge = 1 ]; then
     for path in "${dirs[@]}"; do
-      if [ -e "$path" ]; then
+      # Like the mixyard command, which refuses a profile store with a symbolic link
+      # in its path, purge leaves such a store alone.
+      if [ "$path" = "$DATA_HOME/mixyard/profiles" ] && symlink_in_path "$path"; then
+        say "Skipped $path: a symbolic link is in its path, so Mixyard does not use it"
+        continue
+      fi
+      if [ -e "$path" ] || [ -L "$path" ]; then
         rm -rf -- "$path"
         say "Deleted $path"
       fi

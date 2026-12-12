@@ -244,7 +244,7 @@ Each command changes the running engine and saves the change in your profile
 store, so the next `mixyard apply --reviewed` (without a file) re-applies the
 same state. If you change something in the web UI, `mixyard status` lists it
 under `differences`, and the next `apply` undoes it; until then `set`, `mute`
-and `unmute` change nothing and exit 6 (`engine-differs`). Every command is
+and `unmute` can refuse with exit 6 (`engine-differs`). Every command is
 described in the [CLI guide](cli.md).
 
 ### Take the microphone back
@@ -296,8 +296,8 @@ device. The choice is WirePlumber's, though, and depends on its version and
 configuration. In the tested sessions, while no other output existed at all
 (as with headphones unplugged on a computer with no other sound card, or a
 machine with only PipeWire's "Dummy Output"), WirePlumber fell back to a
-Mixyard device as the default output, and to its monitor as the default
-input, until a real device was back. Applications that follow the default
+Mixyard device as the default output until a real device was back; it may
+pick a Mixyard device as the default input in the same way. Applications that follow the default
 then play into Mixyard. Mixyard saves no default; check your sound settings
 if the default looks wrong.
 
@@ -364,7 +364,8 @@ or feeds a recording input; look at `mixyard apply --dry-run` and add
 `--reviewed`.
 
 **`set`, `mute` or `unmute` exits 6 with `engine-differs`.** The engine no
-longer matches your profile, usually after a change in the web UI. `mixyard
+longer matches your profile outside the change you asked for, usually after a
+change in the web UI. `mixyard
 status` lists the `differences`; `mixyard apply --reviewed` puts your profile
 back, then run the command again.
 
@@ -372,11 +373,13 @@ back, then run the command again.
 (listed under `blocked` as `missing-device`): PipeWire has no node with the
 `node.name` from your profile. It is unplugged, or the name is misspelled;
 check it with `wpctl inspect` (some USB devices change their name on another
-port). Mixyard does not attach a device that appears later by itself: plug
-it in and run `mixyard apply --reviewed` again (without a file it re-applies
-your profile). `not-attached`: the device is there but not attached yet, as
-after every daemon start (see [After a restart](#after-a-restart)); `mixyard
-apply --reviewed` attaches it. Once in testing, a daemon that had just
+port). A device that was attached and was unplugged comes back on its own
+when you plug it in again. One that was missing when you ran `apply` is not
+attached later by itself: plug it in and run `mixyard apply --reviewed` again
+(without a file it re-applies your profile). `not-attached`: the device is
+not attached yet, as after every daemon start (see
+[After a restart](#after-a-restart)) or while its strip is missing (then
+`differences` lists the steps); `mixyard apply --reviewed` attaches it. Once in testing, a daemon that had just
 started listed a device that was plugged in as `missing` until it was
 restarted; if that happens, run `systemctl --user restart mixyard-daemon`
 (or stop and start it) and apply again.
