@@ -947,9 +947,20 @@ impl LV2PluginBase {
         }
     }
 
-    /// Process audio samples
+    /// Mixyard: write a control input's value as the control side already
+    /// clamped it. No allocation: runs in the process callback.
     #[inline]
-    pub fn process(&mut self, mut inputs: Vec<&mut [f32]>, mut outputs: Vec<&mut [f32]>) {
+    pub fn write_control(&mut self, port_index: u32, value: f32) {
+        if let Some(slot) = self.control_values.get_mut(port_index as usize) {
+            *slot = value;
+        }
+    }
+
+    /// Process audio samples. Runs in the process callback: it allocates
+    /// nothing itself, but the plugin's `run` is the plugin's own code, which
+    /// Mixyard cannot vouch for (see engine/README.md).
+    #[inline]
+    pub fn process(&mut self, inputs: &[&[f32]], outputs: &mut [&mut [f32]]) {
         // Validate port counts
         if inputs.len() != self.audio_input_ports.len()
             || outputs.len() != self.audio_output_ports.len()
@@ -972,12 +983,13 @@ impl LV2PluginBase {
 
         unsafe {
             // This should be a zero-copy operation, we just attach the plugin port directly
-            // to the PipeWire provided buffers.
+            // to the PipeWire provided buffers. LV2 input ports are never written by
+            // the plugin, so a read-only input buffer is passed as is.
             for (i, &port_idx) in self.audio_input_ports.iter().enumerate() {
                 lilv_instance_connect_port(
                     self.instance,
                     port_idx,
-                    inputs[i].as_mut_ptr() as *mut c_void,
+                    inputs[i].as_ptr() as *mut c_void,
                 );
             }
 

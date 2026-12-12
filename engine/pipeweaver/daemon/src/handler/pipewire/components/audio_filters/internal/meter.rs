@@ -1,7 +1,12 @@
 use anyhow::{Result, bail};
-use pipeweaver_pipewire::FilterHandler;
+use log::debug;
+use pipeweaver_pipewire::{AtomicF32, FilterHandler, FilterProcessor};
 use pipeweaver_shared::{FilterProperty, FilterValue};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
 use ulid::Ulid;
 
 // Power Factor is inherited from audio_filters/volume.rs
@@ -9,41 +14,90 @@ const POWER_FACTOR: f32 = 3.8;
 const INV_POWER_FACTOR: f32 = 1.0 / POWER_FACTOR; // Precompute inverse
 
 // The frequency we should send events upstream
-const MILLISECONDS: u32 = 100;
+const MILLISECONDS: u64 = 100;
 
 const PROP_ENABLED: u32 = 0;
 
+/// What the process callback measured since the publisher last looked.
+struct MeterShared {
+    enabled: AtomicBool,
+    /// The largest sample magnitude since the last publish.
+    peak: AtomicF32,
+    /// Set by every cycle the callback measured, cleared by the publisher.
+    fresh: AtomicBool,
+}
+
+/// The control side. The process callback only stores the peak in atomics;
+/// a Tokio task (see [`publish`]) reads it every 100 ms and sends the meter
+/// value, so nothing on the real-time thread sends on a channel or wakes a task.
 pub struct MeterFilter {
-    enabled: bool,
-
-    chunk_size: usize,
-
-    count: usize,
-    peak: f32,
-
-    node_id: Ulid,
-    callback: mpsc::Sender<(Ulid, u8)>,
+    shared: Arc<MeterShared>,
 }
 
 impl MeterFilter {
+    /// Must be called inside the Tokio runtime: it spawns the publisher,
+    /// which ends once the filter (both sides) is gone or the receiver is.
     pub(crate) fn new(
         node_id: Ulid,
         callback: mpsc::Sender<(Ulid, u8)>,
         enabled: bool,
-        rate: u32,
-    ) -> Self {
-        let chunk_size = ((rate / 1000) * MILLISECONDS) as usize;
+    ) -> (Self, MeterProcessor) {
+        let shared = Arc::new(MeterShared {
+            enabled: AtomicBool::new(enabled),
+            peak: AtomicF32::new(0.0),
+            fresh: AtomicBool::new(false),
+        });
+        tokio::spawn(publish(Arc::downgrade(&shared), node_id, callback));
+        (
+            Self {
+                shared: shared.clone(),
+            },
+            MeterProcessor { shared },
+        )
+    }
+}
 
-        Self {
-            enabled,
-            chunk_size,
-
-            count: 0,
-            peak: 0.0,
-
-            node_id,
-            callback,
+/// Every 100 ms, send the peak the callback measured since the last time, if
+/// it ran and the meter is enabled.
+async fn publish(shared: Weak<MeterShared>, node_id: Ulid, callback: mpsc::Sender<(Ulid, u8)>) {
+    let mut tick = tokio::time::interval(Duration::from_millis(MILLISECONDS));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        let Some(shared) = shared.upgrade() else {
+            break;
+        };
+        if !shared.fresh.swap(false, Ordering::Relaxed) {
+            continue;
         }
+        let peak = shared.peak.swap(0.0);
+        if !shared.enabled.load(Ordering::Relaxed) {
+            continue;
+        }
+        // Meter values are lossy: drop one rather than wait for a full channel.
+        if let Err(TrySendError::Closed(_)) = callback.try_send((node_id, calculate_meter(peak))) {
+            break;
+        }
+    }
+    debug!("[{node_id}] Meter publisher stopped");
+}
+
+#[inline]
+fn calculate_meter(peak: f32) -> u8 {
+    if peak <= 1e-9 {
+        return 0;
+    }
+
+    // Use the precomputed inverse power factor
+    let meter = 100.0 * peak.powf(INV_POWER_FACTOR);
+
+    // Clamp is often optimized by the compiler, but we can be explicit
+    if meter >= 100.0 {
+        100
+    } else if meter <= 0.0 {
+        0
+    } else {
+        meter as u8
     }
 }
 
@@ -58,7 +112,7 @@ impl FilterHandler for MeterFilter {
                 id: PROP_ENABLED,
                 name: "Enabled".into(),
                 symbol: "enabled".into(),
-                value: FilterValue::Bool(self.enabled),
+                value: FilterValue::Bool(self.shared.enabled.load(Ordering::Relaxed)),
 
                 min: 0.0,
                 max: 1.0,
@@ -75,7 +129,7 @@ impl FilterHandler for MeterFilter {
         match id {
             PROP_ENABLED => {
                 if let FilterValue::Bool(value) = value {
-                    self.enabled = value;
+                    self.shared.enabled.store(value, Ordering::Relaxed);
                     Ok("enabled".into())
                 } else {
                     bail!("Attempted to Toggle Meter without Bool type");
@@ -84,68 +138,36 @@ impl FilterHandler for MeterFilter {
             _ => bail!("Attempted to set non-existent property!"),
         }
     }
+}
 
-    fn process_samples(&mut self, inputs: Vec<&mut [f32]>, mut _outputs: Vec<&mut [f32]>) {
-        if !self.enabled || inputs.is_empty() {
+/// The process callback's side: measures, never sends.
+pub struct MeterProcessor {
+    shared: Arc<MeterShared>,
+}
+
+impl FilterProcessor for MeterProcessor {
+    fn process_samples(&mut self, inputs: &[&[f32]], _outputs: &mut [&mut [f32]]) {
+        if !self.shared.enabled.load(Ordering::Relaxed) || inputs.is_empty() {
             return;
         }
-
-        // Fast path: update peak with optimized calculation
-        let peak = self.peak_amplitude(&inputs);
-        self.peak = self.peak.max(peak);
-        self.count += inputs[0].len();
-
-        if self.count >= self.chunk_size {
-            let meter = self.calculate_meter(self.peak);
-
-            // Always send meter updates every 100ms to maintain UI meter decay
-            if self.callback.capacity() != 0 {
-                let _ = self.callback.blocking_send((self.node_id, meter));
-            }
-
-            // Reset our values
-            self.peak = 0.0;
-            self.count -= self.chunk_size;
-        }
+        self.shared
+            .peak
+            .fetch_max_non_negative(peak_amplitude(inputs));
+        self.shared.fresh.store(true, Ordering::Relaxed);
     }
 }
 
-impl MeterFilter {
-    fn peak_amplitude(&self, inputs: &[&mut [f32]]) -> f32 {
-        let mut global_peak = 0.0_f32;
+fn peak_amplitude(inputs: &[&[f32]]) -> f32 {
+    let mut global_peak = 0.0_f32;
 
-        for channel in inputs {
-            if channel.is_empty() {
-                continue;
-            }
-
-            let mut channel_peak = 0.0_f32;
-            for &sample in channel.iter().step_by(16) {
-                channel_peak = channel_peak.max(sample.abs());
-            }
-
-            global_peak = global_peak.max(channel_peak);
+    for channel in inputs {
+        let mut channel_peak = 0.0_f32;
+        for &sample in channel.iter().step_by(16) {
+            channel_peak = channel_peak.max(sample.abs());
         }
 
-        global_peak
+        global_peak = global_peak.max(channel_peak);
     }
 
-    #[inline]
-    fn calculate_meter(&self, peak: f32) -> u8 {
-        if peak <= 1e-9 {
-            return 0;
-        }
-
-        // Use the precomputed inverse power factor
-        let meter = 100.0 * peak.powf(INV_POWER_FACTOR);
-
-        // Clamp is often optimized by the compiler, but we can be explicit
-        if meter >= 100.0 {
-            100
-        } else if meter <= 0.0 {
-            0
-        } else {
-            meter as u8
-        }
-    }
+    global_peak
 }

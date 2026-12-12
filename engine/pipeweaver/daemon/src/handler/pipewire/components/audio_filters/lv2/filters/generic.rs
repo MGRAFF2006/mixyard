@@ -1,21 +1,57 @@
-use crate::handler::pipewire::components::audio_filters::lv2::base::LV2PluginBase;
+use crate::handler::pipewire::components::audio_filters::lv2::base::{
+    ControlConvert, LV2PluginBase,
+};
 use crate::{APP_ID, APP_NAME, APP_NAME_ID};
 use anyhow::{Result, bail};
 use log::{debug, warn};
-use pipeweaver_pipewire::{FilterHandler, FilterProperties, MediaClass};
+use crate::handler::pipewire::components::audio_filters::lv2::base::PortInfo;
+use pipeweaver_pipewire::{AtomicF32, FilterHandler, FilterProcessor, FilterProperties, MediaClass};
 use pipeweaver_shared::{FilterProperty, FilterState, FilterValue};
 use std::collections::HashMap;
+use std::sync::Arc;
 use ulid::Ulid;
 
 /// A generic LV2 filter that can handle any LV2 plugin by dynamically discovering its control ports.
+///
+/// Mixyard: this is the control side. The plugin instance lives in the
+/// process callback ([`GenericLV2Processor`]); control values travel through
+/// one atomic per port, copied into the plugin before each run (inputs) and
+/// out of it after (outputs).
 pub struct GenericLV2Filter {
-    plugin: LV2PluginBase,
+    // The plugin's control ports, indexed by port index (copied from the plugin).
+    control_ports: Vec<Option<PortInfo>>,
+    symbol_to_port: HashMap<String, u32>,
+    values: Arc<[AtomicF32]>,
 
     // The Name of the Filter
     plugin_name: String,
 
     // Maps property_id -> port_index for quick lookups in the PluginBase
     property_to_port: Vec<u32>,
+}
+
+/// The process callback's side: the plugin instance.
+pub struct GenericLV2Processor {
+    plugin: LV2PluginBase,
+    values: Arc<[AtomicF32]>,
+    /// Control input and output port indexes.
+    control_inputs: Vec<u32>,
+    control_outputs: Vec<u32>,
+}
+
+impl FilterProcessor for GenericLV2Processor {
+    fn process_samples(&mut self, inputs: &[&[f32]], outputs: &mut [&mut [f32]]) {
+        for &port in &self.control_inputs {
+            self.plugin
+                .write_control(port, self.values[port as usize].load());
+        }
+        self.plugin.process(inputs, outputs);
+        for &port in &self.control_outputs {
+            if let Some(value) = self.plugin.get_control_by_index(port) {
+                self.values[port as usize].store(value);
+            }
+        }
+    }
 }
 
 impl FilterHandler for GenericLV2Filter {
@@ -33,14 +69,11 @@ impl FilterHandler for GenericLV2Filter {
     fn get_property(&self, id: u32) -> FilterProperty {
         // Use the ID to look up the corresponding control port index
         let port_index = self.property_to_port[id as usize];
-        let port = self.plugin.control_ports[port_index as usize]
+        let port = self.control_ports[port_index as usize]
             .as_ref()
             .expect("Property maps to non-control port");
 
-        let current_value = self
-            .plugin
-            .get_control_by_index(port_index)
-            .unwrap_or(port.default);
+        let current_value = self.values[port_index as usize].load();
 
         // Determine the appropriate FilterValue variant based on port metadata
         let value = if port.is_toggled {
@@ -72,7 +105,7 @@ impl FilterHandler for GenericLV2Filter {
         let port_index = self.property_to_port[id as usize];
 
         // Get port info (no duplication - reading from plugin's control_ports)
-        let port = match &self.plugin.control_ports[port_index as usize] {
+        let port = match &self.control_ports[port_index as usize] {
             Some(p) => p,
             None => {
                 bail!(
@@ -87,29 +120,30 @@ impl FilterHandler for GenericLV2Filter {
         let is_integer = port.is_integer;
         let is_toggled = port.is_toggled;
         let is_enum = port.is_enum.is_some();
+        let (min, max) = (port.min, port.max);
 
         // Clone the Symbol for return, and errors
         let symbol = port.symbol.clone();
 
         // Run the value check
-        match value {
+        let value = match value {
             FilterValue::Bool(v) => {
                 if is_toggled {
-                    self.plugin.set_control_by_index_typed(port_index, v);
+                    v.to_f32()
                 } else {
                     bail!("Attempted to set non-toggled port {} with bool", symbol);
                 }
             }
             FilterValue::Int32(v) => {
                 if is_integer || is_enum {
-                    self.plugin.set_control_by_index_typed(port_index, v);
+                    v.to_f32()
                 } else {
                     bail!("Attempted to set non-integer port {} with int32", symbol);
                 }
             }
             FilterValue::Float32(v) => {
                 if !is_integer && !is_toggled {
-                    self.plugin.set_control_by_index_typed(port_index, v);
+                    v
                 } else {
                     bail!(
                         "Attempted to set integer/toggle port {} with float32",
@@ -120,19 +154,18 @@ impl FilterHandler for GenericLV2Filter {
             _ => {
                 bail!("Unsupported FilterValue variant for port {}", symbol);
             }
-        }
+        };
+        // As LV2PluginBase::set_control_by_index_typed rounds and clamps.
+        let value = if is_integer { value.round() } else { value };
+        self.values[port_index as usize].store(value.max(min).min(max));
         Ok(symbol.clone())
-    }
-
-    fn process_samples(&mut self, inputs: Vec<&mut [f32]>, outputs: Vec<&mut [f32]>) {
-        self.plugin.process(inputs, outputs);
     }
 }
 
 impl GenericLV2Filter {
     /// Helper: Convert symbol to property_id using the plugin's symbol_to_port mapping
     fn symbol_to_property_id(&self, symbol: &str) -> Option<u32> {
-        let port_index = self.plugin.symbol_to_port.get(symbol)?;
+        let port_index = self.symbol_to_port.get(symbol)?;
 
         self.property_to_port
             .iter()
@@ -145,7 +178,7 @@ impl GenericLV2Filter {
         plugin_uri: &str,
         rate: u32,
         defaults: HashMap<String, FilterValue>,
-    ) -> Result<Self, FilterState> {
+    ) -> Result<(Self, GenericLV2Processor), FilterState> {
         let plugin = LV2PluginBase::new(plugin_uri, rate)?;
         let plugin_name = plugin.plugin_name.clone();
 
@@ -165,10 +198,36 @@ impl GenericLV2Filter {
             property_to_port.push(port_idx);
         }
 
+        let values: Arc<[AtomicF32]> = (0..plugin.control_ports.len() as u32)
+            .map(|port| AtomicF32::new(plugin.get_control_by_index(port).unwrap_or(0.0)))
+            .collect();
+        let control_inputs = plugin
+            .control_ports
+            .iter()
+            .flatten()
+            .filter(|port| port.is_input)
+            .map(|port| port.index)
+            .collect();
+        let control_outputs = plugin
+            .control_ports
+            .iter()
+            .flatten()
+            .filter(|port| !port.is_input)
+            .map(|port| port.index)
+            .collect();
+
         let mut filter = Self {
-            plugin,
+            control_ports: plugin.control_ports.clone(),
+            symbol_to_port: plugin.symbol_to_port.clone(),
+            values: values.clone(),
             plugin_name,
             property_to_port,
+        };
+        let processor = GenericLV2Processor {
+            plugin,
+            values,
+            control_inputs,
+            control_outputs,
         };
 
         // Apply defaults if provided, this performs a symbol -> property_id -> port_index lookup,
@@ -182,7 +241,7 @@ impl GenericLV2Filter {
             }
         }
 
-        Ok(filter)
+        Ok((filter, processor))
     }
 }
 
@@ -206,7 +265,7 @@ pub fn filter_lv2(
 
     debug!("Filter Name: {}", filter_name);
 
-    let callback = GenericLV2Filter::new(&plugin_uri, rate, defaults)?;
+    let (callback, processor) = GenericLV2Filter::new(&plugin_uri, rate, defaults)?;
     let name = callback.plugin_name.clone();
 
     let props = FilterProperties {
@@ -221,6 +280,7 @@ pub fn filter_lv2(
         linger: false,
 
         callback: Box::new(callback),
+        processor: Box::new(processor),
         ready_sender: None,
     };
 

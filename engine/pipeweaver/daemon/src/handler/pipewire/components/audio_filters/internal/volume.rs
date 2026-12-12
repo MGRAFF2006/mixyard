@@ -1,6 +1,8 @@
 use anyhow::{Result, bail};
-use pipeweaver_pipewire::FilterHandler;
+use pipeweaver_pipewire::{AtomicF32, FilterHandler, FilterProcessor};
 use pipeweaver_shared::{FilterProperty, FilterValue};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 const POWER_FACTOR: f32 = 3.8;
 
@@ -10,18 +12,32 @@ static ZERO_BUFFER: [f32; ZERO_BUFFER_SIZE] = [0.0; ZERO_BUFFER_SIZE];
 
 const PROP_VOLUME: u32 = 0;
 
+/// The volume, shared between the control side and the process callback.
+struct VolumeShared {
+    volume: AtomicU8,
+    /// The linear gain for `volume`.
+    gain: AtomicF32,
+}
+
+/// The control side: sets the volume the process callback applies from its
+/// next cycle.
 pub struct VolumeFilter {
-    volume: u8,
-    volume_inner: f32,
+    shared: Arc<VolumeShared>,
 }
 
 impl VolumeFilter {
-    pub(crate) fn new(volume: u8) -> Self {
-        let (volume, volume_inner) = Self::calculate_volume(volume);
-        Self {
-            volume,
-            volume_inner,
-        }
+    pub(crate) fn new(volume: u8) -> (Self, VolumeProcessor) {
+        let (volume, gain) = Self::calculate_volume(volume);
+        let shared = Arc::new(VolumeShared {
+            volume: AtomicU8::new(volume),
+            gain: AtomicF32::new(gain),
+        });
+        (
+            Self {
+                shared: shared.clone(),
+            },
+            VolumeProcessor { shared },
+        )
     }
 
     #[inline]
@@ -37,6 +53,56 @@ impl VolumeFilter {
         }
     }
 
+}
+
+impl FilterHandler for VolumeFilter {
+    fn get_properties(&self) -> Vec<FilterProperty> {
+        vec![self.get_property(PROP_VOLUME)]
+    }
+
+    fn get_property(&self, id: u32) -> FilterProperty {
+        match id {
+            PROP_VOLUME => FilterProperty {
+                id: PROP_VOLUME,
+                name: "Volume".into(),
+                symbol: "volume".into(),
+                value: FilterValue::UInt8(self.shared.volume.load(Ordering::Relaxed)),
+
+                min: 0.0,
+                max: 100.0,
+
+                is_input: true,
+
+                enum_def: None,
+            },
+            _ => panic!("Attempted to lookup non-existent property!"),
+        }
+    }
+
+    fn set_property(&mut self, id: u32, value: FilterValue) -> Result<String> {
+        match id {
+            0 => {
+                if let FilterValue::UInt8(value) = value {
+                    // Clamp the Max value to 100
+                    let (volume, gain) = Self::calculate_volume(value);
+                    self.shared.volume.store(volume, Ordering::Relaxed);
+                    self.shared.gain.store(gain);
+                    Ok("volume".into())
+                } else {
+                    bail!("Attempted to Set Volume as non-percentage");
+                }
+            }
+            _ => bail!("Attempted to set non-existent property!"),
+        }
+    }
+}
+
+/// The process callback's side.
+pub struct VolumeProcessor {
+    shared: Arc<VolumeShared>,
+}
+
+impl VolumeProcessor {
     #[inline]
     fn zero_output(output: &mut [f32]) {
         let len = output.len();
@@ -60,63 +126,19 @@ impl VolumeFilter {
 
     // Been doing benchmarking (including SIMD), this seems the most optimal
     #[inline]
-    fn apply_volume_scalar(&self, input: &[f32], output: &mut [f32]) {
-        let volume = self.volume_inner;
-
+    fn apply_volume_scalar(volume: f32, input: &[f32], output: &mut [f32]) {
         for (out, &inp) in output.iter_mut().zip(input.iter()) {
             *out = inp * volume;
         }
     }
 }
 
-impl FilterHandler for VolumeFilter {
-    fn get_properties(&self) -> Vec<FilterProperty> {
-        vec![self.get_property(PROP_VOLUME)]
-    }
-
-    fn get_property(&self, id: u32) -> FilterProperty {
-        match id {
-            PROP_VOLUME => FilterProperty {
-                id: PROP_VOLUME,
-                name: "Volume".into(),
-                symbol: "volume".into(),
-                value: FilterValue::UInt8(self.volume),
-
-                min: 0.0,
-                max: 100.0,
-
-                is_input: true,
-
-                enum_def: None,
-            },
-            _ => panic!("Attempted to lookup non-existent property!"),
-        }
-    }
-
-    fn set_property(&mut self, id: u32, value: FilterValue) -> Result<String> {
-        match id {
-            0 => {
-                if let FilterValue::UInt8(value) = value {
-                    // Clamp the Max value to 100
-                    let (volume, volume_inner) = Self::calculate_volume(value);
-                    self.volume = volume;
-                    self.volume_inner = volume_inner;
-                    Ok("volume".into())
-                } else {
-                    bail!("Attempted to Set Volume as non-percentage");
-                }
-            }
-            _ => bail!("Attempted to set non-existent property!"),
-        }
-    }
-
-    fn process_samples(&mut self, inputs: Vec<&mut [f32]>, mut outputs: Vec<&mut [f32]>) {
-        match self.volume_inner {
+impl FilterProcessor for VolumeProcessor {
+    fn process_samples(&mut self, inputs: &[&[f32]], outputs: &mut [&mut [f32]]) {
+        match self.shared.gain.load() {
             1.0 => {
                 for (input, output) in inputs.iter().zip(outputs.iter_mut()) {
-                    if input.len() == output.len() && !input.is_empty() {
-                        output.copy_from_slice(input);
-                    }
+                    output.copy_from_slice(input);
                 }
             }
             0.0 => {
@@ -124,12 +146,9 @@ impl FilterHandler for VolumeFilter {
                     Self::zero_output(output);
                 }
             }
-            _ => {
-                // Apply volume scaling
+            gain => {
                 for (input, output) in inputs.iter().zip(outputs.iter_mut()) {
-                    if input.len() == output.len() && !input.is_empty() {
-                        self.apply_volume_scalar(input, output);
-                    }
+                    Self::apply_volume_scalar(gain, input, output);
                 }
             }
         }

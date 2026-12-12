@@ -1,10 +1,12 @@
 use crate::{APP_ID, APP_NAME, APP_NAME_ID};
 use anyhow::bail;
 use log::debug;
-use pipeweaver_pipewire::{FilterHandler, FilterProperties, MediaClass};
+use pipeweaver_pipewire::{AtomicF32, FilterHandler, FilterProcessor, FilterProperties, MediaClass};
 use pipeweaver_shared::{FilterProperty, FilterState, FilterValue};
 use std::collections::HashMap;
 use std::str::FromStr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use ulid::Ulid;
 
 const DEFAULT_FREQUENCY: f32 = 1000.0;
@@ -13,18 +15,24 @@ const DEFAULT_AMPLITUDE: f32 = 0.5;
 // Crossfade duration in milliseconds.
 const FADE_MS: f32 = 5.0;
 
-pub struct BleepFilter {
-    enabled: bool,
-    frequency: f32,
-    amplitude: f32,
-    sample_rate: u32,
+/// The parameters, shared between the control side and the process callback.
+struct BleepShared {
+    enabled: AtomicBool,
+    frequency: AtomicF32,
+    amplitude: AtomicF32,
+}
 
-    mix: f32,
-    phase: f32,
+/// The control side: the process callback applies a change from its next cycle.
+pub struct BleepFilter {
+    shared: Arc<BleepShared>,
+    sample_rate: u32,
 }
 
 impl BleepFilter {
-    pub(crate) fn new(values: HashMap<String, FilterValue>, sample_rate: u32) -> Self {
+    pub(crate) fn new(
+        values: HashMap<String, FilterValue>,
+        sample_rate: u32,
+    ) -> (Self, BleepProcessor) {
         let sample_rate = if sample_rate > 0 { sample_rate } else { 48_000 };
 
         let frequency = values
@@ -51,26 +59,32 @@ impl BleepFilter {
             _ => false,
         };
 
-        Self {
-            enabled,
-            frequency,
-            amplitude,
+        let shared = Arc::new(BleepShared {
+            enabled: AtomicBool::new(enabled),
+            frequency: AtomicF32::new(frequency),
+            amplitude: AtomicF32::new(amplitude),
+        });
+        let processor = BleepProcessor {
+            shared: shared.clone(),
             sample_rate,
 
             // Start fully on the bleep if enabled.
             mix: if enabled { 1.0 } else { 0.0 },
 
             phase: 0.0,
-        }
+        };
+        (
+            Self {
+                shared,
+                sample_rate,
+            },
+            processor,
+        )
     }
 
     fn max_frequency(sample_rate: u32) -> f32 {
         // Keep the frequency below Nyquist.
         (sample_rate as f32 * 0.5 - 1.0).max(20.0)
-    }
-
-    fn fade_samples(&self) -> f32 {
-        (self.sample_rate as f32 * (FADE_MS / 1000.0)).max(1.0)
     }
 }
 
@@ -91,7 +105,7 @@ impl FilterHandler for BleepFilter {
                 id: BleepProperties::Enabled as u32,
                 name: "Enabled".to_string(),
                 symbol: "enabled".to_string(),
-                value: FilterValue::Bool(self.enabled),
+                value: FilterValue::Bool(self.shared.enabled.load(Ordering::Relaxed)),
 
                 min: 0.0,
                 max: 1.0,
@@ -104,7 +118,7 @@ impl FilterHandler for BleepFilter {
                 id: BleepProperties::Frequency as u32,
                 name: "Frequency".to_string(),
                 symbol: "frequency".to_string(),
-                value: FilterValue::Float32(self.frequency),
+                value: FilterValue::Float32(self.shared.frequency.load()),
 
                 min: 20.0,
                 max: Self::max_frequency(self.sample_rate),
@@ -117,7 +131,7 @@ impl FilterHandler for BleepFilter {
                 id: BleepProperties::Amplitude as u32,
                 name: "Amplitude".to_string(),
                 symbol: "amplitude".to_string(),
-                value: FilterValue::Float32(self.amplitude),
+                value: FilterValue::Float32(self.shared.amplitude.load()),
 
                 min: 0.0,
                 max: 1.0,
@@ -134,7 +148,7 @@ impl FilterHandler for BleepFilter {
         match prop {
             BleepProperties::Enabled => {
                 if let FilterValue::Bool(value) = value {
-                    self.enabled = value;
+                    self.shared.enabled.store(value, Ordering::Relaxed);
                     Ok("enabled".into())
                 } else {
                     bail!("Attempted to Set Enabled as non-boolean");
@@ -147,7 +161,9 @@ impl FilterHandler for BleepFilter {
                         bail!("Attempted to Set Frequency as non-finite float");
                     }
 
-                    self.frequency = value.clamp(20.0, Self::max_frequency(self.sample_rate));
+                    self.shared
+                        .frequency
+                        .store(value.clamp(20.0, Self::max_frequency(self.sample_rate)));
 
                     Ok("frequency".into())
                 } else {
@@ -161,7 +177,7 @@ impl FilterHandler for BleepFilter {
                         bail!("Attempted to Set Amplitude as non-finite float");
                     }
 
-                    self.amplitude = value.clamp(0.0, 1.0);
+                    self.shared.amplitude.store(value.clamp(0.0, 1.0));
 
                     Ok("amplitude".into())
                 } else {
@@ -171,29 +187,49 @@ impl FilterHandler for BleepFilter {
         }
     }
 
-    fn process_samples(&mut self, inputs: Vec<&mut [f32]>, mut outputs: Vec<&mut [f32]>) {
+}
+
+/// The process callback's side: the oscillator and the crossfade.
+pub struct BleepProcessor {
+    shared: Arc<BleepShared>,
+    sample_rate: u32,
+
+    mix: f32,
+    phase: f32,
+}
+
+impl BleepProcessor {
+    fn fade_samples(&self) -> f32 {
+        (self.sample_rate as f32 * (FADE_MS / 1000.0)).max(1.0)
+    }
+}
+
+impl FilterProcessor for BleepProcessor {
+    fn process_samples(&mut self, inputs: &[&[f32]], outputs: &mut [&mut [f32]]) {
         if outputs.is_empty() || inputs.is_empty() {
             return;
         }
 
-        if !self.enabled && self.mix <= 0.0 {
-            for (i, input) in inputs.iter().enumerate() {
-                if input.is_empty() || outputs[i].is_empty() {
-                    continue;
-                }
-                outputs[i].copy_from_slice(input);
+        let enabled = self.shared.enabled.load(Ordering::Relaxed);
+        if !enabled && self.mix <= 0.0 {
+            for (input, output) in inputs.iter().zip(outputs.iter_mut()) {
+                output.copy_from_slice(input);
             }
             return;
         }
 
+        let frequency = self.shared.frequency.load();
+        let amplitude = self.shared.amplitude.load();
+
         let two_pi = 2.0 * std::f32::consts::PI;
-        let phase_increment = two_pi * self.frequency / self.sample_rate as f32;
+        let phase_increment = two_pi * frequency / self.sample_rate as f32;
 
         let fade_samples = self.fade_samples();
         let mix_step = 1.0 / fade_samples;
 
-        let target_mix = if self.enabled { 1.0 } else { 0.0 };
-        let frame_count = outputs.iter().map(|output| output.len()).max().unwrap_or(0);
+        let target_mix = if enabled { 1.0 } else { 0.0 };
+        // Every slice holds the cycle's frames (see FilterProcessor).
+        let frame_count = outputs[0].len();
 
         for frame in 0..frame_count {
             // Advance the Crossfade
@@ -204,7 +240,7 @@ impl FilterHandler for BleepFilter {
             }
 
             // Generate a sample for this frame
-            let bleep = self.phase.sin() * self.amplitude;
+            let bleep = self.phase.sin() * amplitude;
             self.phase += phase_increment;
 
             if self.phase >= two_pi {
@@ -218,7 +254,7 @@ impl FilterHandler for BleepFilter {
         }
 
         // Reset the oscillator once the filter has completely faded out
-        if !self.enabled && self.mix <= 0.0 {
+        if !enabled && self.mix <= 0.0 {
             self.mix = 0.0;
             self.phase = 0.0;
         }
@@ -236,7 +272,7 @@ pub fn filter_bleep(
 
     debug!("Filter Name: {}", filter_name);
 
-    let callback = BleepFilter::new(defaults, sample_rate);
+    let (callback, processor) = BleepFilter::new(defaults, sample_rate);
 
     let props = FilterProperties {
         filter_id: id,
@@ -250,6 +286,7 @@ pub fn filter_bleep(
         linger: false,
 
         callback: Box::new(callback),
+        processor: Box::new(processor),
         ready_sender: None,
     };
 

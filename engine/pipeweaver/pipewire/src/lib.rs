@@ -450,7 +450,10 @@ pub struct FilterProperties {
 
     pub class: MediaClass,
     pub linger: bool,
+    /// The parameters, on the main loop.
     pub callback: Box<dyn FilterHandler>,
+    /// The audio processing, in the real-time process callback.
+    pub processor: Box<dyn FilterProcessor>,
 
     pub ready_sender: Option<oneshot::Sender<()>>,
 }
@@ -539,6 +542,10 @@ pub enum NodeTarget {
 }
 
 pub type FilterCallback = dyn FnMut(Vec<&mut [f32]>, Vec<&mut [f32]>) + Send;
+/// The control side of a filter Mixyard creates: describes and changes its
+/// parameters on the PipeWire main loop. It shares them with its
+/// [`FilterProcessor`] through atomics only (see [`AtomicF32`]); the process
+/// callback picks a change up at the start of its next cycle.
 pub trait FilterHandler: Send + 'static {
     fn get_properties(&self) -> Vec<FilterProperty>;
     fn get_property(&self, id: u32) -> FilterProperty;
@@ -550,8 +557,57 @@ pub trait FilterHandler: Send + 'static {
         }
         Ok(())
     }
+}
 
-    fn process_samples(&mut self, inputs: Vec<&mut [f32]>, outputs: Vec<&mut [f32]>);
+/// The audio side of a filter Mixyard creates: runs in the filter's process
+/// callback on PipeWire's real-time data thread. It must not allocate or
+/// free memory, take a lock, block, make a system call or panic; everything it
+/// needs is allocated when the filter is created, and it is dropped on the
+/// main loop once the filter is off the data loop.
+///
+/// Every input and output slice holds the cycle's frames. An input port
+/// without a buffer reads silence; what is written to an output that cannot
+/// take the cycle (unlinked, or its last buffer still unconsumed) is dropped.
+pub trait FilterProcessor: Send + 'static {
+    fn process_samples(&mut self, inputs: &[&[f32]], outputs: &mut [&mut [f32]]);
+}
+
+/// An `f32` shared between a filter's control side and its process callback,
+/// stored as its bits in an [`AtomicU32`](std::sync::atomic::AtomicU32).
+/// Lock-free on every platform PipeWire runs on.
+#[derive(Debug, Default)]
+pub struct AtomicF32(std::sync::atomic::AtomicU32);
+
+impl AtomicF32 {
+    pub fn new(value: f32) -> Self {
+        Self(std::sync::atomic::AtomicU32::new(value.to_bits()))
+    }
+
+    /// The last value stored. Relaxed: a parameter needs no ordering with
+    /// other memory (use a generation counter where several must arrive together).
+    pub fn load(&self) -> f32 {
+        f32::from_bits(self.0.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    pub fn store(&self, value: f32) {
+        self.0
+            .store(value.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Raise the value to `value` if that is larger. For non-negative values
+    /// only, whose bit patterns order like the values.
+    pub fn fetch_max_non_negative(&self, value: f32) {
+        self.0
+            .fetch_max(value.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The value, replaced by `value`.
+    pub fn swap(&self, value: f32) -> f32 {
+        f32::from_bits(
+            self.0
+                .swap(value.to_bits(), std::sync::atomic::Ordering::Relaxed),
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

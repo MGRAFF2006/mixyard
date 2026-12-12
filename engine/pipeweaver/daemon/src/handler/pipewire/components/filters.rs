@@ -1021,6 +1021,7 @@ impl FilterManagementLocal for PipewireManager {
 
     fn filter_pass_get_props(&self, name: String, id: Ulid) -> FilterProperties {
         let description = name.to_lowercase().replace(" ", "-");
+        let (control, processor) = PassThroughFilter::new();
 
         FilterProperties {
             filter_id: id,
@@ -1032,7 +1033,8 @@ impl FilterManagementLocal for PipewireManager {
             app_id: APP_ID.to_string(),
             app_name: APP_NAME.to_string(),
             linger: false,
-            callback: Box::new(PassThroughFilter::new()),
+            callback: Box::new(control),
+            processor: Box::new(processor),
 
             ready_sender: None,
         }
@@ -1040,6 +1042,7 @@ impl FilterManagementLocal for PipewireManager {
 
     fn filter_volume_get_props(&self, name: String, id: Ulid) -> FilterProperties {
         let description = name.to_lowercase().replace(" ", "-");
+        let (control, processor) = VolumeFilter::new(0);
 
         FilterProperties {
             filter_id: id,
@@ -1051,7 +1054,8 @@ impl FilterManagementLocal for PipewireManager {
             app_id: APP_ID.to_string(),
             app_name: APP_NAME.to_string(),
             linger: false,
-            callback: Box::new(VolumeFilter::new(0)),
+            callback: Box::new(control),
+            processor: Box::new(processor),
 
             ready_sender: None,
         }
@@ -1059,7 +1063,8 @@ impl FilterManagementLocal for PipewireManager {
 
     fn filter_meter_get_props(&self, node: Ulid, name: String, id: Ulid) -> FilterProperties {
         let description = name.to_lowercase().replace(" ", "-");
-        let rate = self.clock_rate.unwrap_or(48000);
+        let (control, processor) =
+            MeterFilter::new(node, self.meter_callback.clone(), self.meter_enabled);
 
         FilterProperties {
             filter_id: id,
@@ -1071,12 +1076,8 @@ impl FilterManagementLocal for PipewireManager {
             app_id: APP_ID.to_string(),
             app_name: APP_NAME.to_string(),
             linger: false,
-            callback: Box::new(MeterFilter::new(
-                node,
-                self.meter_callback.clone(),
-                self.meter_enabled,
-                rate,
-            )),
+            callback: Box::new(control),
+            processor: Box::new(processor),
 
             ready_sender: None,
         }
@@ -1098,8 +1099,8 @@ impl FilterManagementLocal for PipewireManager {
             consumers.push(c);
         }
 
-        let capture_handler = BridgeCaptureFilter::new(producers);
-        let playback_handler = BridgePlaybackFilter::new(consumers);
+        let (capture_control, capture_handler) = BridgeCaptureFilter::new(producers);
+        let (playback_control, playback_handler) = BridgePlaybackFilter::new(consumers);
 
         let input = FilterProperties {
             filter_id: id.0,
@@ -1111,7 +1112,8 @@ impl FilterManagementLocal for PipewireManager {
             app_id: APP_ID.to_string(),
             app_name: APP_NAME.to_string(),
             linger: false,
-            callback: Box::new(capture_handler),
+            callback: Box::new(capture_control),
+            processor: Box::new(capture_handler),
 
             ready_sender: None,
         };
@@ -1126,7 +1128,8 @@ impl FilterManagementLocal for PipewireManager {
             app_id: APP_ID.to_string(),
             app_name: APP_NAME.to_string(),
             linger: false,
-            callback: Box::new(playback_handler),
+            callback: Box::new(playback_control),
+            processor: Box::new(playback_handler),
 
             ready_sender: None,
         };

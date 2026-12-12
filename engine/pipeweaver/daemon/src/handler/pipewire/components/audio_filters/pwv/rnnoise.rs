@@ -4,11 +4,13 @@ use crate::{APP_ID, APP_NAME, APP_NAME_ID};
 use anyhow::{anyhow, bail};
 use log::debug;
 use nnnoiseless::DenoiseState;
-use pipeweaver_pipewire::{FilterHandler, FilterProperties, MediaClass};
+use pipeweaver_pipewire::{AtomicF32, FilterHandler, FilterProcessor, FilterProperties, MediaClass};
 use pipeweaver_shared::{FilterProperty, FilterState, FilterValue};
 use rubato::{Fft, FixedSync, Resampler, audioadapter_buffers::direct::SequentialSliceOfVecs};
 use std::collections::{HashMap, VecDeque};
 use std::str::FromStr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use ulid::Ulid;
 
 const RNNOISE_SAMPLE_RATE: usize = 48_000;
@@ -41,8 +43,9 @@ const MAX_RETRO_FRAMES: usize = 100;
 
 const DELAY_SLOTS: usize = MAX_RETRO_FRAMES + 1;
 
-pub struct NoiseSuppressionFilter {
-    // User parameters
+/// The user parameters, clamped to their ranges.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Params {
     enabled: bool,
     max_attenuation: f32,
     vad_threshold: f32,
@@ -53,6 +56,90 @@ pub struct NoiseSuppressionFilter {
     gate_attack: f32,
     gate_release: f32,
     side_reduction: f32,
+}
+
+/// The parameters as the control side last set them. The process callback
+/// reads them all again when `generation` changes, at the start of a cycle.
+struct NoiseSuppressionShared {
+    enabled: AtomicBool,
+    max_attenuation: AtomicF32,
+    vad_threshold: AtomicF32,
+    vad_grace_period: AtomicF32,
+    retroactive_vad_grace_period: AtomicF32,
+    mix: AtomicF32,
+    gate_range: AtomicF32,
+    gate_attack: AtomicF32,
+    gate_release: AtomicF32,
+    side_reduction: AtomicF32,
+    generation: AtomicU32,
+}
+
+impl NoiseSuppressionShared {
+    fn new(params: &Params) -> Self {
+        Self {
+            enabled: AtomicBool::new(params.enabled),
+            max_attenuation: AtomicF32::new(params.max_attenuation),
+            vad_threshold: AtomicF32::new(params.vad_threshold),
+            vad_grace_period: AtomicF32::new(params.vad_grace_period),
+            retroactive_vad_grace_period: AtomicF32::new(params.retroactive_vad_grace_period),
+            mix: AtomicF32::new(params.mix),
+            gate_range: AtomicF32::new(params.gate_range),
+            gate_attack: AtomicF32::new(params.gate_attack),
+            gate_release: AtomicF32::new(params.gate_release),
+            side_reduction: AtomicF32::new(params.side_reduction),
+            generation: AtomicU32::new(0),
+        }
+    }
+
+    /// Publish `params`: the generation is raised after every value is stored.
+    fn store(&self, params: &Params) {
+        self.enabled.store(params.enabled, Ordering::Relaxed);
+        self.max_attenuation.store(params.max_attenuation);
+        self.vad_threshold.store(params.vad_threshold);
+        self.vad_grace_period.store(params.vad_grace_period);
+        self.retroactive_vad_grace_period.store(params.retroactive_vad_grace_period);
+        self.mix.store(params.mix);
+        self.gate_range.store(params.gate_range);
+        self.gate_attack.store(params.gate_attack);
+        self.gate_release.store(params.gate_release);
+        self.side_reduction.store(params.side_reduction);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// The parameters, if `seen` is not the current generation, with that generation.
+    fn load_newer(&self, seen: u32) -> Option<(Params, u32)> {
+        let generation = self.generation.load(Ordering::Acquire);
+        if generation == seen {
+            return None;
+        }
+        let params = Params {
+            enabled: self.enabled.load(Ordering::Relaxed),
+            max_attenuation: self.max_attenuation.load(),
+            vad_threshold: self.vad_threshold.load(),
+            vad_grace_period: self.vad_grace_period.load(),
+            retroactive_vad_grace_period: self.retroactive_vad_grace_period.load(),
+            mix: self.mix.load(),
+            gate_range: self.gate_range.load(),
+            gate_attack: self.gate_attack.load(),
+            gate_release: self.gate_release.load(),
+            side_reduction: self.side_reduction.load(),
+        };
+        Some((params, generation))
+    }
+}
+
+/// The control side: validates and publishes parameter changes.
+pub struct NoiseSuppressionControl {
+    params: Params,
+    shared: Arc<NoiseSuppressionShared>,
+}
+
+/// The process callback's side: the denoiser and its state.
+pub struct NoiseSuppressionFilter {
+    // User parameters, as last read from `shared`.
+    params: Params,
+    shared: Arc<NoiseSuppressionShared>,
+    generation: u32,
 
     // Values derived from the parameters
     wet_target: f32,
@@ -101,7 +188,7 @@ impl NoiseSuppressionFilter {
         values: HashMap<String, FilterValue>,
         sample_rate: u32,
         channels: usize,
-    ) -> Self {
+    ) -> (NoiseSuppressionControl, Self) {
         let float = |key: &str, default: f32| match values.get(key) {
             Some(FilterValue::Float32(value)) => *value,
             _ => default,
@@ -198,7 +285,7 @@ impl NoiseSuppressionFilter {
             })
             .collect();
 
-        Self {
+        let params = Params {
             enabled,
             max_attenuation,
             vad_threshold,
@@ -209,6 +296,17 @@ impl NoiseSuppressionFilter {
             gate_attack,
             gate_release,
             side_reduction,
+        };
+        let shared = Arc::new(NoiseSuppressionShared::new(&params));
+        let control = NoiseSuppressionControl {
+            params,
+            shared: shared.clone(),
+        };
+
+        let processor = Self {
+            params,
+            shared,
+            generation: 0,
 
             wet_target: wet_target_for(max_attenuation, mix),
             gate_floor: gate_floor_for(gate_range),
@@ -244,11 +342,35 @@ impl NoiseSuppressionFilter {
             gate_gain: 1.0,
 
             output_fifo,
+        };
+        (control, processor)
+    }
+
+    /// Take the parameters the control side published since the last cycle,
+    /// and the values derived from them.
+    fn apply_parameters(&mut self) {
+        let Some((params, generation)) = self.shared.load_newer(self.generation) else {
+            return;
+        };
+        let old = self.params;
+        self.params = params;
+        self.generation = generation;
+
+        self.wet_target = wet_target_for(params.max_attenuation, params.mix);
+        self.gate_floor = gate_floor_for(params.gate_range);
+        self.attack_coef = smoothing_coef(params.gate_attack);
+        self.release_coef = smoothing_coef(params.gate_release);
+        self.grace_frames = ms_to_frames(params.vad_grace_period) as i64;
+        self.retro_frames = ms_to_frames(params.retroactive_vad_grace_period).min(MAX_RETRO_FRAMES);
+        if params.vad_threshold != old.vad_threshold
+            || params.retroactive_vad_grace_period != old.retroactive_vad_grace_period
+        {
+            self.last_speech = None;
         }
     }
 
     /// Accumulate samples, and run full chunks through
-    fn process(&mut self, inputs: &[&mut [f32]]) {
+    fn process(&mut self, inputs: &[&[f32]]) {
         let total = inputs[0].len();
         let mut offset = 0;
 
@@ -315,7 +437,7 @@ impl NoiseSuppressionFilter {
 
     fn process_frame(&mut self) {
         // While disabled (and fully faded out) RNNoise isn't run at all.
-        let run_inference = self.enabled || self.wet_applied > 0.0;
+        let run_inference = self.params.enabled || self.wet_applied > 0.0;
 
         // Its first output after (re)start contains fade-in artifacts.
         let discard_wet = !run_inference || self.first_frame;
@@ -360,7 +482,7 @@ impl NoiseSuppressionFilter {
     /// Applies the denoiser's correction to every channel.
     fn blend(&mut self, discard_wet: bool) {
         let start = self.wet_applied;
-        let end = if self.enabled { self.wet_target } else { 0.0 };
+        let end = if self.params.enabled { self.wet_target } else { 0.0 };
 
         if discard_wet || (start == 0.0 && end == 0.0) {
             for (out, dry) in self.frame_out.iter_mut().zip(&self.frame_dry) {
@@ -404,7 +526,7 @@ impl NoiseSuppressionFilter {
         };
         let side_start = self.side_gain;
         let side_step = (mid_gain - side_start) / FRAME as f32;
-        let side_reduction = self.side_reduction;
+        let side_reduction = self.params.side_reduction;
 
         for ch in 0..channels {
             // A channel that is louder than the mid (e.g. mic on one side
@@ -441,7 +563,7 @@ impl NoiseSuppressionFilter {
 
     /// Pushes the frame through the retroactive delay line, then applies the VAD gate
     fn delay_and_gate(&mut self, vad: f32) {
-        let gating = self.vad_threshold > 0.0;
+        let gating = self.params.vad_threshold > 0.0;
         let delay = if gating { self.retro_frames } else { 0 };
         let stride = self.channels * FRAME;
 
@@ -459,8 +581,8 @@ impl NoiseSuppressionFilter {
         }
         self.delay_head = (write + 1) % DELAY_SLOTS;
 
-        let open = if gating && self.enabled {
-            if vad >= self.vad_threshold {
+        let open = if gating && self.params.enabled {
+            if vad >= self.params.vad_threshold {
                 self.last_speech = Some(self.frame_index);
             }
             let emitted = self.frame_index - delay as i64;
@@ -591,7 +713,7 @@ fn expect_float(value: FilterValue, what: &str) -> anyhow::Result<f32> {
     }
 }
 
-impl FilterHandler for NoiseSuppressionFilter {
+impl FilterHandler for NoiseSuppressionControl {
     fn get_properties(&self) -> Vec<FilterProperty> {
         vec![
             self.get_property(NoiseSuppressionProperties::Enabled as u32),
@@ -615,7 +737,7 @@ impl FilterHandler for NoiseSuppressionFilter {
                 id: NoiseSuppressionProperties::Enabled as u32,
                 name: "Enabled".to_string(),
                 symbol: "enabled".to_string(),
-                value: FilterValue::Bool(self.enabled),
+                value: FilterValue::Bool(self.params.enabled),
 
                 min: 0.0,
                 max: 1.0,
@@ -628,7 +750,7 @@ impl FilterHandler for NoiseSuppressionFilter {
                 id: NoiseSuppressionProperties::MaxAttenuation as u32,
                 name: "Max Attenuation".to_string(),
                 symbol: "max_attenuation".to_string(),
-                value: FilterValue::Float32(self.max_attenuation),
+                value: FilterValue::Float32(self.params.max_attenuation),
 
                 min: 0.0,
                 max: 60.0,
@@ -641,7 +763,7 @@ impl FilterHandler for NoiseSuppressionFilter {
                 id: NoiseSuppressionProperties::VadThreshold as u32,
                 name: "VAD Threshold".to_string(),
                 symbol: "vad_threshold".to_string(),
-                value: FilterValue::Float32(self.vad_threshold),
+                value: FilterValue::Float32(self.params.vad_threshold),
 
                 min: 0.0,
                 max: 1.0,
@@ -654,7 +776,7 @@ impl FilterHandler for NoiseSuppressionFilter {
                 id: NoiseSuppressionProperties::VadGracePeriod as u32,
                 name: "VAD Grace Period".to_string(),
                 symbol: "vad_grace_period".to_string(),
-                value: FilterValue::Float32(self.vad_grace_period),
+                value: FilterValue::Float32(self.params.vad_grace_period),
 
                 min: 0.0,
                 max: 1000.0,
@@ -667,7 +789,7 @@ impl FilterHandler for NoiseSuppressionFilter {
                 id: NoiseSuppressionProperties::RetroactiveVadGracePeriod as u32,
                 name: "Retroactive VAD Grace Period".to_string(),
                 symbol: "retroactive_vad_grace_period".to_string(),
-                value: FilterValue::Float32(self.retroactive_vad_grace_period),
+                value: FilterValue::Float32(self.params.retroactive_vad_grace_period),
 
                 min: 0.0,
                 max: 1000.0,
@@ -680,7 +802,7 @@ impl FilterHandler for NoiseSuppressionFilter {
                 id: NoiseSuppressionProperties::GateRange as u32,
                 name: "Gate Range".to_string(),
                 symbol: "gate_range".to_string(),
-                value: FilterValue::Float32(self.gate_range),
+                value: FilterValue::Float32(self.params.gate_range),
 
                 min: 0.0,
                 max: 80.0,
@@ -693,7 +815,7 @@ impl FilterHandler for NoiseSuppressionFilter {
                 id: NoiseSuppressionProperties::GateAttack as u32,
                 name: "Gate Attack".to_string(),
                 symbol: "gate_attack".to_string(),
-                value: FilterValue::Float32(self.gate_attack),
+                value: FilterValue::Float32(self.params.gate_attack),
 
                 min: 0.0,
                 max: 500.0,
@@ -706,7 +828,7 @@ impl FilterHandler for NoiseSuppressionFilter {
                 id: NoiseSuppressionProperties::GateRelease as u32,
                 name: "Gate Release".to_string(),
                 symbol: "gate_release".to_string(),
-                value: FilterValue::Float32(self.gate_release),
+                value: FilterValue::Float32(self.params.gate_release),
 
                 min: 0.0,
                 max: 500.0,
@@ -719,7 +841,7 @@ impl FilterHandler for NoiseSuppressionFilter {
                 id: NoiseSuppressionProperties::SideReduction as u32,
                 name: "Side Reduction".to_string(),
                 symbol: "side_reduction".to_string(),
-                value: FilterValue::Float32(self.side_reduction),
+                value: FilterValue::Float32(self.params.side_reduction),
 
                 min: 0.0,
                 max: 1.0,
@@ -732,7 +854,7 @@ impl FilterHandler for NoiseSuppressionFilter {
                 id: NoiseSuppressionProperties::Mix as u32,
                 name: "Mix".to_string(),
                 symbol: "mix".to_string(),
-                value: FilterValue::Float32(self.mix),
+                value: FilterValue::Float32(self.params.mix),
 
                 min: 0.0,
                 max: 1.0,
@@ -745,12 +867,13 @@ impl FilterHandler for NoiseSuppressionFilter {
 
     fn set_property(&mut self, id: u32, value: FilterValue) -> anyhow::Result<String> {
         let prop = NoiseSuppressionProperties::try_from(id).map_err(|e| anyhow!(e))?;
+        let params = &mut self.params;
 
-        match prop {
+        let symbol = match prop {
             NoiseSuppressionProperties::Enabled => {
                 if let FilterValue::Bool(value) = value {
-                    self.enabled = value;
-                    Ok("enabled".into())
+                    params.enabled = value;
+                    "enabled"
                 } else {
                     bail!("Attempted to Set Enabled as non-boolean");
                 }
@@ -758,76 +881,72 @@ impl FilterHandler for NoiseSuppressionFilter {
 
             NoiseSuppressionProperties::MaxAttenuation => {
                 let value = expect_float(value, "Max Attenuation")?;
-                self.max_attenuation = clamp_param(value, 0.0, MAX_ATTENUATION_DB);
-                self.wet_target = wet_target_for(self.max_attenuation, self.mix);
-                Ok("max_attenuation".into())
+                params.max_attenuation = clamp_param(value, 0.0, MAX_ATTENUATION_DB);
+                "max_attenuation"
             }
 
             NoiseSuppressionProperties::VadThreshold => {
                 let value = expect_float(value, "VAD Threshold")?;
-                self.vad_threshold = clamp_param(value, 0.0, 1.0);
-                self.last_speech = None;
-                Ok("vad_threshold".into())
+                params.vad_threshold = clamp_param(value, 0.0, 1.0);
+                "vad_threshold"
             }
 
             NoiseSuppressionProperties::VadGracePeriod => {
                 let value = expect_float(value, "VAD Grace Period")?;
-                self.vad_grace_period = clamp_param(value, 0.0, MAX_VAD_PERIOD_MS);
-                self.grace_frames = ms_to_frames(self.vad_grace_period) as i64;
-                Ok("vad_grace_period".into())
+                params.vad_grace_period = clamp_param(value, 0.0, MAX_VAD_PERIOD_MS);
+                "vad_grace_period"
             }
 
             NoiseSuppressionProperties::RetroactiveVadGracePeriod => {
                 let value = expect_float(value, "Retroactive VAD Grace Period")?;
-                self.retroactive_vad_grace_period = clamp_param(value, 0.0, MAX_VAD_PERIOD_MS);
-                self.retro_frames =
-                    ms_to_frames(self.retroactive_vad_grace_period).min(MAX_RETRO_FRAMES);
-                self.last_speech = None;
-                Ok("retroactive_vad_grace_period".into())
+                params.retroactive_vad_grace_period = clamp_param(value, 0.0, MAX_VAD_PERIOD_MS);
+                "retroactive_vad_grace_period"
             }
 
             NoiseSuppressionProperties::GateRange => {
                 let value = expect_float(value, "Gate Range")?;
-                self.gate_range = clamp_param(value, 0.0, MAX_GATE_RANGE_DB);
-                self.gate_floor = gate_floor_for(self.gate_range);
-                Ok("gate_range".into())
+                params.gate_range = clamp_param(value, 0.0, MAX_GATE_RANGE_DB);
+                "gate_range"
             }
 
             NoiseSuppressionProperties::GateAttack => {
                 let value = expect_float(value, "Gate Attack")?;
-                self.gate_attack = clamp_param(value, 0.0, MAX_GATE_TIME_MS);
-                self.attack_coef = smoothing_coef(self.gate_attack);
-                Ok("gate_attack".into())
+                params.gate_attack = clamp_param(value, 0.0, MAX_GATE_TIME_MS);
+                "gate_attack"
             }
 
             NoiseSuppressionProperties::GateRelease => {
                 let value = expect_float(value, "Gate Release")?;
-                self.gate_release = clamp_param(value, 0.0, MAX_GATE_TIME_MS);
-                self.release_coef = smoothing_coef(self.gate_release);
-                Ok("gate_release".into())
+                params.gate_release = clamp_param(value, 0.0, MAX_GATE_TIME_MS);
+                "gate_release"
             }
 
             NoiseSuppressionProperties::SideReduction => {
                 let value = expect_float(value, "Side Reduction")?;
-                self.side_reduction = clamp_param(value, 0.0, 1.0);
-                Ok("side_reduction".into())
+                params.side_reduction = clamp_param(value, 0.0, 1.0);
+                "side_reduction"
             }
 
             NoiseSuppressionProperties::Mix => {
                 let value = expect_float(value, "Mix")?;
-                self.mix = clamp_param(value, 0.0, 1.0);
-                self.wet_target = wet_target_for(self.max_attenuation, self.mix);
-                Ok("mix".into())
+                params.mix = clamp_param(value, 0.0, 1.0);
+                "mix"
             }
-        }
+        };
+        self.shared.store(&self.params);
+        Ok(symbol.into())
     }
+}
 
-    fn process_samples(&mut self, inputs: Vec<&mut [f32]>, mut outputs: Vec<&mut [f32]>) {
+impl FilterProcessor for NoiseSuppressionFilter {
+    fn process_samples(&mut self, inputs: &[&[f32]], outputs: &mut [&mut [f32]]) {
+        self.apply_parameters();
+
         // This filter naturally introduces latency to the chain, so we need to always run it to
         // ensure that latency is persisted.
 
-        self.process(&inputs);
-        self.drain_output(&mut outputs);
+        self.process(inputs);
+        self.drain_output(outputs);
     }
 }
 
@@ -843,7 +962,7 @@ pub fn filter_rnnoise(
 
     debug!("Filter Name: {}", filter_name);
 
-    let callback = NoiseSuppressionFilter::new(defaults, sample_rate, channels);
+    let (callback, processor) = NoiseSuppressionFilter::new(defaults, sample_rate, channels);
 
     let props = FilterProperties {
         filter_id: id,
@@ -857,6 +976,7 @@ pub fn filter_rnnoise(
         linger: false,
 
         callback: Box::new(callback),
+        processor: Box::new(processor),
         ready_sender: None,
     };
 
