@@ -108,10 +108,16 @@ impl BridgePlaybackFilter {
 }
 
 impl FilterProcessor for BridgePlaybackFilter {
+    // Mixyard: an unlinked output is an empty slice, so that with every output unlinked the
+    // rings are left alone and the reserve is built again on relink (below).
+    fn unlinked_outputs_empty(&self) -> bool {
+        true
+    }
+
     fn process_samples(&mut self, _inputs: &[&[f32]], outputs: &mut [&mut [f32]]) {
         // Mixyard: take the same number of samples from every channel. A port with no buffer
-        // drops its share; a short ring plays silence after its samples instead of what the
-        // buffer held before.
+        // (an empty output) drops its share; a short ring plays silence after its samples
+        // instead of what the buffer held before.
         let frames = outputs.iter().map(|output| output.len()).max().unwrap_or(0);
         if frames == 0 {
             self.playing = false;
@@ -245,6 +251,41 @@ mod tests {
         playback.process_samples(&[], &mut [&mut left, &mut right]);
         assert_eq!(left, [5.0, 6.0, 7.0, 8.0]);
         assert_eq!(right, [5.0, 6.0, 7.0, 8.0]);
+    }
+
+    #[test]
+    fn relinking_after_an_unlink_restarts_from_the_reserve() {
+        let (producers, consumers) = rings();
+        let cycle = BridgeCycle::default();
+        let (_, mut capture) = BridgeCaptureFilter::new(producers, cycle.clone());
+        let (_, mut playback) = BridgePlaybackFilter::new(consumers, cycle);
+        let mut next = 0.0;
+        let mut push = |capture: &mut BridgeCaptureFilter| {
+            let block: [f32; 4] = std::array::from_fn(|_| {
+                next += 1.0;
+                next
+            });
+            capture.process_samples(&[&block, &block], &mut []);
+        };
+        // The reserve is a capture and a playback cycle: 8 samples.
+        push(&mut capture);
+        push(&mut capture);
+        let (mut left, mut right) = ([0.0; 4], [0.0; 4]);
+        playback.process_samples(&[], &mut [&mut left, &mut right]);
+        assert_eq!(left, [1.0, 2.0, 3.0, 4.0]);
+
+        // Both outputs unlinked (empty, as the filter callback passes them): the rings are
+        // left alone while the capture side goes on.
+        for _ in 0..3 {
+            push(&mut capture);
+            playback.process_samples(&[], &mut [&mut [], &mut []]);
+        }
+
+        // Relinked: the backlog is dropped down to the reserve, on both channels alike.
+        let (mut left, mut right) = ([0.0; 4], [0.0; 4]);
+        playback.process_samples(&[], &mut [&mut left, &mut right]);
+        assert_eq!(left, [13.0, 14.0, 15.0, 16.0]);
+        assert_eq!(right, left);
     }
 
     #[test]

@@ -89,11 +89,15 @@ pub(crate) struct ManagedMatrix {
     waiting: Vec<MatrixWaiter>,
     ready_sender: Option<Sender<()>>,
 
+    /// The main loop's state listener. Separate from the process listener:
+    /// each callback gets a `&mut` to its listener's callbacks.
+    state_listener: Option<FilterListener<()>>,
     // Dropped in Drop below: the filter is disconnected first, so the data
-    // thread no longer runs the process callback the listener owns (both
+    // thread no longer runs the process callback this listener owns (both
     // leaked if the disconnect fails).
-    listener: Option<FilterListener<()>>,
-    /// The port io registration ([`IoHook`]), removed like the listener.
+    process_listener: Option<FilterListener<()>>,
+    /// The port io registration ([`IoHook`]), removed like the process
+    /// listener.
     io_hook: Option<IoHook>,
     filter: FilterRc,
     /// Set once [`Self::close`] ran.
@@ -110,7 +114,7 @@ impl ManagedMatrix {
         self.closed = true;
         // pw_filter_disconnect takes the node off the data loop (a blocking
         // invoke on it), so the callback is not running and will not run when
-        // the listener, with the Rt and its cores, is freed.
+        // the process listener, with the Rt and its cores, is freed.
         if let Err(e) = self.filter.disconnect() {
             // The callback may still run: leak its state, and the filter and
             // ports it points into, rather than free them under the data
@@ -120,13 +124,14 @@ impl ManagedMatrix {
                 "[{}] Matrix disconnect failed, leaking its state: {e}",
                 self.id
             );
-            std::mem::forget(self.listener.take());
+            std::mem::forget(self.process_listener.take());
             std::mem::forget(self.io_hook.take());
             std::mem::forget(self.filter.clone());
             return false;
         }
-        self.listener.take();
+        self.process_listener.take();
         self.io_hook.take();
+        self.state_listener.take();
         true
     }
 }
@@ -294,7 +299,10 @@ impl Store {
         let id = props.matrix_id;
         let held_outputs = Arc::new(AtomicU64::new(0));
         let held = held_outputs.clone();
-        let listener = filter
+        // One listener per thread: the binding hands each callback a `&mut`
+        // to its listener's whole callback set, so a main-loop event and the
+        // data thread's process must never share one.
+        let state_listener = filter
             .add_local_listener_with_user_data(())
             .state_changed(move |filter, _, _old, new| {
                 if matches!(new, FilterState::Paused | FilterState::Streaming)
@@ -307,6 +315,10 @@ impl Store {
                     warn!("[{id}] Matrix filter error: {e}");
                 }
             })
+            .register()
+            .map_err(|e| anyhow!("Unable to register the matrix filter: {e:?}"))?;
+        let process_listener = filter
+            .add_local_listener_with_user_data(())
             .process(move |_, _, position| {
                 // Real-time thread: Rt::process takes no locks and never
                 // allocates, frees or panics.
@@ -361,7 +373,8 @@ impl Store {
             held_outputs,
             waiting: vec![],
             ready_sender: props.ready_sender,
-            listener: Some(listener),
+            state_listener: Some(state_listener),
+            process_listener: Some(process_listener),
             io_hook: Some(io_hook),
             filter,
             closed: false,

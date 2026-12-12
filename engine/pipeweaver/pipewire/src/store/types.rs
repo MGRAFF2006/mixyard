@@ -108,11 +108,14 @@ pub struct ManagedFilter {
     /// Mixyard: the process callback's counters.
     pub(crate) stats: Arc<FilterStats>,
 
+    /// Mixyard: the main loop's state listener. Separate from the process
+    /// listener: each callback gets a `&mut` to its listener's callbacks.
+    pub(crate) state_listener: Option<FilterListener<()>>,
     // Mixyard: dropped in `ManagedFilter::close`: the filter is disconnected
-    // first, so the data thread no longer runs the process callback the
+    // first, so the data thread no longer runs the process callback this
     // listener owns (both leaked if the disconnect fails).
-    pub(crate) listener: Option<FilterListener<()>>,
-    /// The port io registration, removed like the listener.
+    pub(crate) process_listener: Option<FilterListener<()>>,
+    /// The port io registration, removed like the process listener.
     pub(crate) io_hook: Option<IoHook>,
     pub(crate) filter: FilterRc,
     /// Set once `ManagedFilter::close` ran.

@@ -5,14 +5,14 @@ use anyhow::{anyhow, bail};
 use log::debug;
 use nnnoiseless::DenoiseState;
 use pipeweaver_pipewire::{
-    AtomicF32, FilterHandler, FilterProcessor, FilterProperties, MediaClass,
+    AtomicF32, FilterHandler, FilterProcessor, FilterProperties, MediaClass, ParamSeq,
 };
 use pipeweaver_shared::{FilterProperty, FilterState, FilterValue};
 use rubato::{Fft, FixedSync, Resampler, audioadapter_buffers::direct::SequentialSliceOfVecs};
 use std::collections::{HashMap, VecDeque};
 use std::str::FromStr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use ulid::Ulid;
 
 const RNNOISE_SAMPLE_RATE: usize = 48_000;
@@ -61,8 +61,10 @@ struct Params {
 }
 
 /// The parameters as the control side last set them. The process callback
-/// reads them all again when `generation` changes, at the start of a cycle.
+/// reads them all again, as one set, when they change (see [`ParamSeq`]), at
+/// the start of a cycle.
 struct NoiseSuppressionShared {
+    seq: ParamSeq,
     enabled: AtomicBool,
     max_attenuation: AtomicF32,
     vad_threshold: AtomicF32,
@@ -73,12 +75,12 @@ struct NoiseSuppressionShared {
     gate_attack: AtomicF32,
     gate_release: AtomicF32,
     side_reduction: AtomicF32,
-    generation: AtomicU32,
 }
 
 impl NoiseSuppressionShared {
     fn new(params: &Params) -> Self {
         Self {
+            seq: ParamSeq::default(),
             enabled: AtomicBool::new(params.enabled),
             max_attenuation: AtomicF32::new(params.max_attenuation),
             vad_threshold: AtomicF32::new(params.vad_threshold),
@@ -89,12 +91,12 @@ impl NoiseSuppressionShared {
             gate_attack: AtomicF32::new(params.gate_attack),
             gate_release: AtomicF32::new(params.gate_release),
             side_reduction: AtomicF32::new(params.side_reduction),
-            generation: AtomicU32::new(0),
         }
     }
 
-    /// Publish `params`: the generation is raised after every value is stored.
+    /// Publish `params` (when the outermost write closes, in a batch).
     fn store(&self, params: &Params) {
+        let _write = self.seq.write();
         self.enabled.store(params.enabled, Ordering::Relaxed);
         self.max_attenuation.store(params.max_attenuation);
         self.vad_threshold.store(params.vad_threshold);
@@ -106,16 +108,11 @@ impl NoiseSuppressionShared {
         self.gate_attack.store(params.gate_attack);
         self.gate_release.store(params.gate_release);
         self.side_reduction.store(params.side_reduction);
-        self.generation.fetch_add(1, Ordering::Release);
     }
 
-    /// The parameters, if `seen` is not the current generation, with that generation.
-    fn load_newer(&self, seen: u32) -> Option<(Params, u32)> {
-        let generation = self.generation.load(Ordering::Acquire);
-        if generation == seen {
-            return None;
-        }
-        let params = Params {
+    /// The parameters, if a whole set newer than `seen` is there to read.
+    fn load_newer(&self, seen: &mut u32) -> Option<Params> {
+        self.seq.read_newer(seen, || Params {
             enabled: self.enabled.load(Ordering::Relaxed),
             max_attenuation: self.max_attenuation.load(),
             vad_threshold: self.vad_threshold.load(),
@@ -126,8 +123,7 @@ impl NoiseSuppressionShared {
             gate_attack: self.gate_attack.load(),
             gate_release: self.gate_release.load(),
             side_reduction: self.side_reduction.load(),
-        };
-        Some((params, generation))
+        })
     }
 }
 
@@ -352,12 +348,11 @@ impl NoiseSuppressionFilter {
     /// Take the parameters the control side published since the last cycle,
     /// and the values derived from them.
     fn apply_parameters(&mut self) {
-        let Some((params, generation)) = self.shared.load_newer(self.generation) else {
+        let Some(params) = self.shared.load_newer(&mut self.generation) else {
             return;
         };
         let old = self.params;
         self.params = params;
-        self.generation = generation;
 
         self.wet_target = wet_target_for(params.max_attenuation, params.mix);
         self.gate_floor = gate_floor_for(params.gate_range);
@@ -942,6 +937,16 @@ impl FilterHandler for NoiseSuppressionControl {
         };
         self.shared.store(&self.params);
         Ok(symbol.into())
+    }
+
+    fn set_properties(&mut self, values: Vec<(u32, FilterValue)>) -> anyhow::Result<()> {
+        // One set for the process callback (see ParamSeq).
+        let shared = self.shared.clone();
+        let _write = shared.seq.write();
+        for (id, value) in values {
+            self.set_property(id, value)?;
+        }
+        Ok(())
     }
 }
 

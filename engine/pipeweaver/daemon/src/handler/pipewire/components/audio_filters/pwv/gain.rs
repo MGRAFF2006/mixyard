@@ -2,7 +2,7 @@ use crate::{APP_ID, APP_NAME, APP_NAME_ID};
 use anyhow::bail;
 use log::debug;
 use pipeweaver_pipewire::{
-    AtomicF32, FilterHandler, FilterProcessor, FilterProperties, MediaClass,
+    AtomicF32, FilterHandler, FilterProcessor, FilterProperties, MediaClass, ParamSeq,
 };
 use pipeweaver_shared::{FilterProperty, FilterState, FilterValue};
 use std::collections::HashMap;
@@ -11,8 +11,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use ulid::Ulid;
 
-/// The parameters, shared between the control side and the process callback.
+/// The parameters, shared between the control side and the process callback,
+/// which reads them as one set (see [`ParamSeq`]).
 struct GainShared {
+    seq: ParamSeq,
     enabled: AtomicBool,
     /// dB, -36 to +36.
     amount: AtomicF32,
@@ -39,6 +41,7 @@ impl GainFilter {
         };
 
         let shared = Arc::new(GainShared {
+            seq: ParamSeq::default(),
             enabled: AtomicBool::new(enabled),
             amount: AtomicF32::new(amount),
         });
@@ -46,7 +49,12 @@ impl GainFilter {
             Self {
                 shared: shared.clone(),
             },
-            GainProcessor { shared },
+            GainProcessor {
+                shared,
+                seen: 0,
+                enabled,
+                gain: db_to_gain(amount),
+            },
         )
     }
 }
@@ -92,6 +100,7 @@ impl FilterHandler for GainFilter {
 
     fn set_property(&mut self, id: u32, value: FilterValue) -> anyhow::Result<String> {
         let prop = GainProperties::try_from(id).expect("Invalid property ID");
+        let _write = self.shared.seq.write();
         match prop {
             GainProperties::Enabled => {
                 if let FilterValue::Bool(value) = value {
@@ -111,17 +120,41 @@ impl FilterHandler for GainFilter {
             }
         }
     }
+
+    fn set_properties(&mut self, values: Vec<(u32, FilterValue)>) -> anyhow::Result<()> {
+        // One set for the process callback (see ParamSeq).
+        let shared = self.shared.clone();
+        let _write = shared.seq.write();
+        for (id, value) in values {
+            self.set_property(id, value)?;
+        }
+        Ok(())
+    }
 }
 
 /// The process callback's side.
 pub struct GainProcessor {
     shared: Arc<GainShared>,
+    /// The parameter set last read (see [`ParamSeq::read_newer`]).
+    seen: u32,
+    enabled: bool,
+    gain: f32,
+}
+
+fn db_to_gain(db: f32) -> f32 {
+    10.0_f32.powf(db / 20.0)
 }
 
 impl FilterProcessor for GainProcessor {
     fn process_samples(&mut self, inputs: &[&[f32]], outputs: &mut [&mut [f32]]) {
-        let enabled = self.shared.enabled.load(Ordering::Relaxed);
-        let gain = 10.0_f32.powf(self.shared.amount.load() / 20.0);
+        let shared = &self.shared;
+        if let Some((enabled, amount)) = shared.seq.read_newer(&mut self.seen, || {
+            (shared.enabled.load(Ordering::Relaxed), shared.amount.load())
+        }) {
+            self.enabled = enabled;
+            self.gain = db_to_gain(amount);
+        }
+        let (enabled, gain) = (self.enabled, self.gain);
         for (input, output) in inputs.iter().zip(outputs.iter_mut()) {
             if enabled {
                 for (input_sample, output_sample) in input.iter().zip(output.iter_mut()) {

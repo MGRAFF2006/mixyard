@@ -1,8 +1,8 @@
 use anyhow::{Result, bail};
 use log::debug;
-use pipeweaver_pipewire::{AtomicF32, FilterHandler, FilterProcessor};
+use pipeweaver_pipewire::{FilterHandler, FilterProcessor};
 use pipeweaver_shared::{FilterProperty, FilterValue};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -21,10 +21,21 @@ const PROP_ENABLED: u32 = 0;
 /// What the process callback measured since the publisher last looked.
 struct MeterShared {
     enabled: AtomicBool,
-    /// The largest sample magnitude since the last publish.
-    peak: AtomicF32,
-    /// Set by every cycle the callback measured, cleared by the publisher.
-    fresh: AtomicBool,
+    /// The largest sample magnitude since the last publish, as its bits plus
+    /// one (non-negative `f32` bits order like the values); 0 when no cycle
+    /// was measured. One atomic, so the publisher takes the peak and its
+    /// freshness together.
+    measured: AtomicU32,
+}
+
+/// A measured peak as [`MeterShared::measured`] holds it.
+fn encode_peak(peak: f32) -> u32 {
+    peak.max(0.0).to_bits() + 1
+}
+
+/// The peak in [`MeterShared::measured`], None if nothing was measured.
+fn decode_peak(measured: u32) -> Option<f32> {
+    measured.checked_sub(1).map(f32::from_bits)
 }
 
 /// The control side. The process callback only stores the peak in atomics;
@@ -44,8 +55,7 @@ impl MeterFilter {
     ) -> (Self, MeterProcessor) {
         let shared = Arc::new(MeterShared {
             enabled: AtomicBool::new(enabled),
-            peak: AtomicF32::new(0.0),
-            fresh: AtomicBool::new(false),
+            measured: AtomicU32::new(0),
         });
         tokio::spawn(publish(Arc::downgrade(&shared), node_id, callback));
         (
@@ -67,10 +77,9 @@ async fn publish(shared: Weak<MeterShared>, node_id: Ulid, callback: mpsc::Sende
         let Some(shared) = shared.upgrade() else {
             break;
         };
-        if !shared.fresh.swap(false, Ordering::Relaxed) {
+        let Some(peak) = decode_peak(shared.measured.swap(0, Ordering::Relaxed)) else {
             continue;
-        }
-        let peak = shared.peak.swap(0.0);
+        };
         if !shared.enabled.load(Ordering::Relaxed) {
             continue;
         }
@@ -151,9 +160,8 @@ impl FilterProcessor for MeterProcessor {
             return;
         }
         self.shared
-            .peak
-            .fetch_max_non_negative(peak_amplitude(inputs));
-        self.shared.fresh.store(true, Ordering::Relaxed);
+            .measured
+            .fetch_max(encode_peak(peak_amplitude(inputs)), Ordering::Relaxed);
     }
 }
 
@@ -170,4 +178,26 @@ fn peak_amplitude(inputs: &[&[f32]]) -> f32 {
     }
 
     global_peak
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_silent_cycle_still_counts_as_measured() {
+        assert_eq!(decode_peak(0), None);
+        assert_eq!(decode_peak(encode_peak(0.0)), Some(0.0));
+        assert_eq!(decode_peak(encode_peak(0.5)), Some(0.5));
+    }
+
+    #[test]
+    fn the_largest_peak_wins() {
+        let measured = AtomicU32::new(0);
+        for peak in [0.25, 0.75, 0.5, 0.0] {
+            measured.fetch_max(encode_peak(peak), Ordering::Relaxed);
+        }
+        assert_eq!(decode_peak(measured.swap(0, Ordering::Relaxed)), Some(0.75));
+        assert_eq!(decode_peak(measured.load(Ordering::Relaxed)), None);
+    }
 }

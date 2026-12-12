@@ -2,7 +2,7 @@ use crate::{APP_ID, APP_NAME, APP_NAME_ID};
 use anyhow::bail;
 use log::debug;
 use pipeweaver_pipewire::{
-    AtomicF32, FilterHandler, FilterProcessor, FilterProperties, MediaClass,
+    AtomicF32, FilterHandler, FilterProcessor, FilterProperties, MediaClass, ParamSeq,
 };
 use pipeweaver_shared::{FilterProperty, FilterState, FilterValue};
 use std::collections::HashMap;
@@ -17,8 +17,10 @@ const DEFAULT_AMPLITUDE: f32 = 0.5;
 // Crossfade duration in milliseconds.
 const FADE_MS: f32 = 5.0;
 
-/// The parameters, shared between the control side and the process callback.
+/// The parameters, shared between the control side and the process callback,
+/// which reads them as one set (see [`ParamSeq`]).
 struct BleepShared {
+    seq: ParamSeq,
     enabled: AtomicBool,
     frequency: AtomicF32,
     amplitude: AtomicF32,
@@ -62,6 +64,7 @@ impl BleepFilter {
         };
 
         let shared = Arc::new(BleepShared {
+            seq: ParamSeq::default(),
             enabled: AtomicBool::new(enabled),
             frequency: AtomicF32::new(frequency),
             amplitude: AtomicF32::new(amplitude),
@@ -69,6 +72,10 @@ impl BleepFilter {
         let processor = BleepProcessor {
             shared: shared.clone(),
             sample_rate,
+            seen: 0,
+            enabled,
+            frequency,
+            amplitude,
 
             // Start fully on the bleep if enabled.
             mix: if enabled { 1.0 } else { 0.0 },
@@ -146,6 +153,7 @@ impl FilterHandler for BleepFilter {
 
     fn set_property(&mut self, id: u32, value: FilterValue) -> anyhow::Result<String> {
         let prop = BleepProperties::try_from(id).expect("Invalid property ID");
+        let _write = self.shared.seq.write();
 
         match prop {
             BleepProperties::Enabled => {
@@ -188,12 +196,27 @@ impl FilterHandler for BleepFilter {
             }
         }
     }
+
+    fn set_properties(&mut self, values: Vec<(u32, FilterValue)>) -> anyhow::Result<()> {
+        // One set for the process callback (see ParamSeq).
+        let shared = self.shared.clone();
+        let _write = shared.seq.write();
+        for (id, value) in values {
+            self.set_property(id, value)?;
+        }
+        Ok(())
+    }
 }
 
 /// The process callback's side: the oscillator and the crossfade.
 pub struct BleepProcessor {
     shared: Arc<BleepShared>,
     sample_rate: u32,
+    /// The parameter set last read (see [`ParamSeq::read_newer`]).
+    seen: u32,
+    enabled: bool,
+    frequency: f32,
+    amplitude: f32,
 
     mix: f32,
     phase: f32,
@@ -211,7 +234,19 @@ impl FilterProcessor for BleepProcessor {
             return;
         }
 
-        let enabled = self.shared.enabled.load(Ordering::Relaxed);
+        let shared = &self.shared;
+        if let Some((enabled, frequency, amplitude)) = shared.seq.read_newer(&mut self.seen, || {
+            (
+                shared.enabled.load(Ordering::Relaxed),
+                shared.frequency.load(),
+                shared.amplitude.load(),
+            )
+        }) {
+            self.enabled = enabled;
+            self.frequency = frequency;
+            self.amplitude = amplitude;
+        }
+        let enabled = self.enabled;
         if !enabled && self.mix <= 0.0 {
             for (input, output) in inputs.iter().zip(outputs.iter_mut()) {
                 output.copy_from_slice(input);
@@ -219,8 +254,7 @@ impl FilterProcessor for BleepProcessor {
             return;
         }
 
-        let frequency = self.shared.frequency.load();
-        let amplitude = self.shared.amplitude.load();
+        let (frequency, amplitude) = (self.frequency, self.amplitude);
 
         let two_pi = 2.0 * std::f32::consts::PI;
         let phase_increment = two_pi * frequency / self.sample_rate as f32;

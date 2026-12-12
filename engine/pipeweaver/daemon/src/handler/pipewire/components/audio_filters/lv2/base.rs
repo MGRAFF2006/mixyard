@@ -17,6 +17,7 @@ use lilv_sys::{
 };
 use log::{debug, warn};
 use pipeweaver_shared::FilterState;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::fmt::Debug;
@@ -486,7 +487,9 @@ pub struct LV2PluginBase {
     pub symbol_to_port: HashMap<String, u32>,
 
     // Control port values, these point directly to the LV2 internal values
-    control_values: Vec<f32>,
+    // Mixyard: cells, since the plugin writes its control outputs through the
+    // pointers it was given while Rust code reads them through shared references.
+    control_values: Box<[Cell<f32>]>,
     _num_ports: u32,
 
     // Config
@@ -815,7 +818,7 @@ impl LV2PluginBase {
                 audio_output_ports,
                 control_ports,
                 symbol_to_port,
-                control_values,
+                control_values: control_values.into_iter().map(Cell::new).collect(),
                 _num_ports: num_ports,
 
                 _plugin_uri: plugin_uri.to_string(),
@@ -840,7 +843,7 @@ impl LV2PluginBase {
     fn connect_control_ports(&mut self) {
         unsafe {
             for port in self.control_ports.iter().flatten() {
-                let value_ptr = &self.control_values[port.index as usize] as *const f32;
+                let value_ptr = self.control_values[port.index as usize].as_ptr();
                 lilv_instance_connect_port(self.instance, port.index, value_ptr as *mut c_void);
             }
         }
@@ -874,11 +877,7 @@ impl LV2PluginBase {
     #[inline]
     pub fn get_control_by_index(&self, port_index: u32) -> Option<f32> {
         let idx = port_index as usize;
-        if idx < self.control_values.len() {
-            Some(self.control_values[idx])
-        } else {
-            None
-        }
+        self.control_values.get(idx).map(Cell::get)
     }
 
     /// Trait-based typed getter/setter support for control ports.
@@ -903,7 +902,7 @@ impl LV2PluginBase {
                     vf = vf.round();
                 }
                 vf = vf.max(port.min).min(port.max);
-                self.control_values[port_idx as usize] = vf;
+                self.control_values[port_idx as usize].set(vf);
                 Ok(())
             } else {
                 Err(format!("Port index {} has no port info", port_idx))
@@ -931,8 +930,8 @@ impl LV2PluginBase {
     /// clamped it. No allocation: runs in the process callback.
     #[inline]
     pub fn write_control(&mut self, port_index: u32, value: f32) {
-        if let Some(slot) = self.control_values.get_mut(port_index as usize) {
-            *slot = value;
+        if let Some(slot) = self.control_values.get(port_index as usize) {
+            slot.set(value);
         }
     }
 
@@ -941,10 +940,14 @@ impl LV2PluginBase {
     /// Mixyard cannot vouch for (see engine/README.md).
     #[inline]
     pub fn process(&mut self, inputs: &[&[f32]], outputs: &mut [&mut [f32]]) {
-        // Validate port counts
+        // Validate port counts. Mixyard: a plugin that does not fit the filter's ports is not
+        // run; its outputs are silence rather than whatever the buffers held before.
         if inputs.len() != self.audio_input_ports.len()
             || outputs.len() != self.audio_output_ports.len()
         {
+            for output in outputs.iter_mut() {
+                output.fill(0.0);
+            }
             return;
         }
 

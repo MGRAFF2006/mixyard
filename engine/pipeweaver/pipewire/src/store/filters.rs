@@ -53,6 +53,8 @@ struct FilterRt {
     /// cycle (no buffer, or its last one unconsumed), and the cycle's samples
     /// for a buffer shorter than the cycle. [`MAX_FRAMES`] samples each.
     output_scratch: Vec<Box<[f32]>>,
+    /// The processor's [`FilterProcessor::unlinked_outputs_empty`].
+    unlinked_outputs_empty: bool,
     stats: Arc<FilterStats>,
 }
 
@@ -72,6 +74,7 @@ impl FilterRt {
         Self {
             input_scratch: scratch(inputs.len()),
             output_scratch: scratch(outputs.len()),
+            unlinked_outputs_empty: processor.unlinked_outputs_empty(),
             inputs,
             outputs,
             processor,
@@ -117,18 +120,11 @@ impl FilterRt {
             .zip(self.output_scratch.iter_mut())
         {
             // SAFETY: this filter's process callback, once per port and cycle.
-            *output = match unsafe { port.output(frames as u32) } {
-                PortOutput::Buffer(buffer) if buffer.len() == frames => buffer,
-                PortOutput::Buffer(buffer) => {
-                    *short = Some(buffer);
-                    &mut scratch[..frames]
-                }
-                PortOutput::Held => {
-                    held += 1;
-                    &mut scratch[..frames]
-                }
-                PortOutput::Missing => &mut scratch[..frames],
-            };
+            let found = unsafe { port.output(frames as u32) };
+            if matches!(found, PortOutput::Held) {
+                held += 1;
+            }
+            *output = output_slice(found, scratch, frames, self.unlinked_outputs_empty, short);
         }
 
         self.processor.process_samples(
@@ -155,6 +151,30 @@ impl FilterRt {
     }
 }
 
+/// Where the processor writes one output port's cycle of `frames` samples:
+/// the port's buffer when it holds exactly the cycle, scratch otherwise. A
+/// shorter buffer goes to `short`, to be copied from scratch afterwards. An
+/// unlinked port gets an empty slice if `unlinked_empty`
+/// (see [`FilterProcessor::unlinked_outputs_empty`]).
+fn output_slice<'a>(
+    found: PortOutput<'a>,
+    scratch: &'a mut [f32],
+    frames: usize,
+    unlinked_empty: bool,
+    short: &mut Option<&'a mut [f32]>,
+) -> &'a mut [f32] {
+    match found {
+        PortOutput::Buffer(buffer) if buffer.len() == frames => buffer,
+        PortOutput::Buffer(buffer) => {
+            *short = Some(buffer);
+            &mut scratch[..frames]
+        }
+        PortOutput::Held => &mut scratch[..frames],
+        PortOutput::Missing if unlinked_empty => &mut scratch[..0],
+        PortOutput::Missing => &mut scratch[..frames],
+    }
+}
+
 impl ManagedFilter {
     /// Take the filter off the data loop, then free its process callback.
     /// False if PipeWire refused the disconnect; the callback's state is
@@ -173,19 +193,20 @@ impl ManagedFilter {
         );
         // pw_filter_disconnect takes the node off the data loop (a blocking
         // invoke on it), so the callback is not running and will not run when
-        // the listener, with the processor, is freed.
+        // the process listener, with the processor, is freed.
         if let Err(e) = self.filter.disconnect() {
             warn!(
                 "[{}] Filter disconnect failed, leaking its state: {e}",
                 self.id
             );
-            std::mem::forget(self.listener.take());
+            std::mem::forget(self.process_listener.take());
             std::mem::forget(self.io_hook.take());
             std::mem::forget(self.filter.clone());
             return false;
         }
-        self.listener.take();
+        self.process_listener.take();
         self.io_hook.take();
+        self.state_listener.take();
         true
     }
 }
@@ -278,10 +299,13 @@ impl Store {
         let stats = Arc::new(FilterStats::default());
         let mut rt = FilterRt::new(input_ports, output_ports, props.processor, stats.clone());
 
-        debug!("[{}] Registering Filter Listener", props.filter_id);
+        debug!("[{}] Registering Filter Listeners", props.filter_id);
+        // Mixyard: one listener per thread. The binding hands each callback a
+        // `&mut` to its listener's whole callback set, so a main-loop event
+        // (state_changed) and the data thread's process must never share one.
         let listener_state_store = store.clone();
         let listener_id = props.filter_id;
-        let listener = filter
+        let state_listener = filter
             .add_local_listener_with_user_data(())
             .state_changed(move |filter, _data, _old, new| {
                 // Note, this ONLY works because NODE_ALWAYS_PROCESS is true. There's no way via
@@ -300,6 +324,10 @@ impl Store {
                     }
                 }
             })
+            .register()
+            .map_err(|e| anyhow!("Unable to Register Filter: {:?}", e))?;
+        let process_listener = filter
+            .add_local_listener_with_user_data(())
             .process(move |_, _, position| {
                 // Real-time thread: FilterRt::process takes no locks and never
                 // allocates, frees or panics.
@@ -346,7 +374,8 @@ impl Store {
             ready_sender: Some(props.ready_sender),
             control: props.callback,
             stats,
-            listener: Some(listener),
+            state_listener: Some(state_listener),
+            process_listener: Some(process_listener),
             io_hook: Some(io_hook),
             filter,
             closed: false,
@@ -374,9 +403,10 @@ impl Store {
     }
 
     /// Mixyard: remove every filter at shutdown. False if any disconnect
-    /// failed, so the engine stop is not taken for a clean one.
+    /// failed, now or when a filter was removed earlier, so the engine stop
+    /// is not taken for a clean one.
     pub fn filters_close(&mut self) -> bool {
-        let mut clean = true;
+        let mut clean = !self.filters_leaked;
         for (_, mut filter) in self.managed_filters.drain() {
             clean &= filter.close();
         }
@@ -385,7 +415,9 @@ impl Store {
 
     pub fn managed_filter_remove(&mut self, filter: Ulid) {
         self.managed_link_remove_for_type(LinkType::Filter(filter));
-        self.managed_filters.remove(&filter);
+        if let Some(mut filter) = self.managed_filters.remove(&filter) {
+            self.filters_leaked |= !filter.close();
+        }
     }
 
     pub fn managed_filter_set_pw_id(&mut self, id: Ulid, pw_id: u32) {
@@ -433,5 +465,45 @@ impl Store {
 
         // Send the Properties
         Ok(filter.control.get_properties())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unlinked_output_is_empty_only_when_asked() {
+        let mut scratch = [1.0; 8];
+        let output = output_slice(PortOutput::Missing, &mut scratch, 4, true, &mut None);
+        assert!(output.is_empty());
+        let output = output_slice(PortOutput::Missing, &mut scratch, 4, false, &mut None);
+        assert_eq!(output.len(), 4);
+    }
+
+    #[test]
+    fn a_held_output_keeps_the_cycle_length() {
+        // Held is linked: a processor that asks for empty unlinked outputs
+        // still consumes its share (#166 keeps the channels aligned that way).
+        let mut scratch = [0.0; 8];
+        let mut short = None;
+        let output = output_slice(PortOutput::Held, &mut scratch, 4, true, &mut short);
+        assert_eq!(output.len(), 4);
+    }
+
+    #[test]
+    fn a_short_buffer_is_written_through_scratch() {
+        let mut buffer = [0.0; 2];
+        let mut scratch = [0.0; 8];
+        let mut short = None;
+        let output = output_slice(
+            PortOutput::Buffer(&mut buffer),
+            &mut scratch,
+            4,
+            false,
+            &mut short,
+        );
+        assert_eq!(output.len(), 4);
+        assert_eq!(short.map(|buffer| buffer.len()), Some(2));
     }
 }
