@@ -46,22 +46,62 @@ pub(crate) trait MuteManager {
     /// devices, and whether it is effectively muted right now (every source it
     /// feeds, synced or not, is silent in every mix).
     fn synced_device_mutes(&self) -> HashMap<u32, bool>;
-    /// Mute or unmute the devices whose effective mute changed since `before`
-    /// ([`Self::synced_device_mutes`]). Only a change touches the hardware, so
-    /// an explicit device mute stays until the device's state changes, and a
-    /// device no synced source uses any more keeps the mute it has (Mixyard
-    /// cannot tell whether it or the user muted it; muted is the safe side).
+    /// Mute or release the devices whose effective mute changed since
+    /// `before` ([`Self::synced_device_mutes`]); see [`device_mute_action`].
+    /// Mixyard mutes a device only while the desktop has it unmuted, and
+    /// unmutes only a device it muted itself (or that was muted when it joined
+    /// a silent source), so a mute set from the desktop survives. A device no synced source uses any more keeps the mute it
+    /// has (muted is the safe side).
     async fn sync_device_mutes(&mut self, before: &HashMap<u32, bool>) -> Result<()>;
     /// One device's entry of [`Self::synced_device_mutes`]: `None` while no
     /// synced source uses it.
     fn synced_device_mute(&self, node: u32) -> Option<bool>;
     /// After a device joined or left a physical source, given its
     /// [`Self::synced_device_mute`] from before: like
-    /// [`Self::sync_device_mutes`] for that one device. It changes only when
-    /// its effective mute changed or it newly joined a synced source (a newly
-    /// attached microphone must not stay live behind a silent source), so a
-    /// mute set from the desktop survives attaching it to another strip.
-    fn reconcile_device_mute(&self, node: u32, before: Option<bool>);
+    /// [`Self::sync_device_mutes`] for that one device (a newly attached
+    /// microphone must not stay live behind a silent source).
+    fn reconcile_device_mute(&mut self, node: u32, before: Option<bool>);
+    /// The desktop changed a device's mute: an unmute ends Mixyard's
+    /// ownership of the mute, so Mixyard never unmutes it later.
+    fn device_mute_observed(&mut self, node: u32, muted: bool);
+}
+
+/// What a synced device's hardware mute needs.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DeviceMuteAction {
+    Nothing,
+    /// Mute it; Mixyard now owns that mute.
+    Mute,
+    /// It is muted already and joins a silent source: Mixyard owns that mute
+    /// from now on, as it would have muted it (after an engine reset, the
+    /// mute it set before).
+    Adopt,
+    /// Unmute it; Mixyard no longer owns a mute.
+    Release,
+}
+
+/// `before` is the device's effective mute before the change (`None` when it
+/// newly joined a synced source), `muted` the one after; `observed` is the
+/// device's mute as PipeWire reports it and `owned` whether Mixyard muted it.
+pub(crate) fn device_mute_action(
+    before: Option<bool>,
+    muted: bool,
+    observed: bool,
+    owned: bool,
+) -> DeviceMuteAction {
+    if before == Some(muted) {
+        DeviceMuteAction::Nothing
+    } else if muted && !observed {
+        DeviceMuteAction::Mute
+    } else if muted && before.is_none() && !owned {
+        DeviceMuteAction::Adopt
+    } else if !muted && owned {
+        DeviceMuteAction::Release
+    } else {
+        // Muted already while it stays in use, or unmuting a device whose
+        // mute Mixyard does not own.
+        DeviceMuteAction::Nothing
+    }
 }
 
 impl MuteManager for PipewireManager {
@@ -217,16 +257,13 @@ impl MuteManager for PipewireManager {
         let after = self.synced_device_mutes();
         let mut mute = vec![];
         for (&node, &muted) in &after {
-            if before.get(&node) == Some(&muted) {
-                continue;
-            }
-            debug!("Device {node} effectively muted: {muted}");
-            if muted {
-                mute.push(node);
-            } else {
-                let _ = self
-                    .pipewire()
-                    .send_message(PipewireMessage::SetDeviceMute(node, false));
+            match self.device_mute_action(node, before.get(&node).copied(), muted) {
+                DeviceMuteAction::Nothing => {}
+                DeviceMuteAction::Mute => mute.push(node),
+                DeviceMuteAction::Adopt => {
+                    self.owned_device_mutes.insert(node);
+                }
+                DeviceMuteAction::Release => self.set_owned_device_mute(node, false),
             }
         }
         if !mute.is_empty() {
@@ -237,9 +274,7 @@ impl MuteManager for PipewireManager {
                 warn!("Muting devices without a confirmed matrix fade: {e}");
             }
             for node in mute {
-                let _ = self
-                    .pipewire()
-                    .send_message(PipewireMessage::SetDeviceMute(node, true));
+                self.set_owned_device_mute(node, true);
             }
         }
         Ok(())
@@ -257,25 +292,67 @@ impl MuteManager for PipewireManager {
         synced.then(|| self.is_device_effectively_muted(node))
     }
 
-    fn reconcile_device_mute(&self, node: u32, before: Option<bool>) {
-        if let Some(muted) = self.synced_device_mute(node)
-            && before != Some(muted)
-        {
-            debug!("Device {node} effectively muted: {muted}");
-            let _ = self
-                .pipewire()
-                .send_message(PipewireMessage::SetDeviceMute(node, muted));
+    fn reconcile_device_mute(&mut self, node: u32, before: Option<bool>) {
+        let Some(muted) = self.synced_device_mute(node) else {
+            return;
+        };
+        match self.device_mute_action(node, before, muted) {
+            DeviceMuteAction::Nothing => {}
+            DeviceMuteAction::Mute => self.set_owned_device_mute(node, true),
+            DeviceMuteAction::Adopt => {
+                self.owned_device_mutes.insert(node);
+            }
+            DeviceMuteAction::Release => self.set_owned_device_mute(node, false),
+        }
+    }
+
+    fn device_mute_observed(&mut self, node: u32, muted: bool) {
+        if !muted && self.owned_device_mutes.remove(&node) {
+            debug!("Device {node} unmuted outside Mixyard; its mute is no longer Mixyard's");
         }
     }
 }
 
 trait MuteManagerLocal {
+    fn device_mute_action(&self, node: u32, before: Option<bool>, muted: bool) -> DeviceMuteAction;
+    fn set_owned_device_mute(&mut self, node: u32, muted: bool);
     fn get_source_mute_states(&self, source: Ulid) -> Result<&MuteStates>;
     fn get_source_mute_states_mut(&mut self, source: Ulid) -> Result<&mut MuteStates>;
     fn is_device_effectively_muted(&self, node_id: u32) -> bool;
 }
 
 impl MuteManagerLocal for PipewireManager {
+    fn device_mute_action(&self, node: u32, before: Option<bool>, muted: bool) -> DeviceMuteAction {
+        // The node list is current before a new device is attached; the
+        // device map is filled after it.
+        let observed = self
+            .device_nodes
+            .get(&node)
+            .map(|device| device.muted)
+            .or_else(|| {
+                self.node_list
+                    .values()
+                    .flatten()
+                    .find(|device| device.node_id == node)
+                    .map(|device| device.muted)
+            })
+            .unwrap_or(false);
+        let owned = self.owned_device_mutes.contains(&node);
+        device_mute_action(before, muted, observed, owned)
+    }
+
+    fn set_owned_device_mute(&mut self, node: u32, muted: bool) {
+        debug!("Device {node} effectively muted: {muted}");
+        if muted {
+            self.owned_device_mutes.insert(node);
+        } else {
+            self.owned_device_mutes.remove(&node);
+        }
+        let _ = self
+            .pipewire()
+            .send_message(PipewireMessage::SetDeviceMute(node, muted));
+    }
+
     fn get_source_mute_states(&self, source: Ulid) -> Result<&MuteStates> {
         let node_type = self.get_node_type(source).ok_or(anyhow!("Unknown Node"))?;
         let err = anyhow!("Unable to Find Source");
@@ -309,5 +386,46 @@ impl MuteManagerLocal for PipewireManager {
             .iter()
             .filter(|(_, devices)| devices.contains(&node_id))
             .all(|(source, _)| self.profile.is_source_silent(*source))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DeviceMuteAction::*, device_mute_action};
+
+    #[test]
+    fn a_desktop_mute_survives_attach_and_reset() {
+        // First attach (or the first attach after an engine reset) of a
+        // desktop-muted device to an audible source: left muted.
+        assert_eq!(device_mute_action(None, false, true, false), Nothing);
+        // A second attach to another audible strip: nothing changes.
+        assert_eq!(device_mute_action(Some(false), false, true, false), Nothing);
+        // Its source is muted and unmuted again: the desktop mute stays.
+        assert_eq!(device_mute_action(Some(false), true, true, false), Nothing);
+        assert_eq!(device_mute_action(Some(true), false, true, false), Nothing);
+    }
+
+    #[test]
+    fn a_muted_device_joining_a_silent_source_is_mixyards() {
+        // First attach (or after an engine reset) of a muted device to a
+        // silent source: Mixyard would mute it, so it owns the mute...
+        assert_eq!(device_mute_action(None, true, true, false), Adopt);
+        // ...and releases it once the source is audible.
+        assert_eq!(device_mute_action(Some(true), false, true, true), Release);
+        // Already owned: nothing more to claim.
+        assert_eq!(device_mute_action(None, true, true, true), Nothing);
+    }
+
+    #[test]
+    fn mixyard_releases_only_its_own_mute() {
+        // A live device joins a silent source: Mixyard mutes and owns it.
+        assert_eq!(device_mute_action(None, true, false, false), Mute);
+        assert_eq!(device_mute_action(Some(false), true, false, false), Mute);
+        // The source becomes audible: Mixyard releases its own mute.
+        assert_eq!(device_mute_action(Some(true), false, true, true), Release);
+        // A live device joins an audible source: nothing to release.
+        assert_eq!(device_mute_action(None, false, false, false), Nothing);
+        // Unchanged effective state never touches the hardware.
+        assert_eq!(device_mute_action(Some(true), true, false, true), Nothing);
     }
 }

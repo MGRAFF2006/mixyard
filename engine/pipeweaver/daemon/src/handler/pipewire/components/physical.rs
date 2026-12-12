@@ -124,11 +124,20 @@ impl PhysicalDevices for PipewireManager {
             })
             .map(|device| device.node_id)
             .collect();
+        // Devices that joined a source here, with their synced mute from before.
+        let mut joined: Vec<(u32, Option<bool>)> = vec![];
         for node_id in matched {
             match node_type {
-                NodeType::PhysicalSource => self.capture_link(node_id, id).await?,
+                NodeType::PhysicalSource => {
+                    joined.push((node_id, self.synced_device_mute(node_id)));
+                    self.capture_link(node_id, id).await?
+                }
                 _ => self.playback_link(id, node_id).await?,
             }
+        }
+        // Reconciled once the loop over the node list is done.
+        for (node, before) in joined {
+            self.reconcile_device_mute(node, before);
         }
 
         Ok(())
@@ -140,6 +149,8 @@ impl PhysicalDevices for PipewireManager {
         sender: Sender<WorkerMessage>,
     ) -> Result<()> {
         let mut changed = false;
+        // Mixyard: the device's mute is reconciled once, after it joined every strip.
+        let before = self.synced_device_mute(node.node_id);
         // We need to check through our profile to see if we can find this device
         let devices = self.profile.devices.sources.physical_devices.clone();
         'start: for (dev_i, device) in devices.iter().enumerate() {
@@ -193,13 +204,11 @@ impl PhysicalDevices for PipewireManager {
                         self.link_create_unmanaged_to_filter(node.node_id, device.description.id)
                             .await?;
 
-                        let before = self.synced_device_mute(node.node_id);
                         if let Some(devices) = self.physical_source.get_mut(&device.description.id)
                             && !devices.contains(&node.node_id)
                         {
                             devices.push(node.node_id);
                         }
-                        self.reconcile_device_mute(node.node_id, before);
 
                         debug!("Updating Profile Node to Name: {:?}", node.name);
 
@@ -219,6 +228,8 @@ impl PhysicalDevices for PipewireManager {
                 }
             }
         }
+
+        self.reconcile_device_mute(node.node_id, before);
 
         // Mixyard: one notice per device event, however many strips took the device back,
         // so a replay never queues more messages than upstream did.
@@ -526,7 +537,9 @@ impl PhysicalDevices for PipewireManager {
                 // Mixyard: the attachment is recorded; audio flows only with consent.
                 let pw_node = self.locate_node(new_node).map(|node| node.node_id);
                 if let Some(node_id) = pw_node {
+                    let before = self.synced_device_mute(node_id);
                     self.capture_link(node_id, id).await?;
+                    self.reconcile_device_mute(node_id, before);
                 }
             }
             NodeType::PhysicalTarget => {
@@ -614,7 +627,10 @@ impl PhysicalDevices for PipewireManager {
                 let pw_node = self.locate_node(descriptor).map(|node| node.node_id);
                 if let Some(node_id) = pw_node {
                     // Unlinks it from this strip, and drops the bridge once no strip uses it.
-                    self.capture_unlink(node_id, id).await?;
+                    let before = self.synced_device_mute(node_id);
+                    let result = self.capture_unlink(node_id, id).await;
+                    self.reconcile_device_mute(node_id, before);
+                    result?;
                 }
             }
             NodeType::PhysicalTarget => {

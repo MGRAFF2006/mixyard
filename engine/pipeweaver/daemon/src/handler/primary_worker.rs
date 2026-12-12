@@ -147,8 +147,25 @@ impl PrimaryWorker {
             };
             task::spawn(run_pipewire_manager(config, stop_sender));
 
-            // Wait until the manager reports itself as ready
-            if let Err(e) = ready_receiver.await {
+            // Wait until the manager reports itself as ready. Mixyard: a
+            // shutdown during the start stops the engine there.
+            let ready = select! {
+                ready = ready_receiver => Some(ready),
+                _ = self.shutdown.recv() => None,
+            };
+            let Some(ready) = ready else {
+                info!("[PrimaryWorker] Stopping while the audio engine starts");
+                let _ = time::timeout(
+                    ENGINE_STOP_TIMEOUT,
+                    command_sender.send(ManagerMessage::Quit),
+                )
+                .await;
+                if !engine_stopped_cleanly(stop_receiver).await {
+                    engine_stop_failed = true;
+                }
+                break 'main;
+            };
+            if let Err(e) = ready {
                 error!("[PrimaryWorker] Pipewire Manager failed to start: {}", e);
                 failed_starts = failed_starts.saturating_add(1);
                 // The manager has finished by now, so its stop result follows at once.
@@ -242,7 +259,7 @@ impl PrimaryWorker {
 
                         info!("[PrimaryWorker] Stopping");
                         info!("[PrimaryWorker] Stopping Pipewire Manager");
-                        let _ = command_sender.send(ManagerMessage::Quit).await;
+                        let _ = time::timeout(ENGINE_STOP_TIMEOUT, command_sender.send(ManagerMessage::Quit)).await;
 
                         // Wait for the Stop message
                         if !engine_stopped_cleanly(stop_receiver).await {
@@ -455,8 +472,16 @@ impl PrimaryWorker {
 
 /// Mixyard: waits for the audio engine's stop result. Only `true` counts as a clean stop; a
 /// `false` (one of its threads panicked) or a dropped sender (the manager panicked) does not.
+/// Mixyard: how long a stopping engine may take. One stuck in a PipeWire
+/// request that never completes counts as an unclean stop, so a shutdown
+/// never hangs on it.
+const ENGINE_STOP_TIMEOUT: Duration = Duration::from_secs(15);
+
 async fn engine_stopped_cleanly(stop_receiver: oneshot::Receiver<bool>) -> bool {
-    let clean = matches!(stop_receiver.await, Ok(true));
+    let clean = matches!(
+        time::timeout(ENGINE_STOP_TIMEOUT, stop_receiver).await,
+        Ok(Ok(true))
+    );
     if !clean {
         error!("[PrimaryWorker] The audio engine did not report a clean stop");
     }

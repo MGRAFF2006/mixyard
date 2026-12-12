@@ -156,7 +156,7 @@ pub struct NamingScheme {
 
 // We'll use Options on the thread handles, so we can take them during drop
 pub struct PipewireRunner {
-    pipewire_thread: Option<JoinHandle<()>>,
+    pipewire_thread: Option<JoinHandle<bool>>,
     messaging_thread: Option<JoinHandle<()>>,
     message_sender: Sender,
 }
@@ -303,7 +303,8 @@ impl PipewireRunner {
 
 impl PipewireRunner {
     /// Mixyard: stops the PipeWire and messaging threads and reports whether both ended
-    /// normally (false if either panicked), so a failed teardown is not taken for a clean one.
+    /// normally (false if either panicked or the matrix filter did not disconnect), so a
+    /// failed teardown is not taken for a clean one.
     pub fn stop(mut self) -> bool {
         self.shutdown()
     }
@@ -318,11 +319,16 @@ impl PipewireRunner {
         let mut clean = true;
 
         // Wait on the threads to exit..
-        if let Some(pipewire_thread) = self.pipewire_thread.take()
-            && let Err(e) = pipewire_thread.join()
-        {
-            warn!("Unable to Join Pipewire Thread: {:?}", e);
-            clean = false;
+        if let Some(pipewire_thread) = self.pipewire_thread.take() {
+            match pipewire_thread.join() {
+                Ok(true) => {}
+                // Mixyard: the main loop ended, but its teardown failed.
+                Ok(false) => clean = false,
+                Err(e) => {
+                    warn!("Unable to Join Pipewire Thread: {:?}", e);
+                    clean = false;
+                }
+            }
         }
 
         info!("[PIPEWIRE] Main Thread Stopped");

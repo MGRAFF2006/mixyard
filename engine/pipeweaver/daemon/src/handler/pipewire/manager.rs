@@ -6,6 +6,7 @@ use crate::handler::pipewire::components::filters::FilterManagement;
 use crate::handler::pipewire::components::links::LinkManagement;
 use crate::handler::pipewire::components::load_profile::LoadProfile;
 use crate::handler::pipewire::components::matrix::{MatrixManagement, MatrixState};
+use crate::handler::pipewire::components::mute::MuteManager;
 use crate::handler::pipewire::components::physical::PhysicalDevices;
 use crate::handler::pipewire::components::session::{Grants, SessionGrants};
 use crate::handler::pipewire::components::volume::VolumeManager;
@@ -24,7 +25,7 @@ use pipeweaver_pipewire::{
 };
 use pipeweaver_profile::Profile;
 use pipeweaver_shared::{AppTarget, DeviceType, FilterConfig, ForeignLinkReport, PortDirection};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::thread;
 use std::time::Duration;
@@ -86,6 +87,10 @@ pub(crate) struct PipewireManager {
     pub(crate) physical_source: HashMap<Ulid, Vec<u32>>,
     pub(crate) physical_target: HashMap<Ulid, Vec<u32>>,
 
+    // Devices Mixyard muted because every source they feed is silent; only
+    // these are ever unmuted by Mixyard (see MuteManager::sync_device_mutes).
+    pub(crate) owned_device_mutes: HashSet<u32>,
+
     // Volume syncs which we're waiting for a response from Pipewire
     pub(crate) pending_volume_syncs: HashMap<u32, u8>,
 
@@ -144,6 +149,7 @@ impl PipewireManager {
             physical_source: HashMap::default(),
             physical_target: HashMap::default(),
 
+            owned_device_mutes: HashSet::default(),
             pending_volume_syncs: HashMap::default(),
 
             meter_enabled: false,
@@ -541,6 +547,7 @@ impl PipewireManager {
                             let _ = self.worker_sender.send(TransientChange).await;
                         }
                         PipewireReceiver::DeviceMuteChanged(id, muted) => {
+                            self.device_mute_observed(id, muted);
                             if let Some(node) = self.device_nodes.get_mut(&id) {
                                 node.muted = muted;
                             }

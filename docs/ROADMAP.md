@@ -77,8 +77,9 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
 - [ ] No Mixyard sink as the fallback default while no other output exists
       (accepted for 0.1; suite case 11 checks the fallback and that a real sink
       wins back; the compiled-in gates and cases 1, 9 and 10 check that Mixyard
-      writes no default, #155). Investigate a WirePlumber policy snippet or other
-      priority settings; the sinks stay visible in sound settings.
+      writes no default, #155; a protocol-level check is #154). Investigate a
+      WirePlumber policy snippet or other priority settings; the sinks stay
+      visible in sound settings.
 - [ ] Access token for the control API, so other local users cannot use it.
 - [ ] Newest PipeWire release added to the audio suite.
 - [ ] Retire the old Linux adapter (`adapters/linux`), the engine C ABI

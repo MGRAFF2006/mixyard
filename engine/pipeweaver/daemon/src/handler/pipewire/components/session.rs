@@ -120,10 +120,11 @@ pub(crate) trait SessionGrants {
     fn playback_allowed(&self, node_id: u32) -> bool;
 
     /// Brings a real input into a physical source strip through its bridge, if the input has
-    /// consent; does nothing otherwise.
+    /// consent; does nothing otherwise. The caller reconciles the device's synced mute once its
+    /// batch of links is done (see `MuteManager::reconcile_device_mute`).
     async fn capture_link(&mut self, node_id: u32, strip: Ulid) -> Result<()>;
     /// Takes a real input out of a physical source strip, and removes its bridge once no strip
-    /// uses it.
+    /// uses it. The caller reconciles the device's synced mute, as for [`Self::capture_link`].
     async fn capture_unlink(&mut self, node_id: u32, strip: Ulid) -> Result<()>;
     /// Links a physical or virtual target strip to a real output, if the output is armed; does
     /// nothing otherwise.
@@ -180,12 +181,10 @@ impl SessionGrants for PipewireManager {
 
         // Record the use, so that removing this device from another strip does not destroy
         // the bridge this one still uses.
-        let before = self.synced_device_mute(node_id);
         let users = self.physical_source.entry(strip).or_default();
         if !users.contains(&node_id) {
             users.push(node_id);
         }
-        self.reconcile_device_mute(node_id, before);
         Ok(())
     }
 
@@ -194,11 +193,9 @@ impl SessionGrants for PipewireManager {
         if let Some(&(_, get)) = self.bridged_filters.get(&node_id) {
             result = self.link_remove_filter_to_filter(get, strip).await;
         }
-        let before = self.synced_device_mute(node_id);
         if let Some(users) = self.physical_source.get_mut(&strip) {
             users.retain(|user| *user != node_id);
         }
-        self.reconcile_device_mute(node_id, before);
 
         let used = self
             .physical_source
@@ -281,6 +278,8 @@ impl SessionGrants for PipewireManager {
             .filter(|strip| lists(&strip.attached_devices, &node.name))
             .map(|strip| strip.description.id)
             .collect();
+        // A revoke leaves the device in no synced source, so only a grant reconciles its mute.
+        let before = self.synced_device_mute(node_id);
         for strip in strips {
             if let Err(e) = self.capture_link(node_id, strip).await {
                 warn!(
@@ -291,6 +290,7 @@ impl SessionGrants for PipewireManager {
                 return Err(e);
             }
         }
+        self.reconcile_device_mute(node_id, before);
         Ok(())
     }
 

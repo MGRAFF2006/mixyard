@@ -181,17 +181,24 @@ before the matrix, so the latency case measures from the source node.
 - **WirePlumber can use a Mixyard sink as the default** while no other sink
   exists (accepted for 0.1). Mixyard never writes or configures a default, its
   nodes have the lowest priority, and a real sink takes over again when it
-  appears; suite case 11 checks both.
+  appears. Suite case 11 checks the fallback and that a real sink wins back;
+  the compiled-in gates and cases 1, 9 and 10 check that Mixyard writes no
+  default (a protocol-level check is #154).
 - **Microphone mute sync waits for the fade.** With "sync with device" on,
   the microphone hardware is muted once the engine has rendered the 10 ms
   fade to silence, as its callback reports it (cycles the engine skips, say
   at a graph rate change, do not count); if the callback does not confirm
   within 5 s, the device is muted anyway, since every source it feeds is
-  silent in every mix. A microphone newly attached to such a source takes its
-  mute state at once; attaching or detaching it elsewhere changes it only if
-  its effective state changes, so a mute set from the desktop stays. One no
-  synced source uses any more keeps the mute it has, since Mixyard cannot
-  tell who muted it.
+  silent in every mix. Mixyard unmutes only a microphone whose mute it owns:
+  one it muted while the desktop had it unmuted, or one already muted when it
+  joined a silent synced source (so a mute Mixyard set before an engine reset
+  is released later); unmuting it from the desktop ends the claim. A mute set
+  from the desktop on a microphone attached to an audible source stays through
+  attaching, engine resets and the source becoming audible. A desktop-muted
+  microphone attached to a silent source is treated as Mixyard's and unmuted
+  when the source becomes audible. A live microphone newly attached to a
+  silent synced source is muted at once. One no synced source uses any more
+  keeps the mute it has.
 - **Mix management in the UI is minimal.** The first matrix UI shows sends and
   lets each target choose its mix. Creating, renaming and deleting mixes from
   the UI, and sends on faders, follow in a separate PR; the CLI and the API
