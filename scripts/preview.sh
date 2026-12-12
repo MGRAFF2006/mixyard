@@ -290,6 +290,28 @@ purge_store() {
   say "Deleted $STORE"
 }
 
+# purge_runtime: delete the daemon's runtime directory, which holds its socket and
+# the mixyard command's cli.lock. It leaves one alone behind a symbolic link (the
+# daemon does not use it then) or holding anything else; never deletes recursively.
+purge_runtime() {
+  [[ ${XDG_RUNTIME_DIR:-} == /* ]] || return 0
+  local dir=$XDG_RUNTIME_DIR/mixyard-daemon foreign
+  [ -e "$dir" ] || [ -L "$dir" ] || return 0
+  if symlink_in_path "$dir"; then
+    say "Skipped $dir: a symbolic link is in its path, so Mixyard does not use it"
+    return 0
+  fi
+  foreign=$(find "$dir" -mindepth 1 -maxdepth 1 \
+    ! \( -type s -name daemon.socket \) ! \( -type f -name cli.lock \) -print -quit)
+  if [ -n "$foreign" ] || [ ! -d "$dir" ]; then
+    say "Skipped $dir: it holds files that are not Mixyard's; delete it yourself"
+    return 0
+  fi
+  rm -f -- "$dir/daemon.socket" "$dir/cli.lock"
+  rmdir -- "$dir"
+  say "Deleted $dir"
+}
+
 # symlink_in_path PATH: absolute PATH or one of its ancestors is a symbolic link.
 # String operations walk up, so a name ending in a newline keeps it.
 symlink_in_path() {
@@ -373,7 +395,9 @@ EOF
   chmod 0644 "$tmp"
   mv -f -- "$tmp" "$unit"
   systemctl --user daemon-reload
-  if ! loaded=$(loaded_unit) || [ "$loaded" != "$unit" ]; then
+  # A failed query stops here and keeps the unit; only a different answer rolls back.
+  loaded=$(loaded_unit)
+  if [ "$loaded" != "$unit" ]; then
     rm -f -- "$unit"
     systemctl --user daemon-reload
     die "systemd's user manager does not load units from ${unit%/*} (is XDG_CONFIG_HOME different in your session?); use 'scripts/preview.sh run' instead"
@@ -457,19 +481,13 @@ cmd_uninstall() {
   done
   remove_autostart
 
-  # Mixyard's own directories only: the daemon's settings and profile, its logs, the
-  # mixyard profile store and the runtime directory.
+  # Mixyard's own directories only: the daemon's settings and profile, its logs and
+  # the mixyard profile store. The runtime directory is handled below.
   local dirs=("$CONFIG_HOME/mixyard-daemon" "$DATA_HOME/mixyard-daemon" "$STORE")
-  [[ ${XDG_RUNTIME_DIR:-} == /* ]] && dirs+=("$XDG_RUNTIME_DIR/mixyard-daemon")
   if [ $purge = 1 ]; then
     for path in "${dirs[@]}"; do
       if [ "$path" = "$STORE" ]; then
         purge_store
-        continue
-      fi
-      # The daemon refuses a runtime directory reached through a symbolic link.
-      if [ "$path" = "${XDG_RUNTIME_DIR:-}/mixyard-daemon" ] && symlink_in_path "$path"; then
-        say "Skipped $path: a symbolic link is in its path, so Mixyard does not use it"
         continue
       fi
       if [ -e "$path" ] || [ -L "$path" ]; then
@@ -477,6 +495,7 @@ cmd_uninstall() {
         say "Deleted $path"
       fi
     done
+    purge_runtime
     # The store's parent goes only if nothing else is in it and no link is in its path.
     symlink_in_path "$DATA_HOME/mixyard" || rmdir -- "$DATA_HOME/mixyard" 2> /dev/null || true
   else

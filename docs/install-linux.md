@@ -318,7 +318,8 @@ if the default looks wrong.
   keeps your settings, profiles and logs. It deletes nothing while a
   `mixyard-daemon` still runs. `scripts/preview.sh uninstall --purge` deletes
   those too: `~/.config/mixyard-daemon`, `~/.local/share/mixyard-daemon`
-  (logs), `~/.local/share/mixyard/profiles` and Mixyard's runtime directory.
+  (logs), `~/.local/share/mixyard/profiles` and Mixyard's runtime directory
+  if it holds only Mixyard's socket and lock file.
   Nothing else is touched. The paths follow `XDG_CONFIG_HOME` and
   `XDG_DATA_HOME` when you set them; set them the same in your shell and your
   desktop session. Before it changes anything, the script refuses `HOME`,
