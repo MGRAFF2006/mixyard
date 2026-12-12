@@ -145,6 +145,17 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       published ([#186](https://github.com/MGRAFF2006/mixyard/issues/186));
       the release workflow refuses a tag until `THIRD_PARTY_NOTICES.md` carries
       the `<!-- license-inventory: complete -->` marker that change adds.
+- [x] A preview to run from source on a desktop: `scripts/preview.sh` checks
+      the prerequisites, builds with `--locked`, runs the daemon in a
+      terminal or as a systemd user service and uninstalls it (settings,
+      profiles and logs only with `--purge`), and the
+      [install guide](install-linux.md) walks through a first setup with
+      consent and arming. The guide was followed on fresh Ubuntu 24.04
+      (systemd user session with PipeWire 1.0.5 on a VM without a desktop,
+      with the service), Debian 13 and
+      Fedora 45 machines (headless sessions in containers) with fake devices,
+      from a copied source tree, the audio checked with the suite's oracle.
+      Not yet run on a real desktop or with real devices.
 - [ ] Installable Linux build and a tagged preview release (tagged by Mathis).
 
 ## Toward 1.0

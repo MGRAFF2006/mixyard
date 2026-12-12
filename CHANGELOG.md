@@ -35,6 +35,14 @@ branch provides today.
   `stop` reach the daemon over its private local socket. A profile that routes
   a microphone or feeds a recording input needs `--reviewed`
   ([CLI guide](docs/cli.md)).
+- **Linux preview from source.** `scripts/preview.sh` checks the build tools
+  and the PipeWire session, builds with `--locked`, runs the daemon in a
+  terminal or installs it as a systemd user service, and uninstalls it
+  (settings, profiles and logs only with `--purge`). The
+  [install guide](docs/install-linux.md) covers the packages per
+  distribution and a first setup from
+  [`examples/starter.json`](examples/starter.json): mixes, a microphone with
+  consent, armed headphones and live changes with `mixyard`.
 - **Mix matrix in the Linux engine.** Up to 32 mixes from up to 64 sources,
   rendered in one PipeWire filter in the engine daemon. Each source has a send
   into each mix, with a level from −90 to +12 dB and a mute; a source without
