@@ -20,7 +20,7 @@ use pipeweaver_ipc::commands::{
 };
 use pipeweaver_pipewire::{
     ApplicationNode, DeviceNode, Direction, LinkType, MediaClass, NodeTarget, PipewireMessage,
-    PipewireReceiver, PipewireRunner,
+    PipewireReceiver, PipewireRunner, PipewireStop,
 };
 use pipeweaver_profile::Profile;
 use pipeweaver_shared::{AppTarget, DeviceType, FilterConfig, PortDirection};
@@ -281,9 +281,9 @@ impl PipewireManager {
         }
     }
 
-    /// Runs the engine until it is told to stop. Mixyard: returns false if a thread it ran
-    /// panicked, so the daemon can report a failed shutdown.
-    pub async fn run(&mut self) -> bool {
+    /// Runs the engine until it is told to stop. Mixyard: reports how it stopped (unclean if a
+    /// thread it ran panicked), so the daemon can report a failed shutdown.
+    pub async fn run(&mut self) -> PipewireStop {
         debug!("[Pipewire Runner] Starting Event Loop");
         let (send, recv) = std::sync::mpsc::channel();
         let send_sync = send.clone();
@@ -311,7 +311,11 @@ impl PipewireManager {
 
                 // Stop the receiver wrapper
                 let _ = send_sync.send(PipewireReceiver::Quit);
-                return receiver.join().is_ok();
+                return if receiver.join().is_ok() {
+                    PipewireStop::Clean
+                } else {
+                    PipewireStop::Unclean
+                };
             }
         };
 
@@ -903,7 +907,7 @@ impl PipewireManager {
             .send_message(PipewireMessage::Quit(!pipewire_exited));
         let pipewire_stopped = match self.pipewire.take() {
             Some(runtime) => runtime.stop(),
-            None => true,
+            None => PipewireStop::Clean,
         };
 
         info!("[Manager] Stopping Message Wrapper");
@@ -917,7 +921,11 @@ impl PipewireManager {
         let _ = self.worker_sender.send(ManagerStopped).await;
 
         info!("[Manager] Stopped");
-        pipewire_stopped && wrapper_stopped
+        if wrapper_stopped {
+            pipewire_stopped
+        } else {
+            pipewire_stopped.max(PipewireStop::Unclean)
+        }
     }
 }
 
@@ -945,14 +953,16 @@ pub fn run_receiver_wrapper(
     info!("[MessageWrapper] Stopped");
 }
 
-/// Sends `true` on `stopped` once the engine has stopped cleanly, `false` if one of its
-/// threads panicked; a panic here drops `stopped` without sending.
-pub async fn run_pipewire_manager(config: PipewireManagerConfig, stopped: oneshot::Sender<bool>) {
+/// Sends how the engine stopped on `stopped`; a panic here drops `stopped` without sending.
+pub async fn run_pipewire_manager(
+    config: PipewireManagerConfig,
+    stopped: oneshot::Sender<PipewireStop>,
+) {
     let mut manager = PipewireManager::new(config);
-    let clean = manager.run().await;
+    let stop = manager.run().await;
 
     drop(manager);
-    let _ = stopped.send(clean);
+    let _ = stopped.send(stop);
 }
 
 pub(crate) struct PipewireManagerConfig {
