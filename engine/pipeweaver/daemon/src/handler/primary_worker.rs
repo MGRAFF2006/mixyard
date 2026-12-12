@@ -321,6 +321,17 @@ impl PrimaryWorker {
                         let _ = self.manager_alive.send(false);
 
                         info!("[PrimaryWorker] Stopping");
+
+                        // Mixyard (#193): a change not read yet is read for the final save,
+                        // bounded so a stalled engine still gets the stop below.
+                        if unread.changed {
+                            let read =
+                                self.read_unread(&command_sender, &mut worker_receiver, false, &mut unread);
+                            if time::timeout(ENGINE_STOP_TIMEOUT, read).await.is_err() {
+                                warn!("[PrimaryWorker] No status from the engine before the stop");
+                            }
+                        }
+
                         info!("[PrimaryWorker] Stopping Pipewire Manager");
                         let _ = time::timeout(ENGINE_STOP_TIMEOUT, command_sender.send(ManagerMessage::Quit)).await;
 
@@ -462,7 +473,8 @@ impl PrimaryWorker {
     /// Mixyard (#193): reads the status while taking the engine's notifications, so an engine
     /// blocked on a full worker queue still answers. The changes in `unread` before the read are
     /// covered by it; those noted during it stay in `unread`. Returns whether the read
-    /// succeeded, and whether a profile change is now in the status and due for saving.
+    /// succeeded, and whether a profile change is now in the status and due for saving. After
+    /// a failed read the profile change stays unread.
     async fn read_unread(
         &mut self,
         pw_tx: &Manage,
@@ -473,8 +485,11 @@ impl PrimaryWorker {
         let profile_covered = std::mem::take(&mut unread.profile_changed);
         unread.changed = false;
         let read = self.update_status(pw_tx, initial);
-        let read = while_noting(read, receiver, unread).await;
-        (read, profile_covered)
+        if !while_noting(read, receiver, unread).await {
+            unread.profile_changed |= profile_covered;
+            return (false, false);
+        }
+        (true, profile_covered)
     }
 
     /// Refreshes `last_status` from the PipeWire manager; false if it could not be reached.
@@ -969,6 +984,14 @@ mod tests {
         assert_eq!(read, (true, false));
         assert!(!unread.changed && !unread.profile_changed);
         assert_eq!(answered.load(Ordering::SeqCst), 3);
+
+        // A read that fails (the engine is gone) leaves the profile change unread.
+        let (gone_tx, _) = mpsc::channel(1);
+        unread.changed = true;
+        unread.profile_changed = true;
+        let read = worker.read_unread(&gone_tx, &mut worker_rx, false, &mut unread);
+        assert_eq!(read.await, (false, false));
+        assert!(unread.profile_changed);
 
         // Without taking the notifications, the engine never answers.
         let (pw_tx, _worker_rx, _) = busy_engine(1);
