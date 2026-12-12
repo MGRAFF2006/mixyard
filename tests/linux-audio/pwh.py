@@ -1405,7 +1405,7 @@ def cmd_rt_audit(args):
     """No allocation, lock wait, wake or sleep on a PipeWire data thread
     (rt-audit.c's log). With --pid, the log must come from that process alone:
     one that also holds an earlier run's or another process's lines fails."""
-    events, alive, threads, ready = [], 0, 0, []
+    events, alive, threads, ready, overflow = [], 0, 0, [], 0
     with open(args.log) as f:
         for line in f:
             cols = line.split()
@@ -1413,6 +1413,8 @@ def cmd_rt_audit(args):
                 continue
             if cols[0] == "ready":
                 ready.append(int(cols[1]))
+            elif cols[0] == "rt-overflow":
+                overflow += 1
             elif cols[0] == "rt-thread":
                 threads += 1
             elif cols[0] == "alive" and args.since <= int(cols[2]) <= args.until:
@@ -1435,6 +1437,8 @@ def cmd_rt_audit(args):
             res["first"] = "no backtrace: the thread's first 200 events came before this window"
     if args.pid is not None and ready != [args.pid]:
         res["error"] = f"the log holds processes {ready}, expected only {args.pid}"
+    elif overflow:
+        res["error"] = f"{overflow} data thread(s) not audited: more alive at once than rt-audit.c tracks"
     elif threads == 0:
         res["error"] = "the audit saw no PipeWire data thread (is rt-audit.so preloaded?)"
     elif alive < args.min_alive:
@@ -1512,12 +1516,24 @@ def cmd_hammer(args):
     return out(res, "error" not in res and totals["requests"] > 0)
 
 
-def ws_frames(sock):
-    """Text payloads of server WebSocket frames (unmasked, as a server sends them)."""
+def ws_frames(sock, until):
+    """Text payloads of server WebSocket frames (unmasked, as a server sends them),
+    until the socket closes or CLOCK_MONOTONIC passes `until`. A socket timeout
+    only means no data yet."""
+    import socket
     buf = b""
+
+    def recv():
+        while time.monotonic() < until:
+            try:
+                return sock.recv(65536)
+            except socket.timeout:
+                continue
+        return None
+
     while True:
         while len(buf) < 2:
-            chunk = sock.recv(65536)
+            chunk = recv()
             if not chunk:
                 return
             buf += chunk
@@ -1527,13 +1543,16 @@ def ws_frames(sock):
         elif length == 127:
             head = 10
         while len(buf) < head:
-            buf += sock.recv(65536)
+            chunk = recv()
+            if not chunk:
+                return
+            buf += chunk
         if length == 126:
             length = struct.unpack(">H", buf[2:4])[0]
         elif length == 127:
             length = struct.unpack(">Q", buf[2:10])[0]
         while len(buf) < head + length:
-            chunk = sock.recv(65536)
+            chunk = recv()
             if not chunk:
                 return
             buf += chunk
@@ -1570,14 +1589,13 @@ def cmd_meter_ws(args):
     events, closed = 0, False
     # The highest reading in each whole second of the window.
     per_second = [0] * max(1, int(args.seconds))
-    frames = ws_frames(sock)
+    frames = ws_frames(sock, end)
     while time.monotonic() < end:
         try:
             text = next(frames)
-        except socket.timeout:
-            continue
         except StopIteration:
-            closed = True
+            # The generator ends at the deadline too; before it, the daemon closed the socket.
+            closed = time.monotonic() < end
             break
         event = json.loads(text)
         if event.get("id") == args.id:

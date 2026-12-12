@@ -7,10 +7,12 @@
 //          spinning on a held lock), nanosleep/clock_nanosleep/usleep, a
 //          pthread mutex, rwlock or semaphore another thread holds (tried
 //          first; only a failed try counts), and any pthread condition wait
-//   wake   a futex wake or requeue through syscall(2): how Rust's std, and
-//          the channels and task wakers built on it, hand work to a waiting
-//          thread, so a channel send that wakes its receiver shows here even
-//          when it neither allocates nor blocks
+//   wake   a futex wake or requeue through syscall(2): how Rust's std and
+//          parking_lot hand work to a thread waiting on a lock, condvar,
+//          std channel or thread park, so such a send shows here even when
+//          it neither allocates nor blocks. A tokio worker parked in its I/O
+//          driver is woken through an eventfd write instead, which this does
+//          not see.
 //
 // What it cannot see: glibc's own futex calls (made inside glibc, not through
 // the hooked symbols, other than the pthread calls above), lock-free code that
@@ -31,7 +33,8 @@
 //   event KIND MONOTONIC_NS TID ADDR ADDR ...   (return addresses, at most 24)
 //
 // plus "ready PID" when the library loads (the suite checks it is the daemon's
-// and the only one), "rt-thread INDEX NAME" when a data thread is named, and
+// and the only one), "rt-thread SLOT NAME" when a data thread is named
+// ("rt-overflow NAME" if more than 16 are alive at once, which fails), and
 // every second per data thread "alive TID MONOTONIC_NS EPOLL_WAITS", so the
 // suite can tell a running thread from one the audit cannot see. Only the
 // first 200 events of a thread carry a backtrace; all are counted.
@@ -68,8 +71,11 @@ extern void *__libc_memalign(size_t, size_t);
 #define MAX_TRACE 24
 #define TRACED_EVENTS 200
 
+// The data threads alive now; 0 is a free slot. A thread frees its slot when
+// it exits (rt_exit), so a later thread that reuses its pthread_t is not taken
+// for it, and a daemon that makes many PipeWire contexts never runs out.
 static _Atomic(pthread_t) rt_threads[MAX_RT_THREADS];
-static atomic_int rt_thread_count;
+static pthread_key_t rt_key;
 static int log_fd = -1;
 
 static long (*real_syscall)(long, ...);
@@ -110,14 +116,28 @@ static uint64_t now_ns(void) {
 static int is_rt(void) {
     if (rt_cached) return 1;
     pthread_t self = pthread_self();
-    int n = atomic_load(&rt_thread_count);
-    for (int i = 0; i < n && i < MAX_RT_THREADS; i++) {
+    for (int i = 0; i < MAX_RT_THREADS; i++) {
         if (pthread_equal(atomic_load(&rt_threads[i]), self)) {
             rt_cached = 1;
+            // rt_exit frees the slot when this thread exits (no allocation:
+            // the key is one of the first 32).
+            pthread_setspecific(rt_key, (void *)1);
             return 1;
         }
     }
     return 0;
+}
+
+// A data thread is exiting: free its slot. (Runs after the thread's C++ and
+// Rust thread-local destructors, which are still audited.)
+static void rt_exit(void *unused) {
+    (void)unused;
+    pthread_t self = pthread_self();
+    for (int i = 0; i < MAX_RT_THREADS; i++) {
+        pthread_t t = atomic_load(&rt_threads[i]);
+        if (t && pthread_equal(t, self)) atomic_store(&rt_threads[i], (pthread_t)0);
+    }
+    rt_cached = 0;
 }
 
 // Minimal formatting without stdio (which may allocate).
@@ -341,26 +361,35 @@ int epoll_wait(int fd, struct epoll_event *events, int max, int timeout) {
 
 int pthread_setname_np(pthread_t thread, const char *name) {
     if (strstr(name, "data-loop")) {
-        int i = atomic_fetch_add(&rt_thread_count, 1);
-        if (i < MAX_RT_THREADS) {
-            atomic_store(&rt_threads[i], thread);
-            in_hook = 1;
-            char line[96];
-            char *p = line;
+        int slot = -1;
+        for (int i = 0; i < MAX_RT_THREADS && slot < 0; i++) {
+            pthread_t empty = (pthread_t)0;
+            if (atomic_compare_exchange_strong(&rt_threads[i], &empty, thread)) slot = i;
+        }
+        in_hook = 1;
+        char line[96];
+        char *p = line;
+        if (slot >= 0) {
             p = put_str(p, "rt-thread ");
-            p = put_u64(p, (uint64_t)i);
+            p = put_u64(p, (uint64_t)slot);
             *p++ = ' ';
             p = put_str(p, name);
-            *p++ = '\n';
-            write_line(line, (size_t)(p - line));
-            in_hook = 0;
+        } else {
+            // More live data threads than slots: this one goes unaudited,
+            // and the suite fails the check rather than pass without it.
+            p = put_str(p, "rt-overflow ");
+            p = put_str(p, name);
         }
+        *p++ = '\n';
+        write_line(line, (size_t)(p - line));
+        in_hook = 0;
     }
     return real_setname(thread, name);
 }
 
 __attribute__((constructor)) static void rt_audit_init(void) {
     in_hook = 1;
+    pthread_key_create(&rt_key, rt_exit);
     real_syscall = dlsym(RTLD_NEXT, "syscall");
     real_sched_yield = dlsym(RTLD_NEXT, "sched_yield");
     real_nanosleep = dlsym(RTLD_NEXT, "nanosleep");

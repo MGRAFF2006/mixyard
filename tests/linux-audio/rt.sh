@@ -99,10 +99,14 @@ rt_cases() {
   sleep 1
 
   # Each effect is in the signal path. RNNoise (on by default) passes the
-  # tone, which its voice detector takes for speech; with the detector's
-  # threshold at 1, nothing counts as speech and its gate (60 dB by default)
-  # takes the tone at least 20 dB further down than the gain's -6 dB. The
-  # bleep, when on, replaces the signal with its own tone.
+  # tone only because its voice detector, which runs the denoiser's network,
+  # takes it for speech: a detector that never ran reads 0 and its gate (60 dB
+  # by default) would close. With the threshold at 1, nothing counts as speech
+  # and the gate takes the tone at least 20 dB further down than the gain's
+  # -6 dB. The bleep, when on, replaces the signal with its own tone.
+  level_check "RNNoise's voice detector runs and takes the tone for speech: FxOut keeps it at -6 dB" \
+    capture_level mixyard_fxout fx-rnnoise-speech --rel-tol 0.05 --floor "$M_FLOOR" \
+    --expect "$RT_FREQ=$(db_gain -6)"
   rt_set "$rnnoise" 2 '{"Float32":1.0}' || fail "could not set RNNoise's VAD threshold"
   sleep 1 # past the VAD grace period and the gate's release
   level_check "RNNoise's gate, with nothing taken for speech, holds FxOut's tone 20 dB below the gain's -6 dB" \

@@ -549,7 +549,6 @@ pub enum NodeTarget {
     UnmanagedNode(u32),
 }
 
-pub type FilterCallback = dyn FnMut(Vec<&mut [f32]>, Vec<&mut [f32]>) + Send;
 /// The control side of a filter Mixyard creates: describes and changes its
 /// parameters on the PipeWire main loop. It shares them with its
 /// [`FilterProcessor`] through atomics only (see [`AtomicF32`]); the process
@@ -629,8 +628,9 @@ pub struct ParamSeq {
 }
 
 /// An open [`ParamSeq::write`]: the changes are published when the outermost
-/// one drops.
-pub struct ParamWrite<'a>(&'a ParamSeq);
+/// one drops. Not `Send`: a write opens and closes on the one control thread
+/// (`depth` counts that thread's nesting only).
+pub struct ParamWrite<'a>(&'a ParamSeq, std::marker::PhantomData<*const ()>);
 
 impl ParamSeq {
     /// Open a write. Nested writes (a batch calling the single-value setter)
@@ -642,7 +642,7 @@ impl ParamSeq {
             // A reader that loads any store made after this sees the odd count.
             fence(Ordering::Release);
         }
-        ParamWrite(self)
+        ParamWrite(self, std::marker::PhantomData)
     }
 
     /// The set `load` reads, unless it is still the set `seen` names or a
