@@ -206,19 +206,24 @@ refuse_if_running() {
   fi
 }
 
-# The service unit goes to ~/.config/systemd/user. A user manager with its own
-# XDG_CONFIG_HOME is not supported (install the unit by hand there).
-UNIT_FILE=$HOME/.config/systemd/user/$UNIT_NAME
+# The service unit goes to $CONFIG_HOME/systemd/user, which must be one of the
+# directories systemd's user manager reads units from (it is when XDG_CONFIG_HOME is
+# the same in this shell and the session, or unset in both).
+UNIT_FILE=$CONFIG_HOME/systemd/user/$UNIT_NAME
 check_unit_location() {
-  local env
-  env=$(systemctl --user show-environment) || die "cannot read the systemd user manager's environment"
-  if grep -q '^XDG_CONFIG_HOME=' <<< "$env" && ! grep -qxF "XDG_CONFIG_HOME=$HOME/.config" <<< "$env"; then
-    die "your systemd user manager sets its own XDG_CONFIG_HOME; this script installs only to $HOME/.config/systemd/user. Use 'scripts/preview.sh run', or install a unit yourself"
-  fi
+  local paths
+  paths=$(systemctl --user show -p UnitPath --value) || die "cannot ask systemd where it reads units from"
+  case " $paths " in
+    *" $CONFIG_HOME/systemd/user "*) ;;
+    *) die "systemd's user manager does not read units from $CONFIG_HOME/systemd/user (is XDG_CONFIG_HOME different in your session?); use 'scripts/preview.sh run' instead" ;;
+  esac
 }
 
 # loaded_unit: the file systemd loads mixyard-daemon.service from (empty if none).
-loaded_unit() { systemctl --user show -p FragmentPath --value "$UNIT_NAME" 2> /dev/null || true; }
+loaded_unit() {
+  systemctl --user show -p FragmentPath --value "$UNIT_NAME" ||
+    die "cannot ask systemd about $UNIT_NAME"
+}
 
 # check_unit_ours PATH: refuse to touch a unit this script did not write.
 check_unit_ours() {
@@ -345,7 +350,7 @@ cmd_uninstall() {
     [ -n "$unit" ] || unit=$UNIT_FILE
     if [ -f "$unit" ]; then
       check_unit_ours "$unit"
-      systemctl --user disable --now "$UNIT_NAME" || die "could not stop $UNIT_NAME; see systemctl --user status $UNIT_NAME"
+      systemctl --user stop "$UNIT_NAME" || die "could not stop $UNIT_NAME; see systemctl --user status $UNIT_NAME"
     fi
   elif [ -f "$UNIT_FILE" ]; then
     die "$UNIT_FILE exists but no systemd user manager answers; run this from your desktop session"
@@ -371,6 +376,7 @@ cmd_uninstall() {
     die "mixyard-daemon ($(pgrep -u "$(id -u)" -x mixyard-daemon | tr '\n' ' ')) is still running; nothing was deleted. Stop it ('mixyard stop', or kill it) and run this again"
   fi
   if [ -n "$unit" ] && [ -f "$unit" ]; then
+    systemctl --user disable "$UNIT_NAME"
     rm -f -- "$unit"
     systemctl --user daemon-reload
     say "Removed $unit"
@@ -397,6 +403,13 @@ cmd_uninstall() {
       # in its path, purge leaves such a store alone.
       if [ "$path" = "$DATA_HOME/mixyard/profiles" ] && symlink_in_path "$path"; then
         say "Skipped $path: a symbolic link is in its path, so Mixyard does not use it"
+        continue
+      fi
+      # The store holds only these files (the mixyard command refuses any other);
+      # one with anything else in it is left alone.
+      if [ "$path" = "$DATA_HOME/mixyard/profiles" ] && [ -d "$path" ] &&
+        [ -n "$(find "$path" -mindepth 1 -maxdepth 1 ! -name profiles.json ! -name pending.json ! -name write.lock)" ]; then
+        say "Skipped $path: it holds files that are not Mixyard's; delete it yourself"
         continue
       fi
       if [ -e "$path" ] || [ -L "$path" ]; then
