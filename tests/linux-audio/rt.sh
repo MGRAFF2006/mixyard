@@ -8,7 +8,7 @@
 # The oracle is rt-audit.so (rt-audit.c), preloaded into the daemon by
 # daemon_start. It counts what the daemon cannot hide: every malloc family
 # call, futex wait, sched_yield and sleep made on a thread PipeWire names
-# data-loop. daemon_stop checks the whole run; case 12 checks its own window.
+# data-loop. daemon_stop checks the whole run; case 15 checks its own windows.
 
 # rt_audit_build DIR: compiles the shim into DIR. Sets RT_AUDIT_SO.
 rt_audit_build() {
@@ -56,7 +56,7 @@ RT_CLIENTS=${RT_CLIENTS:-4}
 RT_CONTENTION_SECONDS=${RT_CONTENTION_SECONDS:-8}
 
 rt_cases() {
-  note "== 12. real-time safety: every filter type, parameters hammered while audio plays"
+  note "== 15. real-time safety: every filter type, parameters hammered while audio plays"
   local fx gain rnnoise bleep since play hammer rc=0 i
   cli node create virtual-source Fx
   cli node create virtual-target FxOut

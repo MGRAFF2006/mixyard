@@ -178,7 +178,7 @@ every cycle, so the same lag could arise there; since the real-time work of
   filters allocated per cycle and took a write lock shared with parameter
   edits, and the meter used `blocking_send`. Fixed on 2026-12-12: no filter
   Mixyard creates allocates, locks, waits or sends on the data thread, and
-  the audio suite audits that thread in a running daemon (case 12). What
+  the audio suite audits that thread in a running daemon (case 15). What
   remains: the data thread runs without real-time priority where RTKit is
   missing (as in CI), and the LV2 host, still off, would run third-party
   plugin code there.
@@ -194,8 +194,10 @@ every cycle, so the same lag could arise there; since the real-time work of
   with no real devices, forgets attachments to real devices when the daemon
   restarts, never writes the default sink or source, and does not move
   application streams (users pick a Mixyard device in their system's sound
-  settings). Consent, arming and foreign-link
-  policing follow in separate PRs.
+  settings). It also captures an attached microphone only with consent, plays
+  into an attached output only while it is armed (both per engine session),
+  and removes foreign links that close a feedback loop (see the
+  [roadmap](ROADMAP.md)).
 - **WirePlumber can use a Mixyard sink as the default** while no other sink
   exists (accepted for 0.1). Mixyard never writes or configures a default, its
   nodes have the lowest priority, and a real sink takes over again when it

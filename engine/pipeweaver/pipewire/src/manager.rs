@@ -33,6 +33,9 @@ const ALLOW_DEFAULT_DEVICE_WRITES: bool = false;
 /// How often the main loop services the matrix (frees returned cores,
 /// follows rate changes, retries commands a full ring held back).
 const MATRIX_TICK: Duration = Duration::from_millis(20);
+/// How often the main loop applies the foreign-link rules after the graph changed. A link
+/// that closes a feedback loop through Mixyard is gone within about this long.
+const FOREIGN_LINK_TICK: Duration = Duration::from_millis(50);
 
 struct PipewireManager {
     core: CoreRc,
@@ -139,6 +142,26 @@ impl PipewireManager {
             .create_node(&self.core, properties, listener_store)
     }
 
+    /// Mixyard: applies the foreign-link rules (`crate::foreign`) on a timer for as long as
+    /// the main loop runs. The timer holds the manager weakly: a strong reference to its
+    /// registry would keep the PipeWire connection, and with it every Mixyard node, alive after
+    /// the engine stops.
+    fn start_foreign_link_timer(this: &Rc<RefCell<Self>>) {
+        let manager = Rc::downgrade(this);
+        let mainloop = this.borrow().mainloop.clone();
+        let timer = mainloop.loop_().add_timer(move |_| {
+            if let Some(manager) = manager.upgrade()
+                && let Ok(manager) = manager.try_borrow()
+                && let Ok(mut store) = manager.store.try_borrow_mut()
+            {
+                store.foreign_links_police(manager.registry.raw());
+            }
+        });
+        timer.update_timer(Some(FOREIGN_LINK_TICK), Some(FOREIGN_LINK_TICK));
+        // Lives as long as the main loop.
+        std::mem::forget(timer);
+    }
+
     pub fn create_matrix(&mut self, props: MatrixProperties) -> Result<()> {
         let listener_store = Rc::downgrade(&self.store);
         self.store
@@ -214,17 +237,28 @@ impl PipewireManager {
         &mut self,
         source: LinkType,
         dest: LinkType,
+        serials: Vec<(u32, u32)>,
         sender: Sender<bool>,
     ) -> Result<()> {
         let listener_store = Rc::downgrade(&self.store);
-        self.store.borrow_mut().create_link(
+        let mut store = self.store.borrow_mut();
+        // Mixyard: the caller checked consent or arming for the device it knew by this id; if
+        // the id now names another node, refuse rather than link that one.
+        if let Some((id, serial)) = store.unexpected_serial(&serials) {
+            warn!("Not linking node {id}: it no longer has serial {serial}");
+            let _ = sender.send(false);
+            return Ok(());
+        }
+        let parent_id = store.create_link(
             &self.core,
             self.registry.raw(),
             source,
             dest,
             sender,
             listener_store,
-        )
+        )?;
+        store.pending_link_expect_serials(parent_id, serials);
+        Ok(())
     }
 
     pub fn remove_link(&mut self, source: LinkType, destination: LinkType) -> Result<()> {
@@ -426,6 +460,7 @@ pub fn run_pw_main_loop(
         callback_tx.clone(),
     )));
     PipewireManager::create_core_listener(&manager);
+    PipewireManager::start_foreign_link_timer(&manager);
     let teardown_store = manager.borrow().store.clone();
 
     let receiver_clone = mainloop.clone();
@@ -442,12 +477,19 @@ pub fn run_pw_main_loop(
             PipewireInternalMessage::CreateFilterNode(props, result) => {
                 let _ = result.send(manager.borrow_mut().create_filter(props));
             }
-            PipewireInternalMessage::CreateDeviceLink(source, destination, sender, result) => {
-                let _ = result.send(
-                    manager
-                        .borrow_mut()
-                        .create_link(source, destination, sender),
-                );
+            PipewireInternalMessage::CreateDeviceLink(
+                source,
+                destination,
+                serials,
+                sender,
+                result,
+            ) => {
+                let _ = result.send(manager.borrow_mut().create_link(
+                    source,
+                    destination,
+                    serials,
+                    sender,
+                ));
             }
 
             PipewireInternalMessage::CreateMatrix(props, result) => {

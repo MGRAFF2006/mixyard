@@ -95,10 +95,14 @@ export default {
         let node_id = undefined;
         let name = undefined;
         let description = undefined;
+        let serial = undefined;
+        let granted = false;
 
         if (device !== undefined) {
           // We have a device, grab the details from there
           node_id = device.node_id;
+          serial = device.serial;
+          granted = is_source(this.type) ? device.consented : device.armed;
           name = device.name;
           description = device.description;
 
@@ -114,7 +118,9 @@ export default {
           node_id: node_id,
           config_id: index,
           name: name,
-          description: description
+          description: description,
+          serial: serial,
+          granted: granted
         })
       }
 
@@ -162,6 +168,24 @@ export default {
         return device.name;
       }
       return device.description;
+    },
+
+    // Mixyard: an attached device carries audio only with microphone consent (inputs) or
+    // while armed (outputs), for this audio-engine session.
+    getGrantLabel: function (device) {
+      if (is_source(this.type)) {
+        return device.granted ? "Stop microphone" : "Allow microphone (not capturing)";
+      }
+      return device.granted ? "Disarm output" : "Arm output (silent until armed)";
+    },
+
+    onGrantClick: function (device) {
+      let name = is_source(this.type) ? "SetMicConsent" : "SetOutputArmed";
+      let command = {};
+      command[name] = [device.node_id, device.serial, !device.granted];
+      websocket.send_command(command).catch(err => {
+        alert("Error: " + err);
+      });
     },
 
     menuClick: function (e) {
@@ -336,18 +360,26 @@ export default {
     <div v-if="!isPhysicalNode() && isTargetNode()" class="entry-base">
       Duplicate Output To:
     </div>
-    <div v-for="device of getDevices()" v-if="isPhysicalNode() || isTargetNode()"
-         :class="{error: !isDevicePresent(device)}"
-         class="entry"
-         @click="e => onClick(device)">
-      <span class="selected">
-        <font-awesome-icon v-if="isConfigDevice(device)" :icon="['fas', 'check']"/>
-      </span>
-      <span class="title">
-        <span v-if="!isDevicePresent(device)" class="not_connected"><b>[Not Connected]</b></span>
-        <span>{{ getDeviceName(device) }}</span>
-      </span>
-    </div>
+    <template v-for="device of getDevices()" v-if="isPhysicalNode() || isTargetNode()">
+      <div :class="{error: !isDevicePresent(device)}"
+           class="entry"
+           @click="e => onClick(device)">
+        <span class="selected">
+          <font-awesome-icon v-if="isConfigDevice(device)" :icon="['fas', 'check']"/>
+        </span>
+        <span class="title">
+          <span v-if="!isDevicePresent(device)" class="not_connected"><b>[Not Connected]</b></span>
+          <span>{{ getDeviceName(device) }}</span>
+        </span>
+      </div>
+      <div v-if="isConfigDevice(device) && isDevicePresent(device)"
+           :class="{grant: true, pending: !device.granted}"
+           class="entry"
+           @click="e => onGrantClick(device)">
+        <span class="selected"></span>
+        <span class="title">{{ getGrantLabel(device) }}</span>
+      </div>
+    </template>
     <div class="separator"/>
     <div class="entry" @click="onFilterClicked">
       <span class="selected"></span>
@@ -447,6 +479,15 @@ button:hover {
 
 .entry:not(:last-child) {
   border-bottom: 1px solid #3b413f;
+}
+
+.grant {
+  padding-left: 26px;
+  font-size: 0.9em;
+}
+
+.grant.pending {
+  color: #e5c07b;
 }
 
 .not_connected {

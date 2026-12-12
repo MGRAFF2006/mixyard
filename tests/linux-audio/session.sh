@@ -123,20 +123,32 @@ fake_hw_sink_create() {
     priority.driver=1000 audio.position=[FL FR] audio.rate=$MIXYARD_PW_RATE object.linger=true }" > /dev/null
 }
 
+# fake_hw_source_create: the fake microphone (also used to plug it in again).
+# The microphone is a never-ending stream node that presents itself as an
+# Audio/Source (a null-audio-sink source has no inputs to feed). --target 0:
+# WirePlumber never links it anywhere by itself. WirePlumber also counts sink
+# monitors as default-source candidates, so the mic needs the higher priority
+# (as ALSA capture devices have). Sets MIC_PID (the pw-cat end of the pipe).
+fake_hw_source_create() {
+  raw_pw_cat_cmd
+  pwh stream --signal mic 2>> "$SESSION_OUT/mic-gen.log" |
+    "${RAW_PW_CAT[@]}" --playback --target 0 \
+      -P '{ node.name=ci_hw_source node.description="CI Hardware Microphone" media.class=Audio/Source
+            priority.session=2000 }' - >> "$SESSION_OUT/mic.log" 2>&1 &
+  MIC_PID=$!
+  SESSION_PIDS+=($MIC_PID)
+}
+
+# fake_hw_source_unplug: the fake microphone goes away (its generator ends on the closed pipe).
+fake_hw_source_unplug() {
+  kill "$MIC_PID" 2> /dev/null || true
+  wait "$MIC_PID" 2> /dev/null || true
+}
+
 # fake_hw_start: create ci_hw_sink and ci_hw_source.
 fake_hw_start() {
   fake_hw_sink_create
-  # The microphone is a never-ending stream node that presents itself as an
-  # Audio/Source (a null-audio-sink source has no inputs to feed). --target 0:
-  # WirePlumber never links it anywhere by itself. WirePlumber also counts sink
-  # monitors as default-source candidates, so the mic needs the higher priority
-  # (as ALSA capture devices have).
-  raw_pw_cat_cmd
-  pwh stream --signal mic 2> "$SESSION_OUT/mic-gen.log" |
-    "${RAW_PW_CAT[@]}" --playback --target 0 \
-      -P '{ node.name=ci_hw_source node.description="CI Hardware Microphone" media.class=Audio/Source
-            priority.session=2000 }' - > "$SESSION_OUT/mic.log" 2>&1 &
-  SESSION_PIDS+=($!)
+  fake_hw_source_create
   pwh wait-node ci_hw_sink > /dev/null && pwh wait-node ci_hw_source > /dev/null ||
     { echo "fake hardware nodes did not appear" >&2; return 1; }
   # Known starting state: the fake devices are the defaults, nothing plays into the sink.

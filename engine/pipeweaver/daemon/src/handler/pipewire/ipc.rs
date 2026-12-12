@@ -6,6 +6,7 @@ use crate::handler::pipewire::components::matrix::MatrixManagement;
 use crate::handler::pipewire::components::mute::MuteManager;
 use crate::handler::pipewire::components::node::NodeManagement;
 use crate::handler::pipewire::components::physical::PhysicalDevices;
+use crate::handler::pipewire::components::session::SessionGrants;
 use crate::handler::pipewire::components::volume::VolumeManager;
 use crate::handler::pipewire::manager::PipewireManager;
 use anyhow::{Error, anyhow, bail};
@@ -189,6 +190,15 @@ impl IPCHandlerLocal for PipewireManager {
             Cmd::AttachPhysicalNode(id, node_id) => {
                 self.add_device_to_node(id, node_id).await.map(|_| Resp::Ok)
             }
+
+            Cmd::SetMicConsent(node_id, serial, granted) => self
+                .set_mic_consent(node_id, serial, granted)
+                .await
+                .map(|_| Resp::Ok),
+            Cmd::SetOutputArmed(node_id, serial, armed) => self
+                .set_output_armed(node_id, serial, armed)
+                .await
+                .map(|_| Resp::Ok),
 
             Cmd::RemovePhysicalNode(id, index) => self
                 .remove_device_from_node(id, index)

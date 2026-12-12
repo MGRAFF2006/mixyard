@@ -21,6 +21,7 @@
 
 mod defaults;
 mod filters;
+mod foreign;
 mod links;
 mod matrix;
 mod nodes;
@@ -81,6 +82,10 @@ pub(crate) struct Store {
     // These are links found which aren't specifically between managed targets
     unmanaged_links: HashMap<u32, RegistryLink>,
 
+    // Mixyard: every node global, and the state of the foreign-link rules.
+    graph_nodes: HashMap<u32, foreign::GraphNode>,
+    foreign: foreign::ForeignLinkState,
+
     // Usable Nodes are unmanaged device / client nodes with a stereo setup
     usable_client_nodes: Vec<u32>,
 
@@ -93,6 +98,8 @@ pub(crate) struct Store {
     /// Mixyard: confirmed links (parent, link) that later entered the error
     /// state, handled on the next tick rather than inside their own listener.
     pub(crate) failed_links: Vec<(Ulid, Ulid)>,
+    // Mixyard: confirmed link groups whose device's serial changed (see managed_link_ready_check).
+    pub(crate) mismatched_links: Vec<Ulid>,
 
     callback_tx: mpsc::Sender<PipewireReceiver>,
 }
@@ -122,10 +129,14 @@ impl Store {
 
             unmanaged_links: HashMap::new(),
 
+            graph_nodes: HashMap::new(),
+            foreign: Default::default(),
+
             pending_link_syncs: vec![],
             pending_device_syncs: HashMap::new(),
             pending_unmutes: HashMap::new(),
             failed_links: vec![],
+            mismatched_links: vec![],
 
             usable_client_nodes: vec![],
 

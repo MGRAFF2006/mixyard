@@ -55,14 +55,45 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
 - [ ] Soak test: 30–60 minutes with bounded xruns and memory.
 - [ ] Source loss gives silence and leaves no nodes or links behind. (Done:
       removing a source leaves the other sources in every mix untouched.)
-- [ ] Microphone consent and output arming, both forgotten on restart. This
-      also closes the detach race in
-      [#153](https://github.com/MGRAFF2006/mixyard/issues/153): a dropped link
-      is recovered only while its strip still lists the device.
-- [ ] Foreign-link policing: links into Mixyard's inputs or from its outputs to
-      real sinks that Mixyard did not create are removed. The old contract in
-      the [`archive/pre-pipeweaver-2026-12-11/main`](https://github.com/MGRAFF2006/mixyard/blob/archive/pre-pipeweaver-2026-12-11/main/docs/linux-preview.md)
-      tag is the starting point.
+- [x] Microphone consent and output arming. An attached real input is
+      captured only after `consent grant`, an attached real output plays only
+      after `arm`; both are per device, held in memory and forgotten when the
+      audio engine starts again (daemon start, audio reset, buffer-size change,
+      crash, PipeWire restart) or the device's node goes away (a device that
+      comes back has a new `object.serial`; a device whose ports change is
+      unlinked and listed again without its grant). Every link to a real device
+      carries the serial its grant was checked against, checked when the link
+      is requested and again when PipeWire confirms it (by then PipeWire has
+      announced any device that took over a reused id), and a mismatch drops
+      the link. PipeWire 1.0 resolves a link request by global port id, so a
+      port id another device takes over within that one request can still
+      reach it, and a dropped link may carry a few milliseconds of audio first
+      (#163). A link to a real device that fails, also when a dropped one is
+      made again, withdraws the device's grant, so the status never calls an
+      unlinked device active. Revoking or disarming unlinks as soon as the
+      daemon handles the command. It handles one command at a time, so a
+      grant or arm that PipeWire leaves hanging delays it by up to 5 s for a
+      new capture bridge plus 5 s per link (#160, #164). A dropped link to a
+      real device is recovered only while the device holds its grant and its
+      strip still lists it, which closes the detach
+      race in [#153](https://github.com/MGRAFF2006/mixyard/issues/153); renaming
+      a virtual output relinks its devices (#153, item 2). Consent and arming
+      govern the links Mixyard makes; a link another program makes to a real
+      device is a foreign link (next item).
+- [ ] Links to real devices are verified against the actual endpoints (#163);
+      release blocker for the 0.1 preview.
+- [x] Foreign links (links another PipeWire client made that touch a
+      Mixyard node). A foreign link that closes a feedback loop is removed:
+      one whose input node reaches its output node again through the graph's
+      links, counting every node (the matrix included, since a send can be
+      added at any time) as passing audio from any input to any output. Of
+      several foreign links in one loop only the newest (by `object.serial`)
+      goes. An application's playback stream into a Mixyard input, and a
+      Mixyard node into an application's recording stream, are how
+      applications use Mixyard and are left alone. Every other foreign link
+      stays and is reported in the status (`foreign_links`) as into a real
+      sink, from a real source, between Mixyard nodes, or other. Mixyard's own
+      links, matrix links included, are told apart by their PipeWire client.
 - [ ] Moving applications into Mixyard devices from Mixyard's UI, without
       leaving targets that WirePlumber restores after Mixyard restarts.
 - [ ] No Mixyard sink as the fallback default while no other output exists

@@ -253,6 +253,7 @@ impl RegistryDeviceNode {
 
         DeviceNode {
             node_id: id,
+            serial: self.object_serial,
             node_class,
             is_usable,
             name: self.name.clone(),

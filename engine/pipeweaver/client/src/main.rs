@@ -8,7 +8,7 @@ use pipeweaver_ipc::clients::web::WebClient;
 use pipeweaver_ipc::commands::{
     APICommand, DaemonCommand, DaemonRequest, DaemonResponse, DaemonStatus, PWCommandResponse,
 };
-use pipeweaver_shared::{AppDefinition, FilterProperty, FilterValue};
+use pipeweaver_shared::{AppDefinition, DeviceType, FilterProperty, FilterValue};
 use std::path::PathBuf;
 use ulid::Ulid;
 
@@ -32,6 +32,32 @@ async fn main() -> Result<()> {
         cli::Commands::Filter { id, command } => handle_filter_command(&status, id, command),
         cli::Commands::App { command } => handle_app_command(&status, command),
         cli::Commands::Mix { command } => handle_mix_command(&status, command),
+        cli::Commands::Consent { command } => match command {
+            cli::ConsentCommands::Grant { device } => {
+                let (id, serial) = find_device(&status, DeviceType::Source, &device)?;
+                Ok(DaemonRequest::Pipewire(APICommand::SetMicConsent(
+                    id, serial, true,
+                )))
+            }
+            cli::ConsentCommands::Revoke { device } => {
+                let (id, serial) = find_device(&status, DeviceType::Source, &device)?;
+                Ok(DaemonRequest::Pipewire(APICommand::SetMicConsent(
+                    id, serial, false,
+                )))
+            }
+        },
+        cli::Commands::Arm { device } => {
+            let (id, serial) = find_device(&status, DeviceType::Target, &device)?;
+            Ok(DaemonRequest::Pipewire(APICommand::SetOutputArmed(
+                id, serial, true,
+            )))
+        }
+        cli::Commands::Disarm { device } => {
+            let (id, serial) = find_device(&status, DeviceType::Target, &device)?;
+            Ok(DaemonRequest::Pipewire(APICommand::SetOutputArmed(
+                id, serial, false,
+            )))
+        }
         cli::Commands::Daemon { command } => handle_daemon_command(&status, command),
     });
 
@@ -274,6 +300,19 @@ fn get_node_id_by_name(status: &DaemonStatus, name: &str) -> Result<Ulid> {
 
     // This name wasn't found, so return none
     bail!("Node name {} not Found", name);
+}
+
+/// A real device the daemon lists, by PipeWire node id or node.name: its node id and serial.
+fn find_device(status: &DaemonStatus, kind: DeviceType, device: &str) -> Result<(u32, u32)> {
+    let devices = &status.audio.devices[kind];
+    let found = match device.parse::<u32>() {
+        Ok(id) => devices.iter().find(|d| d.node_id == id),
+        Err(_) => devices.iter().find(|d| d.name.as_deref() == Some(device)),
+    };
+    match found {
+        Some(d) => Ok((d.node_id, d.serial)),
+        None => bail!("No {:?} device {} found", kind, device),
+    }
 }
 
 fn is_source(status: &DaemonStatus, id: Ulid) -> bool {
