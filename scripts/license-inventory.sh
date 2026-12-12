@@ -20,6 +20,8 @@
 # Needs: cargo, cargo-about $ABOUT_VERSION (or CARGO_ABOUT=/path/to/cargo-about), node
 # and npm. Fetches the locked crates and runs `npm ci` in the web directory.
 set -euo pipefail
+# set -e also inside $(...), so a failing command there fails the check.
+shopt -s inherit_errexit
 
 ABOUT_VERSION=0.9.3
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -44,18 +46,38 @@ version=$("$CARGO_ABOUT" --version 2> /dev/null | awk '{print $2}') ||
   die "cargo-about not found; install $ABOUT_VERSION or set CARGO_ABOUT"
 [ "$version" = "$ABOUT_VERSION" ] || die "cargo-about $version found, $ABOUT_VERSION required"
 
-# Every asset file the daemon embeds (the web UI's public/ and src/ assets, and the
-# daemon's own resources) must be named in THIRD_PARTY_NOTICES.md.
+# Every asset file the binaries embed must be named in THIRD_PARTY_NOTICES.md: the web
+# UI's public/ files and src/ images and fonts (the rest of the Vite output that the
+# daemon embeds with include_dir! is covered by the npm inventory), and every file
+# that Rust code outside tests/ includes with include_bytes!, or with include_str!
+# unless it is code or JSON configuration. Paths in the notices are relative to
+# engine/pipeweaver, or to the repository for files outside it. Any failure here
+# fails the check (no process substitution, whose errors set -e cannot see).
+shipped_assets() {
+  local public matches line file macro target
+  public=$(git -C "$ROOT" ls-files engine/pipeweaver/web/public)
+  [ -n "$public" ] || die "git lists no files in engine/pipeweaver/web/public; the asset scan is broken"
+  printf '%s\n' "$public"
+  git -C "$ROOT" ls-files engine/pipeweaver/web/src | { grep -Ei '\.(png|jpe?g|gif|svg|ico|webp|woff2?|ttf|otf)$' || true; }
+  matches=$(cd "$ROOT" && grep -rnoE --include='*.rs' --exclude-dir=target --exclude-dir=node_modules \
+    --exclude-dir=tests 'include_(bytes|str)!\("[^"]+"' src engine/pipeweaver) || [ $? = 1 ] ||
+    die "scanning the Rust sources for include_bytes!/include_str! failed"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    file=${line%%:*}
+    macro=$(sed -E 's/.*include_(bytes|str)!.*/\1/' <<< "$line")
+    target=$(sed -E 's/.*include_(bytes|str)!\("([^"]+)"$/\2/' <<< "$line")
+    if [ "$macro" = str ]; then
+      case $target in *.rs | *.json | *.toml) continue ;; esac
+    fi
+    realpath -m --relative-to="$ROOT" "$ROOT/$(dirname "$file")/$target"
+  done <<< "$matches"
+}
+assets=$(shipped_assets)
 missing=()
 while IFS= read -r asset; do
   grep -qF "\`${asset#engine/pipeweaver/}\`" "$NOTICES" || missing+=("$asset")
-done < <(
-  cd "$ROOT"
-  git ls-files engine/pipeweaver/web/public
-  git ls-files engine/pipeweaver/web/src | grep -Ei '\.(png|jpe?g|gif|svg|ico|webp|woff2?|ttf|otf)$' || true
-  grep -rhoE 'include_bytes!\("[^"]+"\)' engine/pipeweaver/daemon/src |
-    sed -E 's/include_bytes!\("\.\.\/(.*)"\)/engine\/pipeweaver\/daemon\/\1/'
-)
+done <<< "$assets"
 if [ ${#missing[@]} -gt 0 ]; then
   printf 'license-inventory: shipped asset not listed in THIRD_PARTY_NOTICES.md: %s\n' "${missing[@]}" >&2
   exit 1
@@ -82,6 +104,17 @@ EOF
   echo
   node "$ROOT/scripts/licenses/web-licenses.mjs" "$ENGINE/web"
 } > "$out"
+
+# cargo-about skips crates marked `publish = false` (meant for Mixyard's own). A crate
+# from git could carry that mark too: every git crate in Cargo.lock must appear.
+git_crates=$(awk '/^\[\[package\]\]/ { name = ""; version = "" }
+  /^name = / { gsub(/"/, "", $3); name = $3 }
+  /^version = / { gsub(/"/, "", $3); version = $3 }
+  /^source = "git\+/ { print name, version }' "$ENGINE/Cargo.lock")
+while IFS=' ' read -r name version; do
+  [ -n "$name" ] || continue
+  grep -qF "\`$name $version\`" "$out" || die "$name $version (from git) is missing from the inventory"
+done <<< "$git_crates"
 
 if [ $check = 1 ]; then
   if ! diff -u "$LICENSES" "$out" > /dev/null 2>&1; then

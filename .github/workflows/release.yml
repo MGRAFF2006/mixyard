@@ -176,6 +176,19 @@ jobs:
         ./mixyard --help > /dev/null
         ./mixyard-client --help > /dev/null
         ./mixyard-daemon --help > /dev/null
+        # THIRD_PARTY_NOTICES.md lists the system libraries the binaries link; any other
+        # one fails here.
+        for bin in mixyard mixyard-client mixyard-daemon; do
+          libs=$(ldd "$bin" | awk '{print $1}')
+          echo "$bin: $(echo $libs)"
+          for lib in $libs; do
+            case $lib in
+              linux-vdso.so.1 | /lib64/ld-linux-x86-64.so.2 | libc.so.6 | libm.so.6 | libgcc_s.so.1) ;;
+              libpipewire-0.3.so.0) [ "$bin" = mixyard-daemon ] || { echo "::error::$bin links $lib"; exit 1; } ;;
+              *) echo "::error::$bin links $lib, which THIRD_PARTY_NOTICES.md does not list"; exit 1 ;;
+            esac
+          done
+        done
         # No daemon runs here: status must say so, not fail.
         XDG_RUNTIME_DIR="$(mktemp -d)" ./mixyard status --store "$RUNNER_TEMP/smoke-store" > "$RUNNER_TEMP/status.json"
         grep -q '"not-running"' "$RUNNER_TEMP/status.json"
@@ -224,7 +237,7 @@ jobs:
         - No installer, desktop entry or service; start \`mixyard-daemon\` yourself.
         - No Windows, macOS or mobile builds.
 
-        Verify downloads against \`SHA256SUMS\`. Changes are listed in [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md). Licenses: THIRD_PARTY_NOTICES.md in the archive.
+        Verify downloads against \`SHA256SUMS\`. Changes are listed in [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md). Licenses: THIRD_PARTY_NOTICES.md and THIRD_PARTY_LICENSES.md in the archive.
         EOF
         # A re-run refreshes the assets of its own draft; never touch a published release.
         # Only "release not found" leads to creation; any other lookup failure

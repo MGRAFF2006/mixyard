@@ -153,28 +153,68 @@ need a note:
   `@fortawesome/fontawesome-svg-core`, `@fortawesome/vue-fontawesome`):
   Icons: Font Awesome Free by Fonticons, Inc. (<https://fontawesome.com>),
   licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/);
-  the code is MIT-licensed. The UI uses the icons unmodified. Full license
-  text in THIRD_PARTY_LICENSES.md.
+  the code is MIT-licensed. The UI uses the icons unmodified. The packages'
+  `LICENSE.txt`, with the MIT text and the CC BY 4.0 link, is in
+  THIRD_PARTY_LICENSES.md.
 - **option-ext 0.2.0** (MPL-2.0), used through `directories`: shipped
   unmodified, compiled into `mixyard-daemon`. Its source code is available at
   <https://github.com/soc/option-ext> and
   <https://crates.io/crates/option-ext/0.2.0>; the MPL-2.0 text is in
-  THIRD_PARTY_LICENSES.md.
-- **ksni** (Unlicense) and **doctest-file** (0BSD): public-domain
-  dedications without conditions.
+  THIRD_PARTY_LICENSES.md. Mixyard's license does not limit or alter
+  anyone's rights under the MPL-2.0 to option-ext's source code.
+- **ksni** (Unlicense): a public-domain dedication. **doctest-file**
+  (0BSD): a permissive license without conditions.
 - **nnnoiseless** (BSD-3-Clause) includes the RNNoise model weights under
   the same license.
+
+## PipeWire SPA headers (compiled in)
+
+`libspa-sys` (from the pipewire-rs fork in `Cargo.lock`) compiles the
+`static inline` functions of PipeWire's SPA headers (`spa-0.2`, from the
+build machine's `libspa-0.2-dev`) into `mixyard-daemon`. Those headers are
+MIT-licensed:
+
+```text
+Copyright © 2018-2023 Wim Taymans, Red Hat, Inc., Collabora Ltd.,
+Asymptotic Inc. and the PipeWire authors (as stated in each header file)
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next
+paragraph) shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
 
 ## System libraries (linked, not shipped)
 
 The binaries are dynamically linked against these libraries of the user's
-distribution. The release archive does not contain them.
+distribution. The release archive does not contain them; the release smoke
+test fails if a binary needs any other library.
 
 | Library | Project | License | Used by |
 | --- | --- | --- | --- |
 | `libpipewire-0.3.so.0` | PipeWire | MIT | `mixyard-daemon` |
 | `libc.so.6`, `libm.so.6`, `ld-linux-x86-64.so.2` | GNU C Library | LGPL-2.1-or-later | all three binaries |
 | `libgcc_s.so.1` | GCC runtime library | GPL-3.0-or-later with the GCC Runtime Library Exception | all three binaries |
+
+The linker also adds small start-up objects of glibc and GCC (such as
+`crt1.o`, `crti.o`, `crtbeginS.o` and `libc_nonshared.a`) statically to
+every binary. Their licenses' linking exceptions (glibc's for these files,
+the GCC Runtime Library Exception) put no conditions on the binaries for
+that.
 
 ## Not built
 

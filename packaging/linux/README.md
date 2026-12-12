@@ -73,6 +73,13 @@ devices until the daemon restarts. After a daemon restart run
 `mixyard apply --reviewed`, then grant and arm again. `mixyard consent revoke`
 and `mixyard disarm` take a device back at once.
 
+## Remove
+
+`mixyard stop`, then delete this directory. Mixyard's own files elsewhere:
+`~/.config/mixyard-daemon` (settings), `~/.local/share/mixyard-daemon`
+(logs), `~/.local/share/mixyard/profiles` (profiles) and, if you turned on
+"start on login" in the UI, `~/.config/autostart/io.mixyard.daemon.desktop`.
+
 ## More
 
 - Full guide, troubleshooting and known limitations:

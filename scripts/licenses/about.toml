@@ -13,7 +13,8 @@ accepted = [
     "Unicode-3.0",
     "BSL-1.0",
     "CC0-1.0",
-    # Public-domain dedications without conditions: doctest-file (0BSD), ksni (Unlicense).
+    # Without conditions: doctest-file (0BSD, permissive), ksni (Unlicense, public-domain
+    # dedication).
     "0BSD",
     "Unlicense",
     # File-level copyleft: option-ext (via directories). Its source location is named in
