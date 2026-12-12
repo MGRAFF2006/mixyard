@@ -64,8 +64,8 @@ What differs from upstream at runtime:
   status lists `consented`, `armed` and `serial` per device and, in
   `attachments`, why each attached device is or is not linked (`Active`,
   `NeedsConsent`, `Disarmed`, `Missing`, `Unusable`). Links that other
-  programs make to a real device stay theirs, unless they close a feedback
-  loop (below).
+  programs make to a real device stay theirs, unless such a link also
+  touches a Mixyard node and closes a feedback loop (below).
 - **Foreign links:** a link another program made to a Mixyard node is removed
   when it closes a feedback loop (rules in the
   [roadmap](../docs/ROADMAP.md)); other such links stay, and the status
