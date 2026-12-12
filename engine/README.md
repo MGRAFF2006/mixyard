@@ -18,8 +18,14 @@ separate commit on top. Why we forked and what we accepted:
 | `ipc/`, `pipewire/`, `profile/`, `shared/` | `mixyard-engine-*` | Libraries. Dependents alias them to the upstream crate names, so the source keeps `use pipeweaver_*` |
 | `matrix/` | `mixyard-engine-matrix` | Mixyard's mix matrix: the real-time renderer and its lock-free control, wrapping the root crate's audio core (path dependency). Not from upstream |
 | `app/` | not built | Upstream's Qt WebEngine wrapper; not a workspace member |
+| `vendor/nnnoiseless/` | `nnnoiseless` | nnnoiseless 0.5.2 (BSD-3-Clause) through `[patch.crates-io]`, patched so RNNoise never allocates on the audio thread ([MIXYARD.md](pipeweaver/vendor/nnnoiseless/MIXYARD.md)). Not a workspace member |
 
-The LV2 plugin host (`lv2` feature) is off by default. Upstream's workflows in
+The LV2 plugin host (`lv2` feature) is off by default. If it is ever enabled,
+its callback stays as real-time safe as the rest (control values reach it
+through atomics, ports and buffers are set up beforehand), but each plugin's
+`run()` is third-party code that may allocate, lock or block on the audio
+thread, and nothing in Mixyard can check it; the suite's audit
+(`tests/linux-audio/rt-audit.c`) would show it for the plugins it is run with. Upstream's workflows in
 `engine/pipeweaver/.github/` are history only: GitHub runs workflows from the
 repository root, and Mixyard's checks are in
 [`.github/workflows/linux-audio.yml`](../.github/workflows/linux-audio.yml).
@@ -33,6 +39,14 @@ What differs from upstream at runtime:
   data inside the filter, not links. Profiles are version 2; an A/B profile
   migrates on first start and is kept as `<profile>.ab-backup`
   ([decision](../docs/foundation-decision.md#mix-matrix-one-engine-filter-for-all-mixes-2026-12-11)).
+- **Real-time callbacks:** no filter callback Mixyard creates (matrix, gain,
+  volume, pass-through, meter, microphone bridge, RNNoise, bleep) allocates,
+  takes a lock, waits or sends on a channel on PipeWire's data thread.
+  Parameters reach a callback through atomics, applied at the start of a
+  cycle; a meter keeps its peak in an atomic that a task publishes ten times a
+  second. Every filter is disconnected before its callback is freed, and skips
+  an output port whose last buffer is still unconsumed rather than falling a
+  quantum behind. The audio suite audits the data thread over every daemon run.
 - **Names:** nodes `mixyard_<name>` ("Mixyard <name>"), filter and
   microphone-bridge nodes `mixyard.<filter>`, application id
   `io.mixyard.daemon`, config and logs in `~/.config/mixyard-daemon` and
