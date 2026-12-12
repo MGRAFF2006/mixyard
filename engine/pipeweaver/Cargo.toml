@@ -3,6 +3,7 @@ resolver = "2"
 
 # Mixyard: the Qt wrapper in app/ is not built (browser UI only), so it is not a member.
 members = [
+    "cli",
     "client",
     "daemon",
     "ipc",
@@ -12,6 +13,7 @@ members = [
     "shared",
 ]
 default-members = [
+    "cli",
     "client",
     "daemon",
     "ipc",

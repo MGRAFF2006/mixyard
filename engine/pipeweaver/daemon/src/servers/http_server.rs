@@ -16,7 +16,8 @@ use log::{debug, error, info, warn};
 use mime_guess::MimeGuess;
 use pipeweaver_ipc::commands::DaemonCommand::SetMetering;
 use pipeweaver_ipc::commands::{
-    DaemonRequest, DaemonResponse, DaemonStatus, HttpSettings, WebsocketRequest, WebsocketResponse,
+    DaemonCommand, DaemonRequest, DaemonResponse, DaemonStatus, HttpSettings, WebsocketRequest,
+    WebsocketResponse,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -29,6 +30,21 @@ use ulid::Ulid;
 
 const WEB_CONTENT: Dir = include_dir!("./daemon/web-content/");
 type ClientCounter = Arc<AtomicUsize>;
+
+/// Mixyard: requests only the user who runs the daemon may send, over its private socket
+/// (any local user can reach the HTTP API).
+const SOCKET_ONLY: &str = "Stopping the daemon is accepted on its local socket only (mixyard stop)";
+
+/// Mixyard: `handle_packet` for a request that came over HTTP or a WebSocket.
+async fn handle_http_packet(
+    request: DaemonRequest,
+    messenger: &Messenger,
+) -> Result<DaemonResponse> {
+    if matches!(request, DaemonRequest::Daemon(DaemonCommand::Stop)) {
+        return Err(anyhow!(SOCKET_ONLY));
+    }
+    handle_packet(request, messenger).await
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MeterEvent {
@@ -175,7 +191,7 @@ async fn websocket(
                             match serde_json::from_slice::<WebsocketRequest>(msg.as_ref()) {
                                 Ok(request) => {
                                     let request_id = request.id;
-                                    let result = handle_packet(request.data, &usb_tx).await;
+                                    let result = handle_http_packet(request.data, &usb_tx).await;
                                     let response = match result {
                                         Ok(resp) => {
                                             match resp {
@@ -407,7 +423,7 @@ async fn execute_command(
     }
 
     // Errors propagate weirdly in the javascript world, so send all as OK, and handle there.
-    match handle_packet(request.0, &data.messenger).await {
+    match handle_http_packet(request.0, &data.messenger).await {
         Ok(result) => HttpResponse::Ok().json(result),
         Err(error) => HttpResponse::Ok().json(DaemonResponse::Err(error.to_string())),
     }

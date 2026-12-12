@@ -21,22 +21,20 @@ branch provides today.
 - **Local profiles and drafts.** `mixyard profiles` stores named routing
   profiles and a revisioned draft with undo, conflict detection and preview
   ([profiles](docs/profiles.md)).
-- **Local web console** (`mixyard-web`, `scripts/run-web.sh`). Loopback-only
-  Vue interface to edit and persist routing drafts, manage profiles and run
-  authoritative inspection ([web console](apps/web/README.md),
-  [service contract](docs/web-service.md)).
-- **Offline DSP workbench.** Float64 processing chains with gain/polarity,
+- **Offline DSP core.** Float64 processing chains with gain/polarity,
   eight biquad types, delay, compressor, expander, FIR and channel matrices;
-  offline previews with real meters, block-budget measurements, impulse-response
-  delay probing and per-channel compensation ([DSP](docs/dsp.md),
-  [workbench](docs/dsp-web.md), [latency](docs/latency.md)).
-- **Headless runtime.** `mixyard-runtime serve` with current-user-only local
-  IPC; CLI `status`, `events` and `shutdown`; read-only native device
-  inventory on Linux ([runtime](docs/runtime.md)).
-- **Desktop prototype.** Tauri/Vue shell that can attach read-only to a running
-  local runtime and show a labelled demo ([desktop](apps/desktop/README.md)).
-- Linux (PipeWire) adapter groundwork and a shared native engine, with
-  synthetic and fixture-based verification ([Linux adapter](adapters/linux/README.md)).
+  offline rendering with real meters, block-budget measurements,
+  impulse-response delay probing and per-channel compensation
+  ([DSP](docs/dsp.md), [latency](docs/latency.md)).
+- **`mixyard` drives the Linux engine.** `mixyard apply` brings the running
+  `mixyard-daemon` to a Mixyard profile and saves it as the desired draft;
+  `set` (send level in dB), `mute` and `unmute` change the draft and the
+  engine together; `status` compares the engine with the draft and says why
+  audio is not applied (daemon not running, microphone needs consent, output
+  disarmed, device missing, mix peak above full scale); `consent`, `arm` and
+  `stop` reach the daemon over its private local socket. A profile that routes
+  a microphone or feeds a recording input needs `--reviewed`
+  ([CLI guide](docs/cli.md)).
 - **Mix matrix in the Linux engine.** Up to 32 mixes from up to 64 sources,
   rendered in one PipeWire filter in the engine daemon. Each source has a send
   into each mix, with a level from −90 to +12 dB and a mute; a source without
@@ -93,22 +91,25 @@ branch provides today.
   as it is. Linked A/B volumes are not carried over. A profile
   from a newer version is set aside like any unreadable profile, as
   `<name>.unreadable-<time>.json`, before the defaults replace it.
-- **Desktop runtime diagnostics** show the runtime's own status at connect
-  (backend, reason, applied and desired revisions, endpoint counts) and accept
-  the Linux preview's PipeWire session status while still rejecting
-  contradictory reports. The panel stays read-only.
+
+### Removed
+
+- The pre-fork stack, once `mixyard` drove the engine: the headless runtime
+  (`mixyard-runtime`, its IPC, device inventory, PCM worker and recorder), the
+  local web service and console (`mixyard-web`, `apps/web`,
+  `scripts/run-web.sh`) with the DSP workbench UI, the Tauri desktop prototype
+  (`apps/desktop`), the old Linux adapter (`adapters/linux`) and the native
+  engine C ABI (`adapters/engine`). The engine's daemon, web UI and `mixyard`
+  replace them; the history keeps them.
 
 ### Known limitations
 
-- **Live native audio routing does not work yet.** No source is captured and no
-  mix reaches a real output device or application; runtime status reports
-  `backendAvailable: false`. Gain, mute and DSP settings change saved intent and
-  offline previews only.
-- No mobile app or paired remote-device management interface. The experimental
-  `mixyard-control` service authenticates paired controllers for stored-intent
-  edits only and is not qualified for remote use.
-- The desktop app is a prototype and not packaged for end users.
-- Hosted CI covers builds, IPC and fixtures; physical-device audio quality,
-  latency and endurance are not qualified.
+- **Live audio routing works on Linux only**, built from source, with
+  PipeWire 1.0 or newer. Windows and macOS have no audio backend.
+- Applications are routed into Mixyard devices from the system's sound
+  settings, not from Mixyard.
+- No desktop app, tray, installer, mobile app or remote control.
+- Hosted CI covers builds and a headless PipeWire session with fake devices;
+  physical-device audio quality, latency and endurance are not qualified.
 
 [Unreleased]: https://github.com/MGRAFF2006/mixyard/commits/main

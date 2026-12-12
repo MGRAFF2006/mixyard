@@ -1,10 +1,10 @@
 # Headless routing inspection
 
 ```sh
-cargo build --locked --jobs 2
-./target/debug/mixyard inspect examples/config.json examples/inventory.json
-./target/debug/mixyard explain examples/config.json examples/inventory.json
-cargo test --locked --jobs 2 --test diagnostics_cli
+cargo build --locked --jobs 2 --manifest-path engine/pipeweaver/Cargo.toml -p mixyard-cli
+engine/pipeweaver/target/debug/mixyard inspect examples/config.json examples/inventory.json
+engine/pipeweaver/target/debug/mixyard explain examples/config.json examples/inventory.json
+cargo test --locked --jobs 2 --manifest-path engine/pipeweaver/Cargo.toml -p mixyard-cli --test diagnostics_cli
 ```
 
 `inspect CONFIG INVENTORY` and `explain CONFIG INVENTORY` are aliases. They read

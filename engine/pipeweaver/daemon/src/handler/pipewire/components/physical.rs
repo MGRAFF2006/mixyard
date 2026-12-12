@@ -489,6 +489,13 @@ impl PhysicalDevices for PipewireManager {
                 // Mixyard: the attachment is recorded; audio flows only while armed.
                 let pw_node = self.locate_node(new_node).map(|node| node.node_id);
                 if let Some(node_id) = pw_node {
+                    // Mixyard: track it as hotplug does, so a strip that syncs mute and
+                    // volume with its devices reaches this one too (upstream did not).
+                    if let Some(devices) = self.physical_target.get_mut(&id)
+                        && !devices.contains(&node_id)
+                    {
+                        devices.push(node_id);
+                    }
                     self.playback_link(id, node_id).await?;
                 }
             }

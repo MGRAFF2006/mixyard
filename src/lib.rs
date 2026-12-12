@@ -1,6 +1,6 @@
 //! Frozen headless policy v2: examples/config.json, inventory.json, media-request.json.
-//! Native discovery envelope v1 remains separate; adapters must map stable identity,
-//! source provenance, output formats, persistent media sessions and capacity.
+//! The caller supplies the inventory; a backend must map stable identity, source
+//! provenance, output formats, persistent media sessions and capacity into it.
 //!
 //! Config: sources -> named mixes -> physical/virtual outputs. No special names,
 //! mix-count cap or chaining; layers are acyclic. Gain/mute per send/output, master
@@ -38,24 +38,19 @@
 //! validate/plan/plan-media are pure, display-free JSON computations. No daemon, IPC,
 //! native capture or OS writes. Examples are simulated. Results have config/inventory
 //! revisions and schemaVersion 2. Exit 0 completed (including degraded/unavailable),
-//! 2 usage/unsupported, 3 invalid input/policy, 4 I/O. Future GUI/tray/CLI must share
-//! an independent native runtime surviving UI closure; this crate has no UI deps.
+//! 2 usage/unsupported, 3 invalid input/policy, 4 I/O. The runtime that survives UI
+//! closure is the engine daemon (engine/pipeweaver); this crate has no UI or IPC deps.
 
 pub mod audio;
 pub mod diagnostics;
 pub mod dsp;
 pub mod latency;
-#[cfg(feature = "desktop")]
+#[cfg(feature = "profiles")]
 pub mod profiles;
-#[cfg(feature = "desktop")]
+#[cfg(feature = "profiles")]
 mod store_fs;
 
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "desktop")]
-pub mod runtime;
-#[cfg(not(feature = "desktop"))]
-#[path = "runtime/core.rs"]
-pub mod runtime;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]

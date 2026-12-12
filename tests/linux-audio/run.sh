@@ -2,13 +2,13 @@
 # Headless audio acceptance suite for the Mixyard engine daemon (engine/pipeweaver).
 #
 # Usage: tests/linux-audio/run.sh --bin DIR [--out DIR] [--seconds N] [--rate HZ] [--matrix-only]
-#   --bin DIR      directory with mixyard-daemon and mixyard-client (e.g. target/release)
+#   --bin DIR      directory with mixyard-daemon, mixyard-client and mixyard (e.g. target/release)
 #   --out DIR      artifact directory (default: ./linux-audio-out)
 #   --seconds N    length of each audio capture (default 3; the nightly run uses more)
 #   --rate HZ      graph rate (default 48000)
-#   --matrix-only  only the mix matrix and real-time cases (3-8, 16), e.g. at a second graph rate
+#   --matrix-only  only the mix matrix and real-time cases (3-8, 17), e.g. at a second graph rate
 #
-# Order: 1, 2, 3-8 (matrix.sh), 12-15 (consent.sh), 16 (rt.sh), 9, 10, 11.
+# Order: 1, 2, 3-8 (matrix.sh), 12-15 (consent.sh), 17 (rt.sh), 9, 10, 11, 16 (cli.sh).
 #
 # Runs in a private PipeWire session with fake hardware (session.sh), never in
 # the caller's audio session. The oracles are independent of the daemon: tone
@@ -32,8 +32,8 @@ while [ $# -gt 0 ]; do
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
-[ -x "$BIN/mixyard-daemon" ] && [ -x "$BIN/mixyard-client" ] ||
-  { echo "--bin must name a directory with mixyard-daemon and mixyard-client" >&2; exit 2; }
+[ -x "$BIN/mixyard-daemon" ] && [ -x "$BIN/mixyard-client" ] && [ -x "$BIN/mixyard" ] ||
+  { echo "--bin must name a directory with mixyard-daemon, mixyard-client and mixyard" >&2; exit 2; }
 mkdir -p "$CASE_OUT"
 CASE_OUT=$(cd "$CASE_OUT" && pwd)
 
@@ -47,6 +47,7 @@ source "$MIXYARD_HARNESS/lib.sh"
 source "$MIXYARD_HARNESS/matrix.sh"
 source "$MIXYARD_HARNESS/consent.sh"
 source "$MIXYARD_HARNESS/rt.sh"
+source "$MIXYARD_HARNESS/cli.sh"
 
 PORT=6498
 API=http://127.0.0.1:$PORT
@@ -682,7 +683,10 @@ check "default metadata: no change while another output existed, at most a fallb
   pwh_ok metadata-changes metadata-changes "$CASE_OUT/metadata-monitor.log" --baseline "$CASE_OUT/default-metadata-before.json" \
   --window-dump "$CASE_OUT/no-other-sink.pw-dump.json" --window-start "$WINDOW_START" --window-end "$WINDOW_END"
 check "default metadata as before" pwh_ok metadata-sink-back metadata --expect "$CASE_OUT/default-metadata-before.json"
-daemon_stop final
-check "no Mixyard nodes or links after the second SIGTERM" pwh_ok no-owned-final assert-no-owned --wait 5
+
+# ------------------------------------------------------------------------------
+# Ends with `mixyard stop`, which shuts the daemon down as SIGTERM does.
+cli_cases
+check "no Mixyard nodes or links after mixyard stop" pwh_ok no-owned-final assert-no-owned --wait 5
 pwh node-names > "$CASE_OUT/final-nodes.txt" || fail "no final node list"
 check "graph nodes back to the baseline" diff "$CASE_OUT/baseline-nodes.txt" "$CASE_OUT/final-nodes.txt"

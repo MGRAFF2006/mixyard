@@ -178,7 +178,7 @@ every cycle, so the same lag could arise there; since the real-time work of
   filters allocated per cycle and took a write lock shared with parameter
   edits, and the meter used `blocking_send`. Fixed on 2026-12-12: no filter
   Mixyard creates allocates, locks, waits or sends on the data thread, and
-  the audio suite audits that thread in a running daemon (case 16). What
+  the audio suite audits that thread in a running daemon (case 17). What
   remains: the data thread runs without real-time priority where RTKit is
   missing (as in CI), and the LV2 host, still off, would run third-party
   plugin code there.

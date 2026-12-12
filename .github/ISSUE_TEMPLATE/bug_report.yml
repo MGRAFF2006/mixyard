@@ -5,20 +5,18 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting. Live native audio routing is not implemented yet
-        (see the README); please do not file "no sound comes out" as a bug.
-        Report security problems privately via SECURITY.md instead.
+        Thanks for reporting. Live audio routing works on Linux only (see the
+        README). For audio problems include `mixyard status` output and your
+        PipeWire version. Report security problems privately via SECURITY.md instead.
   - type: dropdown
     id: component
     attributes:
       label: Component
       options:
+        - Linux engine (mixyard-daemon) or its web UI
         - CLI (mixyard)
-        - Web console / mixyard-web
-        - Runtime (mixyard-runtime)
-        - Offline DSP / processing workbench
-        - Desktop prototype (apps/desktop)
-        - Linux adapter / native engine
+        - mixyard-client
+        - Routing policy, profiles or offline DSP (core library)
         - Documentation
         - Other
     validations:

@@ -385,6 +385,8 @@ impl PrimaryWorker {
                         }
                     }
                     DaemonCommand::ResetAudio => reset = true,
+                    // Mixyard: the same shutdown as SIGTERM; the reply goes out first.
+                    DaemonCommand::Stop => self.shutdown.trigger(),
                     DaemonCommand::SetAutoStart(enabled) => {
                         let _ = set_autostart(enabled).await;
                     }

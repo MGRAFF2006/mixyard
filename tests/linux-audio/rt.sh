@@ -9,7 +9,7 @@
 # daemon_start. It counts what the daemon cannot hide: every malloc family
 # call, futex wait or wake, contended pthread lock, sched_yield and sleep made
 # on a thread PipeWire names data-loop (rt-audit.c lists what it cannot see).
-# daemon_stop checks the whole run; case 16 checks its own windows.
+# daemon_stop checks the whole run; case 17 checks its own windows.
 
 # rt_audit_build DIR: compiles the shim into DIR. Sets RT_AUDIT_SO.
 rt_audit_build() {
@@ -110,7 +110,7 @@ rt_meter_step() {
 }
 
 rt_cases() {
-  note "== 16. real-time safety: every filter type, parameters hammered while audio plays"
+  note "== 17. real-time safety: every filter type, parameters hammered while audio plays"
   local fx gain rnnoise bleep probe since until play meter hammer rc=0 i id cycles min_cycles
   cli node create virtual-source Fx
   cli node create virtual-target FxOut
@@ -140,7 +140,7 @@ rt_cases() {
   # The denoiser reshapes the tone (its pitch filter shifts the phase from
   # frame to frame, and at 44.1 kHz it resamples to 48 kHz and back), so this
   # check skips the 10 ms block checks; per-second levels and silent gaps
-  # still count. Case 16's 0 dB window checks every block with RNNoise off.
+  # still count. Case 17's 0 dB window checks every block with RNNoise off.
   level_check "RNNoise's voice detector runs and takes the tone for speech: FxOut keeps it at -6 dB" \
     capture_level mixyard_fxout fx-rnnoise-speech --rel-tol 0.05 --floor "$M_FLOOR" --no-blocks \
     --expect "$RT_FREQ=$(db_gain -6)"

@@ -589,18 +589,21 @@ impl PipewireManager {
                             // Mixyard: PipeWire may reuse the id for another device.
                             self.owned_device_mutes.remove(id);
                             self.sent_device_mutes.remove(&id);
+                            // An echo still expected from this device would swallow the
+                            // first volume change of the next device with its id.
+                            self.pending_volume_syncs.remove(&id);
                             // Mixyard: PipeWire also reports a device whose ports changed as
                             // removed, while its node and links stay. Unlink it as a revoke or
                             // disarm would, before its grants go.
                             if self.capture_allowed(id)
                                 && let Some(serial) = self.device_nodes.get(&id).map(|n| n.serial)
                             {
-                                let _ = guard!(&mut exit_rx, self.set_mic_consent(id, serial, false), pipewire_exited);
+                                let _ = guard!(&mut exit_rx, self.set_mic_consent(id, serial, "", false), pipewire_exited);
                             }
                             if self.playback_allowed(id)
                                 && let Some(serial) = self.device_nodes.get(&id).map(|n| n.serial)
                             {
-                                let _ = guard!(&mut exit_rx, self.set_output_armed(id, serial, false), pipewire_exited);
+                                let _ = guard!(&mut exit_rx, self.set_output_armed(id, serial, "", false), pipewire_exited);
                             }
                             if let Some(node) = self.device_nodes.remove(&id) {
                                 // Mixyard: consent and arming end with this appearance of the device.

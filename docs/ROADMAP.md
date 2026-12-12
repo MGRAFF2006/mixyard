@@ -64,7 +64,13 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       audio engine starts again (daemon start, audio reset, buffer-size change,
       crash, PipeWire restart) or the device's node goes away (a device that
       comes back has a new `object.serial`; a device whose ports change is
-      unlinked and listed again without its grant). Every link to a real device
+      unlinked and listed again without its grant). A grant or arm names the
+      node id, `object.serial` and `node.name` the client saw, and the daemon
+      refuses it when the serial or the name differs, so a client that missed a
+      PipeWire restart cannot grant a device with another `node.name` that now
+      has the id and serial (#167). Two identical devices whose names PipeWire
+      tells apart only by order (`…analog-stereo`, `…analog-stereo.2`) can
+      still trade places across such a restart. Every link to a real device
       carries the serial its grant was checked against, checked when the link
       is requested and again when PipeWire confirms it (by then PipeWire has
       announced any device that took over a reused id), and a mismatch drops
@@ -120,10 +126,25 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       visible in sound settings.
 - [ ] Access token for the control API, so other local users cannot use it.
 - [ ] Newest PipeWire release added to the audio suite.
-- [ ] Retire the old Linux adapter (`adapters/linux`), the engine C ABI
+- [x] One product command: `mixyard` ([CLI guide](cli.md)). `apply` brings
+      the engine to a Mixyard profile (sources, mixes, sends and outputs map
+      to strips, mixes, sends and targets), `set`, `mute` and `unmute` change
+      it live, `status` reports applied against desired with typed reasons
+      (not running, needs consent, disarmed, missing device, peak above full
+      scale), and `consent`, `arm` and `stop` reach the daemon over its local
+      socket. The profile store's draft is the one desired state; changes
+      made in the web UI show as differences until the next `apply`. Suite
+      case 16 checks that `mixyard set` changes the measured level.
+- [x] Retire the old Linux adapter (`adapters/linux`), the engine C ABI
       (`adapters/engine`), the duplicate web service (`mixyard-web` and
-      `apps/web`), and the leftover Windows/macOS inventory code in the runtime
-      (its helper sources were removed in #148).
+      `apps/web`), and the runtime with its leftover Windows/macOS inventory
+      code. The Tauri desktop prototype (`apps/desktop`) went with them: it
+      only attached to that runtime, and the desktop app comes back on the
+      fork (Toward 1.0).
+- [ ] Complete the third-party license inventory before any binary is
+      published ([#186](https://github.com/MGRAFF2006/mixyard/issues/186));
+      the release workflow refuses a tag until `THIRD_PARTY_NOTICES.md` carries
+      the `<!-- license-inventory: complete -->` marker that change adds.
 - [ ] Installable Linux build and a tagged preview release (tagged by Mathis).
 
 ## Toward 1.0

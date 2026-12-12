@@ -182,7 +182,8 @@ export default {
     onGrantClick: function (device) {
       let name = is_source(this.type) ? "SetMicConsent" : "SetOutputArmed";
       let command = {};
-      command[name] = [device.node_id, device.serial, !device.granted];
+      // The daemon refuses a grant when the device's serial or node name changed since.
+      command[name] = [device.node_id, device.serial, device.name, !device.granted];
       websocket.send_command(command).catch(err => {
         alert("Error: " + err);
       });
