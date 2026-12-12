@@ -1,5 +1,6 @@
 pub extern crate oneshot;
 mod default_device;
+mod foreign;
 mod manager;
 mod registry;
 mod store;
@@ -9,7 +10,7 @@ use anyhow::{Result, anyhow, bail};
 use enum_map::{Enum, EnumMap};
 use log::{info, trace, warn};
 use oneshot::TryRecvError;
-use pipeweaver_shared::{FilterProperty, FilterValue};
+use pipeweaver_shared::{FilterProperty, FilterValue, ForeignLinkReport};
 use std::fmt::Debug;
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -142,6 +143,9 @@ pub enum PipewireReceiver {
     NodeMuteChanged(Ulid, bool),
 
     ManagedLinkDropped(LinkType, LinkType),
+
+    /// Mixyard: the foreign links now, after removing those that closed a loop.
+    ForeignLinks(ForeignLinkReport),
 }
 
 pub struct NamingScheme {
@@ -498,6 +502,9 @@ pub trait FilterHandler: Send + 'static {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeviceNode {
     pub node_id: u32,
+    /// Mixyard: the node's `object.serial`, which PipeWire never reuses while it runs, so a
+    /// device that went away and came back has a new one.
+    pub serial: u32,
     pub node_class: MediaClass,
 
     pub is_usable: bool,

@@ -34,6 +34,9 @@ const ALLOW_DEFAULT_DEVICE_WRITES: bool = false;
 /// How often the main loop services the matrix (frees returned cores,
 /// follows rate changes, retries commands a full ring held back).
 const MATRIX_TICK: Duration = Duration::from_millis(20);
+/// How often the main loop applies the foreign-link rules after the graph changed. A link
+/// that closes a feedback loop through Mixyard is gone within about this long.
+const FOREIGN_LINK_TICK: Duration = Duration::from_millis(50);
 
 pub(crate) struct FilterData {
     pub callback: Box<dyn FilterHandler>,
@@ -140,6 +143,26 @@ impl PipewireManager {
         self.store
             .borrow_mut()
             .create_node(&self.core, properties, listener_store)
+    }
+
+    /// Mixyard: applies the foreign-link rules (`crate::foreign`) on a timer for as long as
+    /// the main loop runs. The timer holds the manager weakly: a strong reference to its
+    /// registry would keep the PipeWire connection, and with it every Mixyard node, alive after
+    /// the engine stops.
+    fn start_foreign_link_timer(this: &Rc<RefCell<Self>>) {
+        let manager = Rc::downgrade(this);
+        let mainloop = this.borrow().mainloop.clone();
+        let timer = mainloop.loop_().add_timer(move |_| {
+            if let Some(manager) = manager.upgrade()
+                && let Ok(manager) = manager.try_borrow()
+                && let Ok(mut store) = manager.store.try_borrow_mut()
+            {
+                store.foreign_links_police(manager.registry.raw());
+            }
+        });
+        timer.update_timer(Some(FOREIGN_LINK_TICK), Some(FOREIGN_LINK_TICK));
+        // Lives as long as the main loop.
+        std::mem::forget(timer);
     }
 
     pub fn create_matrix(&mut self, props: MatrixProperties) -> Result<()> {
@@ -421,6 +444,7 @@ pub fn run_pw_main_loop(
         callback_tx.clone(),
     )));
     PipewireManager::create_core_listener(&manager);
+    PipewireManager::start_foreign_link_timer(&manager);
 
     let receiver_clone = mainloop.clone();
     let _receiver = pw_rx.attach(mainloop.loop_(), {

@@ -51,6 +51,20 @@ What differs from upstream at runtime:
 - **Real devices:** the first-start layout has none; attachments to real
   devices last for one daemon session (an engine reset keeps them, a daemon
   restart drops them); the daemon never changes the default sink or source.
+- **Consent and arming:** an attached microphone is captured only after
+  `mixyard-client consent grant <device>`, and an attached output plays only
+  after `mixyard-client arm <device>` (`<device>` is a node id or `node.name`;
+  the web UI's channel menu has the same switches). Grants are per device and
+  per audio-engine session: an engine start of any kind forgets them, and so
+  does the device's node going away. `consent revoke` and `disarm` unlink at
+  once. The status lists `consented`, `armed` and `serial` per device and,
+  in `attachments`, why each attached device is or is not linked
+  (`Active`, `NeedsConsent`, `Disarmed`, `Missing`, `Unusable`). Links that
+  other programs make to a real device stay theirs.
+- **Foreign links:** a link another program made to a Mixyard node is removed
+  when it closes a feedback loop (rules in the
+  [roadmap](../docs/ROADMAP.md)); other such links stay, and the status
+  reports them in `foreign_links`, with the last removed ones.
 - **Applications:** the daemon does not move application streams. Upstream
   did so by writing each stream's target into PipeWire's `default` metadata,
   which WirePlumber remembers across restarts. Choose a Mixyard device as an

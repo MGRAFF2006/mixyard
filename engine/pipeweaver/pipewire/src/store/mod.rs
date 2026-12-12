@@ -21,6 +21,7 @@
 
 mod defaults;
 mod filters;
+mod foreign;
 mod links;
 mod matrix;
 mod nodes;
@@ -80,6 +81,10 @@ pub(crate) struct Store {
     // These are links found which aren't specifically between managed targets
     unmanaged_links: HashMap<u32, RegistryLink>,
 
+    // Mixyard: every node global, and the state of the foreign-link rules.
+    graph_nodes: HashMap<u32, foreign::GraphNode>,
+    foreign: foreign::ForeignLinkState,
+
     // Usable Nodes are unmanaged device / client nodes with a stereo setup
     usable_client_nodes: Vec<u32>,
 
@@ -117,6 +122,9 @@ impl Store {
             unmanaged_client_nodes: HashMap::new(),
 
             unmanaged_links: HashMap::new(),
+
+            graph_nodes: HashMap::new(),
+            foreign: Default::default(),
 
             pending_link_syncs: vec![],
             pending_device_syncs: HashMap::new(),

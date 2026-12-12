@@ -50,14 +50,28 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
 - [ ] Soak test: 30–60 minutes with bounded xruns and memory.
 - [ ] Source loss gives silence and leaves no nodes or links behind. (Done:
       removing a source leaves the other sources in every mix untouched.)
-- [ ] Microphone consent and output arming, both forgotten on restart. This
-      also closes the detach race in
-      [#153](https://github.com/MGRAFF2006/mixyard/issues/153): a dropped link
-      is recovered only while its strip still lists the device.
-- [ ] Foreign-link policing: links into Mixyard's inputs or from its outputs to
-      real sinks that Mixyard did not create are removed. The old contract in
-      the [`archive/pre-pipeweaver-2026-12-11/main`](https://github.com/MGRAFF2006/mixyard/blob/archive/pre-pipeweaver-2026-12-11/main/docs/linux-preview.md)
-      tag is the starting point.
+- [x] Microphone consent and output arming. An attached real input is
+      captured only after `consent grant`, an attached real output plays only
+      after `arm`; both are per device, held in memory and forgotten when the
+      audio engine starts again (daemon start, audio reset, buffer-size change,
+      crash, PipeWire restart) or the device's node goes away (a device that
+      comes back has a new `object.serial`). Revoking or disarming unlinks at
+      once. A dropped link to a real device is recovered only while the device
+      holds its grant and its strip still lists it, which closes the detach
+      race in [#153](https://github.com/MGRAFF2006/mixyard/issues/153); renaming
+      a virtual output relinks its devices (#153, item 2).
+- [x] Foreign links (links another PipeWire client made that touch a
+      Mixyard node). A foreign link that closes a feedback loop is removed:
+      one whose input node reaches its output node again through the graph's
+      links, counting every node (the matrix included, since a send can be
+      added at any time) as passing audio from any input to any output. Of
+      several foreign links in one loop only the newest (by `object.serial`)
+      goes. An application's playback stream into a Mixyard input, and a
+      Mixyard node into an application's recording stream, are how
+      applications use Mixyard and are left alone. Every other foreign link
+      stays and is reported in the status (`foreign_links`) as into a real
+      sink, from a real source, between Mixyard nodes, or other. Mixyard's own
+      links, matrix links included, are told apart by their PipeWire client.
 - [ ] Moving applications into Mixyard devices from Mixyard's UI, without
       leaving targets that WirePlumber restores after Mixyard restarts.
 - [ ] No Mixyard sink as the fallback default while no other output exists

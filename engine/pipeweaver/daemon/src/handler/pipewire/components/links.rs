@@ -1,3 +1,4 @@
+use crate::handler::pipewire::components::session::SessionGrants;
 use crate::handler::pipewire::manager::PipewireManager;
 use anyhow::{Result, bail};
 use log::warn;
@@ -370,6 +371,17 @@ impl LinkManagementLocal for PipewireManager {
     }
 
     async fn create_link_acked(&self, source: LinkType, target: LinkType) -> Result<bool> {
+        // Mixyard: no link from a real input without consent, nor into a real output that is
+        // not armed, whoever asks (session.rs); this also covers link recovery.
+        let refused = matches!(source, LinkType::UnmanagedNode(node, _) if !self.capture_allowed(node))
+            || matches!(target, LinkType::UnmanagedNode(node, _) if !self.playback_allowed(node));
+        if refused {
+            warn!(
+                "Not linking {source:?} to {target:?}: the device has no consent or is not armed"
+            );
+            return Ok(false);
+        }
+
         let (send, recv) = oneshot::channel();
         let message = PipewireMessage::CreateDeviceLink(source.clone(), target.clone(), send);
         self.pipewire().send_message(message)?;

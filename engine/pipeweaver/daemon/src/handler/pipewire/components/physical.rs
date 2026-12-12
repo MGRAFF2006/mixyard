@@ -1,8 +1,8 @@
-use crate::handler::pipewire::components::filters::FilterManagement;
 use crate::handler::pipewire::components::links::LinkManagement;
 use crate::handler::pipewire::components::mute::MuteManager;
 use crate::handler::pipewire::components::node::NodeManagement;
 use crate::handler::pipewire::components::profile::ProfileManagement;
+use crate::handler::pipewire::components::session::SessionGrants;
 use crate::handler::pipewire::manager::PipewireManager;
 use crate::handler::primary_worker::WorkerMessage;
 use anyhow::{Result, anyhow, bail};
@@ -63,7 +63,7 @@ impl PhysicalDevices for PipewireManager {
         let node_type = self.get_node_type(id).ok_or(err)?;
         if !matches!(
             node_type,
-            NodeType::PhysicalTarget | NodeType::PhysicalSource
+            NodeType::PhysicalTarget | NodeType::PhysicalSource | NodeType::VirtualTarget
         ) {
             bail!("Provided Target is not a Physical Node");
         }
@@ -92,6 +92,17 @@ impl PhysicalDevices for PipewireManager {
                     .ok_or(err)?;
                 node.attached_devices.clone()
             }
+            NodeType::VirtualTarget => {
+                let node = self
+                    .profile
+                    .devices
+                    .targets
+                    .virtual_devices
+                    .iter()
+                    .find(|node| node.description.id == id)
+                    .ok_or(err)?;
+                node.attached_devices.clone()
+            }
             _ => {
                 bail!("Incorrect Node Type");
             }
@@ -100,60 +111,24 @@ impl PhysicalDevices for PipewireManager {
         // While during 'device added' we attempt to fix the profile, we're not going to do that
         // here, as we're iterating over known configuration, so we'll avoid the 'best guess'
         // description checks, the node Names should be valid.
-        match node_type {
-            NodeType::PhysicalSource => {
-                for device in &self.node_list[DeviceType::Source] {
-                    if !device.is_usable {
-                        continue;
-                    }
-
-                    // Try and match this against our node, check by Name first
-                    for paired in &devices {
-                        if let (Some(pair), Some(dev)) = (&paired.name, &device.name)
-                            && pair == dev
-                        {
-                            let node_id = device.node_id;
-                            let src = if let Some(src) = self.bridged_filters.get(&node_id) {
-                                src.1
-                            } else {
-                                let id = self.filter_bridge_create(dev.clone()).await?;
-
-                                // Connect the physical node up to the input filter
-                                self.link_create_unmanaged_to_filter(node_id, id.0).await?;
-
-                                self.bridged_filters.insert(node_id, (id.0, id.1));
-                                id.1
-                            };
-
-                            self.link_create_filter_to_filter(src, id).await?;
-                            // Mixyard: record the use, so that removing this device from
-                            // another node does not destroy the bridge this one still uses.
-                            let before = self.synced_device_mute(node_id);
-                            let users = self.physical_source.entry(id).or_default();
-                            if !users.contains(&node_id) {
-                                users.push(node_id);
-                            }
-                            self.reconcile_device_mute(node_id, before);
-                        }
-                    }
-                }
+        // Mixyard: only devices with consent (inputs) or armed (outputs) are linked; see
+        // session.rs.
+        let device_type = match node_type {
+            NodeType::PhysicalSource => DeviceType::Source,
+            _ => DeviceType::Target,
+        };
+        let matched: Vec<u32> = (self.node_list[device_type].iter())
+            .filter(|device| device.is_usable)
+            .filter(|device| {
+                (devices.iter()).any(|paired| same_node_name(&paired.name, &device.name))
+            })
+            .map(|device| device.node_id)
+            .collect();
+        for node_id in matched {
+            match node_type {
+                NodeType::PhysicalSource => self.capture_link(node_id, id).await?,
+                _ => self.playback_link(id, node_id).await?,
             }
-            NodeType::PhysicalTarget => {
-                for device in &self.node_list[DeviceType::Target] {
-                    if !device.is_usable {
-                        continue;
-                    }
-
-                    // Try and match this against our node, check by Name first
-                    for paired in &devices {
-                        if same_node_name(&paired.name, &device.name) {
-                            self.link_create_filter_to_unmanaged(id, device.node_id)
-                                .await?;
-                        }
-                    }
-                }
-            }
-            _ => {}
         }
 
         Ok(())
@@ -182,31 +157,9 @@ impl PhysicalDevices for PipewireManager {
                     {
                         debug!("Attaching Node {} to {}", node_name, device.description.id);
 
-                        let node_id = node.node_id;
-                        let dest_id = device.description.id;
-                        let src = if let Some(src) = self.bridged_filters.get(&node_id) {
-                            src.1
-                        } else {
-                            let id = self.filter_bridge_create(name.clone()).await?;
-
-                            // Connect the physical node up to the input filter
-                            self.link_create_unmanaged_to_filter(node_id, id.0).await?;
-
-                            self.bridged_filters.insert(node_id, (id.0, id.1));
-
-                            id.1
-                        };
-
-                        self.link_create_filter_to_filter(src, dest_id).await?;
-
-                        // Mixyard: record the use (see connect_for_node), also for a strip
-                        // that has no entry yet.
-                        let before = self.synced_device_mute(node_id);
-                        let users = self.physical_source.entry(dest_id).or_default();
-                        if !users.contains(&node_id) {
-                            users.push(node_id);
-                        }
-                        self.reconcile_device_mute(node_id, before);
+                        // Mixyard: linked only with consent (session.rs).
+                        self.capture_link(node.node_id, device.description.id)
+                            .await?;
 
                         // We'll force upgrade the description regardless, just to ensure the
                         // node is accurately represented
@@ -234,6 +187,9 @@ impl PhysicalDevices for PipewireManager {
                     {
                         // Firstly, attach the Node
                         debug!("Attaching Node {} to {}", node_desc, device.description.id);
+                        if !self.capture_allowed(node.node_id) {
+                            continue 'start;
+                        }
                         self.link_create_unmanaged_to_filter(node.node_id, device.description.id)
                             .await?;
 
@@ -303,8 +259,9 @@ impl PhysicalDevices for PipewireManager {
                             let _ = self.pipewire().send_message(message);
                         }
 
-                        // Got a hit, attach to our filter, and bring it into the tree
-                        self.link_create_filter_to_unmanaged(device.description.id, node.node_id)
+                        // Got a hit, attach to our filter, and bring it into the tree.
+                        // Mixyard: only while the output is armed (session.rs).
+                        self.playback_link(device.description.id, node.node_id)
                             .await?;
 
                         if let Some(devices) = self.physical_target.get_mut(&device.description.id)
@@ -356,7 +313,7 @@ impl PhysicalDevices for PipewireManager {
                             let _ = self.pipewire().send_message(message);
                         }
 
-                        self.link_create_filter_to_unmanaged(device.description.id, node.node_id)
+                        self.playback_link(device.description.id, node.node_id)
                             .await?;
 
                         if let Some(devices) = self.physical_target.get_mut(&device.description.id)
@@ -394,8 +351,9 @@ impl PhysicalDevices for PipewireManager {
                             node.node_id, device.description.id
                         );
 
-                        // Got a hit, attach to our filter, and bring it into the tree
-                        self.link_create_node_to_unmanaged(device.description.id, node.node_id)
+                        // Got a hit, attach to our filter, and bring it into the tree.
+                        // Mixyard: only while the output is armed (session.rs).
+                        self.playback_link(device.description.id, node.node_id)
                             .await?;
 
                         let mut descriptor = dev.clone();
@@ -425,7 +383,7 @@ impl PhysicalDevices for PipewireManager {
                             "Attaching Node {} to {}",
                             device.description.id, node.node_id
                         );
-                        self.link_create_node_to_unmanaged(device.description.id, node.node_id)
+                        self.playback_link(device.description.id, node.node_id)
                             .await?;
 
                         debug!("Updating Profile Node to Name: {:?}", node.name);
@@ -565,32 +523,10 @@ impl PhysicalDevices for PipewireManager {
                 }
 
                 device.attached_devices.push(new_node.clone());
-                let pw_node = self.locate_node(new_node);
-                if let Some(node) = pw_node {
-                    let node_id = node.node_id;
-
-                    let src = if let Some(src) = self.bridged_filters.get(&node_id) {
-                        src.1
-                    } else {
-                        let name = node.name.as_deref().unwrap_or("Unknown");
-                        let id = self.filter_bridge_create(String::from(name)).await?;
-
-                        // Connect the physical node up to the input filter
-                        self.link_create_unmanaged_to_filter(node_id, id.0).await?;
-
-                        self.bridged_filters.insert(node_id, (id.0, id.1));
-
-                        id.1
-                    };
-
-                    self.link_create_filter_to_filter(src, id).await?;
-                    // Mixyard: record the use (see connect_for_node).
-                    let before = self.synced_device_mute(node_id);
-                    let users = self.physical_source.entry(id).or_default();
-                    if !users.contains(&node_id) {
-                        users.push(node_id);
-                    }
-                    self.reconcile_device_mute(node_id, before);
+                // Mixyard: the attachment is recorded; audio flows only with consent.
+                let pw_node = self.locate_node(new_node).map(|node| node.node_id);
+                if let Some(node_id) = pw_node {
+                    self.capture_link(node_id, id).await?;
                 }
             }
             NodeType::PhysicalTarget => {
@@ -631,10 +567,10 @@ impl PhysicalDevices for PipewireManager {
                     let _ = self.pipewire().send_message(message);
                 }
 
-                let pw_node = self.locate_node(new_node);
-                if let Some(node) = pw_node {
-                    self.link_create_filter_to_unmanaged(id, node.node_id)
-                        .await?;
+                // Mixyard: the attachment is recorded; audio flows only while armed.
+                let pw_node = self.locate_node(new_node).map(|node| node.node_id);
+                if let Some(node_id) = pw_node {
+                    self.playback_link(id, node_id).await?;
                 }
             }
             NodeType::VirtualTarget => {
@@ -650,9 +586,9 @@ impl PhysicalDevices for PipewireManager {
                 }
 
                 device.attached_devices.push(new_node.clone());
-                let pw_node = self.locate_node(new_node);
-                if let Some(node) = pw_node {
-                    self.link_create_node_to_unmanaged(id, node.node_id).await?;
+                let pw_node = self.locate_node(new_node).map(|node| node.node_id);
+                if let Some(node_id) = pw_node {
+                    self.playback_link(id, node_id).await?;
                 }
             }
             _ => bail!("Node is not a Physical Node"),
@@ -675,32 +611,10 @@ impl PhysicalDevices for PipewireManager {
                 let descriptor = device.attached_devices.remove(vec_index);
 
                 // Attempt to locate this node in our list
-                let pw_node = self.locate_node(descriptor);
-                if let Some(node) = pw_node {
-                    let node_id = node.node_id;
-                    if let Some((_, output)) = self.bridged_filters.get(&node_id) {
-                        // Detach the output from our pass-through filter
-                        self.link_remove_filter_to_filter(*output, id).await?;
-
-                        // Ok, we need to remove the internal tracking of the mapping
-                        let before = self.synced_device_mute(node_id);
-                        if let Some(src) = self.physical_source.get_mut(&id) {
-                            src.retain(|id| *id != node_id);
-                        }
-                        self.reconcile_device_mute(node_id, before);
-
-                        // And finally, check whether this node is attached anywhere else
-                        if !self
-                            .physical_source
-                            .values()
-                            .flatten()
-                            .any(|&i| i == node_id)
-                            && let Some((input, output)) = self.bridged_filters.remove(&node_id)
-                        {
-                            self.filter_remove(input).await?;
-                            self.filter_remove(output).await?;
-                        }
-                    }
+                let pw_node = self.locate_node(descriptor).map(|node| node.node_id);
+                if let Some(node_id) = pw_node {
+                    // Unlinks it from this strip, and drops the bridge once no strip uses it.
+                    self.capture_unlink(node_id, id).await?;
                 }
             }
             NodeType::PhysicalTarget => {
@@ -712,16 +626,15 @@ impl PhysicalDevices for PipewireManager {
                 let descriptor = device.attached_devices.remove(vec_index);
 
                 // Attempt to locate this node in our list
-                let pw_node = self.locate_node(descriptor);
-                if let Some(node) = pw_node {
-                    let node_id = node.node_id;
+                let pw_node = self.locate_node(descriptor).map(|node| node.node_id);
+                if let Some(node_id) = pw_node {
                     // Mixyard: stop tracking the device for this strip too, so a strip
                     // that syncs volume and mute with its devices no longer controls one
                     // it has let go (upstream kept it in the list).
                     if let Some(devices) = self.physical_target.get_mut(&id) {
                         devices.retain(|device| *device != node_id);
                     }
-                    self.link_remove_filter_to_unmanaged(id, node_id).await?;
+                    self.playback_unlink(id, node_id).await?;
                 }
             }
             NodeType::VirtualTarget => {
@@ -733,9 +646,9 @@ impl PhysicalDevices for PipewireManager {
                 let descriptor = device.attached_devices.remove(vec_index);
 
                 // Attempt to locate this node in our list
-                let pw_node = self.locate_node(descriptor);
-                if let Some(node) = pw_node {
-                    self.link_remove_node_to_unmanaged(id, node.node_id).await?;
+                let pw_node = self.locate_node(descriptor).map(|node| node.node_id);
+                if let Some(node_id) = pw_node {
+                    self.playback_unlink(id, node_id).await?;
                 }
             }
             _ => bail!("Node is not a Physical Node"),

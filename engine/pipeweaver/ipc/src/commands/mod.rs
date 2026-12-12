@@ -3,7 +3,7 @@ use json_patch::Patch;
 use pipeweaver_profile::{Filter, Profile};
 use pipeweaver_shared::{
     AppDefinition, AppTarget, Colour, DeviceType, FilterConfig, FilterValue, FilterValueSet,
-    MuteState, MuteTarget, NodeType, OrderGroup, PortDirection, Quantum,
+    ForeignLinkReport, MuteState, MuteTarget, NodeType, OrderGroup, PortDirection, Quantum,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -95,6 +95,13 @@ pub enum APICommand {
 
     RemovePhysicalNode(Ulid, usize),
 
+    /// Mixyard: microphone consent for a real input, for this engine session.
+    /// Node id, the `serial` its status shows, granted. Granting fails when the serial no longer
+    /// matches (the device changed); revoking always unlinks it.
+    SetMicConsent(u32, u32, bool),
+    /// Mixyard: arm or disarm a real output, like `SetMicConsent`.
+    SetOutputArmed(u32, u32, bool),
+
     // Used for Application Routing
     SetApplicationRoute(AppDefinition, Ulid),
     ClearApplicationRoute(AppDefinition),
@@ -161,6 +168,27 @@ pub struct AudioConfiguration {
     pub defaults_id: EnumMap<DeviceType, Option<Ulid>>,
 
     pub applications: EnumMap<DeviceType, HashMap<String, HashMap<String, Vec<Application>>>>,
+
+    /// Mixyard: for each physical source, physical target and virtual target strip, the state of
+    /// each attached device, in the order of its `attached_devices`.
+    pub attachments: HashMap<Ulid, Vec<AttachmentState>>,
+    /// Mixyard: links other programs made to Mixyard's nodes (see the engine README).
+    pub foreign_links: ForeignLinkReport,
+}
+
+/// Mixyard: whether an attached device is linked, and if not, why.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub enum AttachmentState {
+    /// Linked: audio flows.
+    Active,
+    /// An input without microphone consent in this engine session.
+    NeedsConsent,
+    /// An output that is not armed in this engine session.
+    Disarmed,
+    /// No device with this node name is present.
+    Missing,
+    /// The device is present but PipeWire cannot use it (for example, no usable ports).
+    Unusable,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -193,6 +221,12 @@ pub struct PhysicalDevice {
     pub id: Ulid,
 
     pub node_id: u32,
+    /// Mixyard: the node's `object.serial`. A device that went away and came back has a new one.
+    pub serial: u32,
+    /// Mixyard: an input with microphone consent in this engine session.
+    pub consented: bool,
+    /// Mixyard: an output armed in this engine session.
+    pub armed: bool,
     pub name: Option<String>,
     pub description: Option<String>,
     pub is_usable: bool,

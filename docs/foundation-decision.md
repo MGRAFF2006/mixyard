@@ -174,8 +174,10 @@ before the matrix, so the latency case measures from the source node.
   with no real devices, forgets attachments to real devices when the daemon
   restarts, never writes the default sink or source, and does not move
   application streams (users pick a Mixyard device in their system's sound
-  settings). Consent, arming and foreign-link
-  policing follow in separate PRs.
+  settings). It also captures an attached microphone only with consent, plays
+  into an attached output only while it is armed (both per engine session),
+  and removes foreign links that close a feedback loop (see the
+  [roadmap](ROADMAP.md)).
 - **WirePlumber can use a Mixyard sink as the default** while no other sink
   exists (accepted for 0.1). Mixyard never writes or configures a default, its
   nodes have the lowest priority, and a real sink takes over again when it

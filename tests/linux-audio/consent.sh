@@ -1,0 +1,332 @@
+# Microphone consent, output arming and foreign links (cases 12-14), for run.sh.
+#
+# Expects from run.sh, lib.sh and matrix.sh: RATE, SECONDS_PER_CAPTURE, CAPTURE_FRAMES, CASE_OUT,
+# BIN, API, cli, status_json, pw_id, pw_serial, recreated, capture_level, record_start,
+# record_stop, record_frames, play_into, wait_node, check, level_check, expect_fail, pwh_ok,
+# pwh_quiet, db_gain, m_stop_players, M_TOL, M_FREQ_alpha, and from session.sh
+# fake_hw_source_create / fake_hw_source_unplug.
+#
+# The oracles are the graph (pw-dump) and the audio: exact zeros where nothing may arrive, and
+# where the microphone must arrive, an exact copy of its index-coded signal. The daemon's status
+# is checked only for what it reports, never as proof that audio flows or not.
+
+# How long a revoke or disarm may take to end the audio (the daemon's own work is milliseconds).
+C_DEADLINE_MS=1000
+C_DEADLINE_FRAMES=$((RATE * C_DEADLINE_MS / 1000))
+C_FRAMES=$((SECONDS_PER_CAPTURE * RATE))
+
+# c_link_ids FROM TO: ids of the links between two nodes, each named by node.name or, with a
+# "desc:" prefix, by node.description (strip filters share their node.name).
+c_link_ids() {
+  pwh dump | python3 -c '
+import json, sys
+dump = json.load(sys.stdin)
+def match(o, key):
+    p = (o.get("info") or {}).get("props") or {}
+    return p.get("node.description") == key[5:] if key.startswith("desc:") else p.get("node.name") == key
+nodes = {o["id"]: o for o in dump if o.get("type") == "PipeWire:Interface:Node"}
+src = {i for i, o in nodes.items() if match(o, sys.argv[1])}
+dst = {i for i, o in nodes.items() if match(o, sys.argv[2])}
+ids = [o["id"] for o in dump if o.get("type") == "PipeWire:Interface:Link"
+       and o["info"].get("output-node-id") in src and o["info"].get("input-node-id") in dst]
+print(" ".join(map(str, ids)))' "$1" "$2"
+}
+
+# c_attachment STRIP INDEX STATE: the daemon reports STATE for attachment INDEX of STRIP.
+c_attachment() {
+  status_json | python3 -c '
+import json, sys
+audio = json.load(sys.stdin)["audio"]
+strip, index, want = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+devs = audio["profile"]["devices"]
+ids = [x["description"]["id"] for side in ("sources", "targets") for kind in ("physical_devices", "virtual_devices")
+       for x in devs[side][kind] if x["description"]["name"] == strip]
+got = audio["attachments"].get(ids[0], []) if ids else []
+print(f"{strip}[{index}]: {got}", file=sys.stderr)
+sys.exit(not (index < len(got) and got[index] == want))' "$1" "$2" "$3"
+}
+
+# c_device_flag KIND NAME FIELD VALUE: the status device list shows FIELD (consented or armed).
+c_device_flag() {
+  status_json | python3 -c '
+import json, sys
+kind, name, field, want = sys.argv[1:5]
+devs = [d for d in json.load(sys.stdin)["audio"]["devices"][kind] if d["name"] == name]
+print(f"{name}: {[(d[field], d["serial"]) for d in devs]}", file=sys.stderr)
+sys.exit(not (len(devs) == 1 and str(devs[0][field]).lower() == want))' "$1" "$2" "$3" "$4"
+}
+
+# c_foreign FIELD FROM TO [KIND]: status foreign_links.FIELD (links or removed) has a FROM -> TO
+# entry (of KIND); with KIND "-", none.
+c_foreign() {
+  status_json | python3 -c '
+import json, sys
+field, src, dst = sys.argv[1:4]
+kind = sys.argv[4] if len(sys.argv) > 4 else None
+report = json.load(sys.stdin)["audio"]["foreign_links"]
+found = [x for x in report[field] if x["from_name"] == src and x["to_name"] == dst]
+print(json.dumps(report), file=sys.stderr)
+if kind == "-":
+    sys.exit(bool(found))
+sys.exit(not found or (kind is not None and any(x["kind"] != kind for x in found)))' "$@"
+}
+
+# c_listed KIND NAME: waits (up to 10 s) until the daemon lists a usable device NAME of KIND.
+c_listed() {
+  local _
+  for _ in $(seq 50); do
+    status_json | python3 -c '
+import json, sys
+devs = json.load(sys.stdin)["audio"]["devices"][sys.argv[1]]
+sys.exit(not any(d["name"] == sys.argv[2] and d["is_usable"] for d in devs))' "$1" "$2" && return 0
+    sleep 0.2
+  done
+  echo "the daemon does not list $1 $2" >&2
+  return 1
+}
+
+# c_mic_copy LABEL: Ctap carries the microphone, as an exact copy of its signal.
+c_mic_copy() {
+  record_frames mixyard_ctap "$CASE_OUT/$1.wav" "$CAPTURE_FRAMES" --monitor || return 1
+  # The signal repeats every 32768 frames, so this covers any phase of the running mic.
+  pwh gen "$CASE_OUT/mic-expected.wav" --signal mic --seconds $((SECONDS_PER_CAPTURE + 2)) --rate "$RATE" > /dev/null
+  pwh_ok "compare-$1" compare --expected "$CASE_OUT/mic-expected.wav" --captured "$CASE_OUT/$1.wav" \
+    --max-offset 32768 --min-frames "$C_FRAMES"
+}
+
+# c_silent NODE LABEL: NODE's monitor is exact zeros for a whole capture.
+c_silent() {
+  record_frames "$1" "$CASE_OUT/$2.wav" "$CAPTURE_FRAMES" --monitor || return 1
+  pwh_ok "silence-$2" silence --captured "$CASE_OUT/$2.wav" --min-frames "$C_FRAMES"
+}
+
+# c_unlinked_within FROM TO: no link FROM -> TO (either may be empty for "any") within the deadline,
+# measured from C_T0 (ms).
+c_unlinked_within() {
+  local args=() elapsed
+  [ -n "$1" ] && args+=(--from "$1")
+  [ -n "$2" ] && args+=(--to "$2")
+  while :; do
+    pwh links "${args[@]}" --expect-count 0 > "$CASE_OUT/unlinked-within.json" 2> /dev/null && break
+    elapsed=$(($(date +%s%3N) - C_T0))
+    [ "$elapsed" -le "$C_DEADLINE_MS" ] || { cat "$CASE_OUT/unlinked-within.json" >&2; return 1; }
+    sleep 0.05
+  done
+  note "unlinked after $(($(date +%s%3N) - C_T0)) ms"
+}
+
+# c_wav_frames WAV: frames recorded so far (Float32 stereo after a 56-byte header, as in matrix.sh).
+c_wav_frames() { echo $((($(stat -c %s "$1") - 56) / 8)); }
+
+# c_race SOURCE TARGET COMMAND...: drops the managed link SOURCE -> TARGET from outside while the
+# daemon is busy with another command, then sends COMMAND, so that the daemon handles COMMAND
+# before its queued recovery of the dropped link (#153).
+c_race() {
+  local ids busy name=Busy$RANDOM rc=0 id
+  ids=$(c_link_ids "$1" "$2")
+  [ -n "$ids" ] || { echo "no link from $1 to $2" >&2; return 1; }
+  shift 2
+  "$BIN/mixyard-client" node create virtual-source "$name" >> "$CASE_OUT/client.log" 2>&1 &
+  busy=$!
+  for id in $ids; do pw-cli destroy "$id" > /dev/null || rc=1; done
+  "$BIN/mixyard-client" "$@" >> "$CASE_OUT/client.log" 2>&1 || rc=1
+  wait "$busy" || rc=1
+  # The recovery waits 100 ms; leave it time to act if it would.
+  sleep 1.5
+  "$BIN/mixyard-client" node edit "$name" remove >> "$CASE_OUT/client.log" 2>&1 || rc=1
+  return $rc
+}
+
+c_new_serial() { [ "$(pw_serial ci_hw_source)" != "$1" ]; }
+c_both_linked() {
+  pwh links --to ci_hw_sink --from-owned --min-count 2 > /dev/null &&
+    pwh links --from ci_hw_source --min-count 2 > /dev/null
+}
+c_no_app_reports() {
+  status_json | python3 -c '
+import json, sys
+r = json.load(sys.stdin)["audio"]["foreign_links"]["links"]
+sys.exit(any((x["from_name"] or "").startswith("harness.") for x in r))'
+}
+
+consent_cases() {
+  note "== 12. microphone consent: nothing captured before consent, revoked within ${C_DEADLINE_MS} ms"
+  cli node create physical-source Cmic
+  cli node create virtual-target Ctap
+  wait_node mixyard_ctap > /dev/null || fail "mixyard_ctap did not appear"
+  cli mix add-send Cmic Ctap 0
+  cli node edit Cmic attach-physical-node "$(pw_id ci_hw_source)"
+  sleep 0.5
+  check "attached without consent: nothing is linked from ci_hw_source" \
+    pwh_ok c-no-consent links --from ci_hw_source --expect-count 0
+  check "and no capture bridge exists" \
+    pwh_ok c-no-bridge nodes --prop node.name=mixyard.bridge-get.ci_hw_source --expect-count 0
+  check "attached without consent: Ctap is exact silence" c_silent mixyard_ctap c-before-consent
+  check "status: the attachment needs consent" c_attachment Cmic 0 NeedsConsent
+  check "status: ci_hw_source has no consent" c_device_flag Source ci_hw_source consented false
+  cli consent grant ci_hw_source
+  sleep 0.5
+  check "consent captures ci_hw_source" pwh_ok c-consent links --from ci_hw_source --min-count 2
+  check "with consent, Ctap is an exact copy of the microphone" c_mic_copy c-consent
+  check "status: the attachment is active" c_attachment Cmic 0 Active
+  check "status: ci_hw_source has consent" c_device_flag Source ci_hw_source consented true
+
+  # Revoke while recording: exact zeros from the deadline on.
+  record_start mixyard_ctap "$CASE_OUT/c-revoke.wav" --monitor
+  sleep 1
+  local at
+  at=$(c_wav_frames "$CASE_OUT/c-revoke.wav")
+  C_T0=$(date +%s%3N)
+  cli consent revoke ci_hw_source
+  check "revoking unlinks ci_hw_source within ${C_DEADLINE_MS} ms" c_unlinked_within ci_hw_source ""
+  record_stop "$CAPTURE_FRAMES"
+  expect_fail "Ctap carried the microphone before the revoke" \
+    pwh_quiet c-revoke-before silence --captured "$CASE_OUT/c-revoke.wav" --min-frames 1
+  check "Ctap is exact silence from ${C_DEADLINE_MS} ms after the revoke" \
+    pwh_ok c-revoke-after silence --captured "$CASE_OUT/c-revoke.wav" \
+    --from-frame $((at + C_DEADLINE_FRAMES)) --min-frames "$RATE"
+  check "and the capture bridge is gone" \
+    pwh_ok c-revoke-bridge nodes --prop node.name=mixyard.bridge-get.ci_hw_source --expect-count 0
+
+  # A device that comes back is a new device: its consent is gone.
+  cli consent grant ci_hw_source
+  sleep 0.5
+  check "consent captures ci_hw_source again" pwh_ok c-regrant links --from ci_hw_source --min-count 2
+  local old_serial
+  old_serial=$(pw_serial ci_hw_source)
+  fake_hw_source_unplug
+  for _ in $(seq 50); do pwh_quiet c-mic-gone nodes --prop node.name=ci_hw_source --expect-count 0 && break; sleep 0.1; done
+  fake_hw_source_create
+  wait_node ci_hw_source > /dev/null || fail "ci_hw_source did not come back"
+  c_listed Source ci_hw_source || fail "the daemon did not list ci_hw_source again"
+  check "the microphone came back as a new node" c_new_serial "$old_serial"
+  sleep 1
+  check "after the device changed, nothing is linked from ci_hw_source" \
+    pwh_ok c-changed links --from ci_hw_source --expect-count 0
+  check "after the device changed, Ctap is exact silence" c_silent mixyard_ctap c-changed
+  check "status: the attachment needs consent again" c_attachment Cmic 0 NeedsConsent
+  curl -s -X POST -H 'Content-Type: application/json' \
+    --data "{\"Pipewire\":{\"SetMicConsent\":[$(pw_id ci_hw_source),$old_serial,true]}}" \
+    "$API/api/command" > "$CASE_OUT/c-stale-grant.json"
+  check "granting with the old device's serial is refused" grep -q 'changed since it was listed' "$CASE_OUT/c-stale-grant.json"
+  check "and links nothing" pwh_ok c-stale links --from ci_hw_source --expect-count 0
+  cli consent grant ci_hw_source
+  sleep 0.5
+  check "consent for the new device captures it" c_mic_copy c-new-device
+
+  # #153: a detach handled before the queued recovery of a dropped link must win. The
+  # microphone feeds Cmic and Cmic2 through one bridge, so the bridge stays when Cmic2 lets go.
+  cli node create physical-source Cmic2
+  cli node create virtual-target Ctap2
+  wait_node mixyard_ctap2 > /dev/null || fail "mixyard_ctap2 did not appear"
+  cli mix add-send Cmic2 Ctap2 0
+  cli node edit Cmic2 attach-physical-node "$(pw_id ci_hw_source)"
+  sleep 0.5
+  check "the bridge feeds Cmic and Cmic2" pwh_ok c-bridge-two links --from mixyard.bridge-get.ci_hw_source --expect-count 4
+  check "a drop and a detach at once" \
+    c_race mixyard.bridge-get.ci_hw_source desc:mixyard/cmic2 node edit Cmic2 remove-physical-node 0
+  check "the detached strip was not linked again" \
+    pwh_ok c-race-detach links --from mixyard.bridge-get.ci_hw_source --expect-count 2
+  check "Ctap2 is exact silence" c_silent mixyard_ctap2 c-race-detach
+  check "Cmic keeps the microphone" c_mic_copy c-race-keep
+  cli node edit Cmic2 remove
+  cli node edit Ctap2 remove
+
+  note "== 13. output arming: a real output plays only while armed"
+  cli node create physical-target Cspk
+  cli mix add-send Alpha Cspk -6
+  cli node edit Cspk attach-physical-node "$(pw_id ci_hw_sink)"
+  sleep 0.5
+  check "attached but disarmed: nothing is linked into ci_hw_sink" \
+    pwh_ok a-disarmed links --to ci_hw_sink --expect-count 0
+  check "attached but disarmed: ci_hw_sink gets exact silence" c_silent ci_hw_sink a-disarmed
+  check "status: the attachment is disarmed" c_attachment Cspk 0 Disarmed
+  cli arm ci_hw_sink
+  sleep 0.5
+  check "arming links Cspk into ci_hw_sink" pwh_ok a-armed links --to ci_hw_sink --from-owned --min-count 2
+  level_check "armed ci_hw_sink plays Alpha at -6 dB" \
+    capture_level ci_hw_sink a-armed --rel-tol "$M_TOL" --expect "$M_FREQ_alpha=$(db_gain -6)"
+  check "status: ci_hw_sink is armed" c_device_flag Target ci_hw_sink armed true
+
+  record_start ci_hw_sink "$CASE_OUT/a-disarm.wav" --monitor
+  sleep 1
+  at=$(c_wav_frames "$CASE_OUT/a-disarm.wav")
+  C_T0=$(date +%s%3N)
+  cli disarm ci_hw_sink
+  check "disarming unlinks ci_hw_sink within ${C_DEADLINE_MS} ms" c_unlinked_within "" ci_hw_sink
+  record_stop "$CAPTURE_FRAMES"
+  expect_fail "ci_hw_sink played before the disarm" \
+    pwh_quiet a-disarm-before silence --captured "$CASE_OUT/a-disarm.wav" --min-frames 1
+  check "ci_hw_sink gets exact silence from ${C_DEADLINE_MS} ms after the disarm" \
+    pwh_ok a-disarm-after silence --captured "$CASE_OUT/a-disarm.wav" \
+    --from-frame $((at + C_DEADLINE_FRAMES)) --min-frames "$RATE"
+
+  # #153: a disarm handled before the queued recovery of a dropped link must win.
+  cli arm ci_hw_sink
+  sleep 0.5
+  check "armed again" pwh_ok a-rearmed links --to ci_hw_sink --from-owned --min-count 2
+  check "a drop and a disarm at once" c_race desc:mixyard/cspk ci_hw_sink disarm ci_hw_sink
+  check "the disarmed output was not linked again" pwh_ok a-race links --to ci_hw_sink --expect-count 0
+  check "ci_hw_sink gets exact silence" c_silent ci_hw_sink a-race
+
+  # An output that comes back is a new device: it is disarmed.
+  pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=ci_hw_out2
+    node.description=\"CI Hardware Output 2\" media.class=Audio/Sink audio.position=[FL FR] object.linger=true }" > /dev/null
+  wait_node ci_hw_out2 > /dev/null || fail "ci_hw_out2 did not appear"
+  c_listed Target ci_hw_out2 || fail "the daemon did not list ci_hw_out2"
+  cli node edit Cspk attach-physical-node "$(pw_id ci_hw_out2)"
+  cli arm ci_hw_out2
+  sleep 0.5
+  check "armed ci_hw_out2 is linked" pwh_ok a-out2 links --to ci_hw_out2 --from-owned --min-count 2
+  pw-cli destroy "$(pw_id ci_hw_out2)" > /dev/null
+  for _ in $(seq 50); do pwh_quiet a-out2-gone nodes --prop node.name=ci_hw_out2 --expect-count 0 && break; sleep 0.1; done
+  pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=ci_hw_out2
+    node.description=\"CI Hardware Output 2\" media.class=Audio/Sink audio.position=[FL FR] object.linger=true }" > /dev/null
+  wait_node ci_hw_out2 > /dev/null || fail "ci_hw_out2 did not come back"
+  c_listed Target ci_hw_out2 || fail "the daemon did not list ci_hw_out2 again"
+  sleep 1
+  check "the output that came back is disarmed" pwh_ok a-out2-back links --to ci_hw_out2 --expect-count 0
+  check "status: its attachment is disarmed" c_attachment Cspk 1 Disarmed
+  pw-cli destroy "$(pw_id ci_hw_out2)" > /dev/null
+
+  # An engine restart forgets consent and arming. (A daemon restart forgets the attachments
+  # themselves; see case 10.)
+  cli arm ci_hw_sink
+  sleep 0.5
+  check "ci_hw_sink and ci_hw_source are linked before the reset" c_both_linked
+  ALPHA_SERIAL=$(pw_serial mixyard_alpha)
+  [ -n "$ALPHA_SERIAL" ] || fail "no object.serial for mixyard_alpha before the consent reset"
+  curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio-consent.json"
+  check "engine reset recreates mixyard_alpha" recreated
+  wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the consent reset"
+  sleep 1
+  check "after the reset nothing is linked from ci_hw_source" pwh_ok r-mic links --from ci_hw_source --expect-count 0
+  check "after the reset nothing is linked into ci_hw_sink" pwh_ok r-sink links --to ci_hw_sink --expect-count 0
+  check "status after the reset: the microphone needs consent" c_attachment Cmic 0 NeedsConsent
+  check "status after the reset: the output is disarmed" c_attachment Cspk 0 Disarmed
+  cli node edit Cmic remove
+  cli node edit Cspk remove
+  # The reset built a new matrix; the players' links went with the old nodes.
+  m_stop_players
+  for src in alpha bravo delta; do
+    play_into "mixyard_$src" "$CASE_OUT/tone-$src.wav"
+    eval "M_PLAY_$src=\$PLAY_PID"
+  done
+
+  note "== 14. foreign links: a feedback loop is broken, a deliberate link is reported"
+  # Mon carries Alpha at 0 dB; Mon's monitor into Alpha closes a loop through the matrix.
+  pwh_ok f-loop-link link mixyard_mon mixyard_alpha --monitor || fail "could not link mixyard_mon -> mixyard_alpha"
+  C_T0=$(date +%s%3N)
+  check "the loop link is removed within ${C_DEADLINE_MS} ms" c_unlinked_within mixyard_mon mixyard_alpha
+  check "status lists the removed loop link" c_foreign removed mixyard_mon mixyard_alpha Loop
+  # A deliberate link that makes no loop: the microphone straight into Bravo (it bypasses consent,
+  # which governs only what Mixyard links itself; it is reported).
+  pwh_ok f-mic-link link ci_hw_source mixyard_bravo || fail "could not link ci_hw_source -> mixyard_bravo"
+  sleep 1
+  check "the deliberate link stays" pwh_ok f-mic-stays links --from ci_hw_source --to mixyard_bravo --expect-count 2
+  check "status reports it as a link from a real source" c_foreign links ci_hw_source mixyard_bravo FromSource
+  check "applications playing into Mixyard are not reported" c_no_app_reports
+  pwh_ok f-mic-unlink unlink ci_hw_source mixyard_bravo || fail "could not unlink ci_hw_source -> mixyard_bravo"
+  sleep 0.5
+  check "once gone, it is no longer reported" c_foreign links ci_hw_source mixyard_bravo -
+}
