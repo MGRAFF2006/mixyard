@@ -7,6 +7,11 @@ use rt_ring::{Consumer, Producer};
 // (4096 frames), otherwise we cannot populate fast enough for the read rate.
 pub const BRIDGE_BUFFER_SIZE: usize = 8192;
 
+// Mixyard: every channel's ring takes and gives the same number of samples each cycle, so the
+// channels stay aligned. A port that is not linked yet hands over an empty buffer; without this,
+// a channel whose link came up a cycle later stayed that far behind for the bridge's life (#165).
+const SILENCE: [f32; 1024] = [0.0; 1024];
+
 // Capture Side, should be linked to the physical device
 pub struct BridgeCaptureFilter {
     producers: Vec<Producer>, // one per channel
@@ -30,11 +35,16 @@ impl FilterHandler for BridgeCaptureFilter {
     }
 
     fn process_samples(&mut self, inputs: Vec<&mut [f32]>, _outputs: Vec<&mut [f32]>) {
-        for (i, input) in inputs.iter().enumerate() {
-            if input.is_empty() {
-                continue;
+        // Mixyard: a channel with no samples this cycle gets silence of the cycle's length.
+        let frames = inputs.iter().map(|input| input.len()).max().unwrap_or(0);
+        for (producer, input) in self.producers.iter().zip(&inputs) {
+            producer.push_slice(input);
+            let mut missing = frames - input.len();
+            while missing > 0 {
+                let chunk = missing.min(SILENCE.len());
+                producer.push_slice(&SILENCE[..chunk]);
+                missing -= chunk;
             }
-            self.producers[i].push_slice(input);
         }
     }
 }
@@ -42,11 +52,16 @@ impl FilterHandler for BridgeCaptureFilter {
 // Playback side, should be linked to the pipeweaver node tree
 pub struct BridgePlaybackFilter {
     consumers: Vec<Consumer>, // one per channel
+    // Mixyard: where samples for a port that is not linked yet are popped and dropped.
+    discard: Vec<f32>,
 }
 
 impl BridgePlaybackFilter {
     pub fn new(consumers: Vec<Consumer>) -> Self {
-        Self { consumers }
+        Self {
+            consumers,
+            discard: vec![0.0; BRIDGE_BUFFER_SIZE],
+        }
     }
 }
 
@@ -62,11 +77,124 @@ impl FilterHandler for BridgePlaybackFilter {
     }
 
     fn process_samples(&mut self, _inputs: Vec<&mut [f32]>, mut outputs: Vec<&mut [f32]>) {
-        for (i, output) in outputs.iter_mut().enumerate() {
-            if output.is_empty() {
-                continue;
-            }
-            let _ = self.consumers[i].pop_slice(output);
+        // Mixyard: take the same number of samples from every channel (what all of them hold, up
+        // to the cycle's length). A port with no buffer drops its share; a short ring plays
+        // silence after its samples instead of what the buffer held before.
+        let frames = outputs.iter().map(|output| output.len()).max().unwrap_or(0);
+        if frames == 0 {
+            return;
         }
+        let held = self
+            .consumers
+            .iter()
+            .take(outputs.len())
+            .map(|consumer| consumer.available())
+            .min()
+            .unwrap_or(0);
+        // Keep at most one cycle in reserve. What the capture side pushed before these outputs
+        // were linked would otherwise stay as latency, up to the ring's length, and a ring kept
+        // nearly full skips ahead whenever the writer laps the reader.
+        let backlog = held.saturating_sub(2 * frames);
+        let ready = (held - backlog).min(frames);
+        for (consumer, output) in self.consumers.iter().zip(outputs.iter_mut()) {
+            discard(consumer, &mut self.discard, backlog);
+            let fits = ready.min(output.len());
+            let played = consumer.pop_slice(&mut output[..fits]);
+            output[played..].fill(0.0);
+            discard(consumer, &mut self.discard, ready - fits);
+        }
+    }
+}
+
+fn discard(consumer: &Consumer, scratch: &mut [f32], mut count: usize) {
+    while count > 0 {
+        let chunk = count.min(scratch.len());
+        let popped = consumer.pop_slice(&mut scratch[..chunk]);
+        if popped == 0 {
+            break;
+        }
+        count -= popped;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rings() -> (Vec<Producer>, Vec<Consumer>) {
+        (0..2).map(|_| rt_ring::new(64)).unzip()
+    }
+
+    fn drain(consumer: &Consumer) -> Vec<f32> {
+        std::iter::from_fn(|| consumer.pop()).collect()
+    }
+
+    #[test]
+    fn a_channel_linked_a_cycle_later_stays_aligned() {
+        let (producers, consumers) = rings();
+        let mut capture = BridgeCaptureFilter::new(producers);
+        let mut left = [1.0, 2.0, 3.0, 4.0];
+        let mut right: [f32; 0] = [];
+        capture.process_samples(vec![&mut left, &mut right], vec![]);
+        let mut left = [5.0, 6.0, 7.0, 8.0];
+        let mut right = [5.0, 6.0, 7.0, 8.0];
+        capture.process_samples(vec![&mut left, &mut right], vec![]);
+
+        assert_eq!(
+            drain(&consumers[0]),
+            [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+        );
+        assert_eq!(
+            drain(&consumers[1]),
+            [0.0, 0.0, 0.0, 0.0, 5.0, 6.0, 7.0, 8.0]
+        );
+    }
+
+    #[test]
+    fn an_output_linked_a_cycle_later_stays_aligned() {
+        let (producers, consumers) = rings();
+        for producer in &producers {
+            producer.push_slice(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+        }
+        let mut playback = BridgePlaybackFilter::new(consumers);
+        let mut left = [0.0; 4];
+        let mut right: [f32; 0] = [];
+        playback.process_samples(vec![], vec![&mut left, &mut right]);
+        assert_eq!(left, [1.0, 2.0, 3.0, 4.0]);
+
+        let mut left = [0.0; 4];
+        let mut right = [0.0; 4];
+        playback.process_samples(vec![], vec![&mut left, &mut right]);
+        assert_eq!(left, [5.0, 6.0, 7.0, 8.0]);
+        assert_eq!(right, [5.0, 6.0, 7.0, 8.0]);
+    }
+
+    #[test]
+    fn a_backlog_from_before_the_link_is_dropped() {
+        let (producers, consumers) = rings();
+        let samples: Vec<f32> = (1..=32).map(|i| i as f32).collect();
+        for producer in &producers {
+            producer.push_slice(&samples);
+        }
+        let mut playback = BridgePlaybackFilter::new(consumers);
+        let mut left = [0.0; 4];
+        let mut right = [0.0; 4];
+        playback.process_samples(vec![], vec![&mut left, &mut right]);
+        // One cycle stays in reserve: 25..=28 now, 29..=32 next.
+        assert_eq!(left, [25.0, 26.0, 27.0, 28.0]);
+        assert_eq!(right, [25.0, 26.0, 27.0, 28.0]);
+    }
+
+    #[test]
+    fn a_short_ring_plays_silence_and_both_channels_take_the_same() {
+        let (producers, consumers) = rings();
+        producers[0].push_slice(&[1.0, 2.0, 3.0, 4.0]);
+        producers[1].push_slice(&[1.0, 2.0]);
+        let mut playback = BridgePlaybackFilter::new(consumers);
+        let mut left = [9.0; 4];
+        let mut right = [9.0; 4];
+        playback.process_samples(vec![], vec![&mut left, &mut right]);
+        assert_eq!(left, [1.0, 2.0, 0.0, 0.0]);
+        assert_eq!(right, [1.0, 2.0, 0.0, 0.0]);
     }
 }
