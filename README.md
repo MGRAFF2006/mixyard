@@ -32,14 +32,25 @@ the [foundation decision](docs/foundation-decision.md) explains why the engine
 is a Pipeweaver fork. [docs/STATUS.md](docs/STATUS.md) is a one-page summary of
 where things stand.
 
+## Try the preview
+
+To run Mixyard on your own Linux desktop, follow the
+[install guide](docs/install-linux.md). `scripts/preview.sh` checks what you
+need, builds Mixyard, runs it in a terminal or as a systemd user service, and
+uninstalls it again. The guide walks through a first setup: two mixes, a
+microphone that Mixyard uses only after you allow it, and headphones that
+play only once you arm them. It is a preview, tested only in headless
+virtual sessions so far; the guide lists its limitations.
+
 ## Try it
 
 No release has been published yet, so Mixyard currently runs from source.
 
 ### Linux audio engine
 
-Needs PipeWire (tested on 1.0 and 1.4), Rust, `libpipewire-0.3-dev`, `clang`,
-`pkg-config` and Node.js 24 with npm.
+Needs PipeWire 1.0.5 or newer with WirePlumber, Rust 1.95 or newer,
+`libpipewire-0.3-dev`, `clang`, `pkg-config` and Node.js 24 with npm. The
+[install guide](docs/install-linux.md) has the packages per distribution.
 
 ```sh
 cd engine/pipeweaver
