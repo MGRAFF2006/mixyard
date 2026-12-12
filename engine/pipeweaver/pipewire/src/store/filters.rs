@@ -85,6 +85,7 @@ impl FilterRt {
     /// One cycle of `frames` samples (at most [`MAX_FRAMES`]: PipeWire's
     /// default maximum quantum; a longer cycle is processed up to that).
     fn process(&mut self, frames: usize) {
+        self.stats.record_frames(frames);
         let frames = frames.min(MAX_FRAMES);
         let mut missing = 0;
         let mut held = 0;
@@ -151,6 +152,21 @@ impl FilterRt {
     }
 }
 
+impl FilterStats {
+    /// Called from the process callback, the only writer: a load and a store,
+    /// no read-modify-write.
+    fn record_frames(&self, frames: usize) {
+        let frames = u32::try_from(frames).unwrap_or(u32::MAX);
+        let min = self.min_frames.load(Ordering::Relaxed);
+        if min == 0 || frames < min {
+            self.min_frames.store(frames, Ordering::Relaxed);
+        }
+        if frames > self.max_frames.load(Ordering::Relaxed) {
+            self.max_frames.store(frames, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Where the processor writes one output port's cycle of `frames` samples:
 /// the port's buffer when it holds exactly the cycle, scratch otherwise. A
 /// shorter buffer goes to `short`, to be copied from scratch afterwards. An
@@ -185,9 +201,11 @@ impl ManagedFilter {
         }
         self.closed = true;
         debug!(
-            "[{}] Filter closing: cycles {}, held outputs {}, inputs read as silence {}",
+            "[{}] Filter closing: cycles {}, frames {} to {}, held outputs {}, inputs read as silence {}",
             self.id,
             self.stats.cycles.load(Ordering::Relaxed),
+            self.stats.min_frames.load(Ordering::Relaxed),
+            self.stats.max_frames.load(Ordering::Relaxed),
             self.stats.held_outputs.load(Ordering::Relaxed),
             self.stats.missing_inputs.load(Ordering::Relaxed),
         );

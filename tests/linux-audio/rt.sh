@@ -82,6 +82,13 @@ rt_cycles() {
   sed -n "s/.*\[$1\] Filter closing: cycles \([0-9]*\),.*/\1/p" "$DAEMON_LOG" | tail -1
 }
 
+# rt_frames FILTER: "MIN MAX", the shortest and longest cycle in frames the
+# filter's process callback ran, from the same line.
+rt_frames() {
+  sed -n "s/.*\[$1\] Filter closing: cycles [0-9]*, frames \([0-9]*\) to \([0-9]*\),.*/\1 \2/p" \
+    "$DAEMON_LOG" | tail -1
+}
+
 # rt_hammer NAME SECONDS: parameter edits on every effect, back to back.
 # RNNoise's VAD threshold and Bleep's frequency keep their values. The gain
 # alternates between two batches of two properties, both unity in the audio:
@@ -90,16 +97,16 @@ rt_cycles() {
 # batch reaches the callback whole.
 rt_hammer() {
   pwh_ok "$1" hammer --port "$PORT" --seconds "$2" --batch "$RT_BATCH" --clients "$RT_CLIENTS" \
-    --min-rate "$RT_MIN_EDIT_RATE" \
+    --min-rate "$RT_MIN_EDIT_RATE" --min-filter-requests 2 \
     --batch-body "$gain=[{\"id\": 0, \"value\": {\"Bool\": true}}, {\"id\": 1, \"value\": {\"Float32\": 0.0}}]" \
     --batch-body "$gain=[{\"id\": 1, \"value\": {\"Float32\": 12.0}}, {\"id\": 0, \"value\": {\"Bool\": false}}]" \
     --set "$rnnoise:2={\"Float32\": 0.6}" --set "$bleep:1={\"Float32\": $RT_BLEEP_FREQ}"
 }
 
-# rt_meter NAME MIN MAX: every second of a 2 s window has a Fx meter reading
-# of at least MIN %, and none is above MAX %.
-rt_meter() {
-  pwh_ok "meter-ws-$1" meter-ws --port "$PORT" --id "$fx" --seconds 2 --min-percent "$2" --max-percent "$3"
+# rt_meter_step NAME START END MIN MAX: in the Fx meter log, every second
+# from START (ns) to END has readings, all within MIN..MAX %.
+rt_meter_step() {
+  pwh_ok "meter-steps-$1" meter-steps --log "$CASE_OUT/meter-steps.jsonl" --step "$2:$3:$4:$5"
 }
 
 rt_cases() {
@@ -153,15 +160,29 @@ rt_cases() {
   # then silence. Readings are 100 * peak^(1/3.8) %, the peak taken from every
   # 16th sample, so a 1 kHz tone at 48 kHz may read up to 4 % low. RNNoise is
   # off for this (dry, delayed), so the levels are exact.
+  # One socket sees all three steps, each 2 s after 0.5 s to settle, with
+  # readings in every second.
   rt_set "$rnnoise" 0 '{"Bool":false}' || fail "could not disable RNNoise"
   sleep 1
-  check "the Fx meter reads the tone at -6 dB (about 45 %)" rt_meter tone-6 40 48
+  pwh meter-ws --port "$PORT" --id "$fx" --seconds 11 --min-percent 0 --log "$CASE_OUT/meter-steps.jsonl" \
+    > "$CASE_OUT/meter-ws-steps.json" &
+  meter=$!
+  sleep 1
+  local m6a m6b m26a m26b m0a m0b
+  m6a=$(pwh now); sleep 2; m6b=$(pwh now)
   rt_set "$gain" 1 '{"Float32":-26.0}' || fail "could not set the gain to -26 dB"
   sleep 0.5
-  check "the Fx meter follows the tone down to -26 dB (about 24 %)" rt_meter tone-26 20 27
+  m26a=$(pwh now); sleep 2; m26b=$(pwh now)
   kill "$play"; wait "$play" 2> /dev/null || true
   sleep 0.5
-  check "the Fx meter reads silence once the tone stops (0 %)" rt_meter silence 0 0
+  m0a=$(pwh now); sleep 2; m0b=$(pwh now)
+  rc=0
+  wait "$meter" || rc=$?
+  cat "$CASE_OUT/meter-ws-steps.json"
+  check "the Fx meter socket stays open through the steps, with readings in every second" test "$rc" -eq 0
+  check "the Fx meter reads the tone at -6 dB (about 45 %)" rt_meter_step tone-6 "$m6a" "$m6b" 40 48
+  check "the Fx meter follows the tone down to -26 dB (about 24 %)" rt_meter_step tone-26 "$m26a" "$m26b" 20 27
+  check "the Fx meter reads silence once the tone stops (0 %)" rt_meter_step silence "$m0a" "$m0b" 0 0
   play_into mixyard_fx "$CASE_OUT/tone-fx.wav"
   play=$PLAY_PID
   rt_set "$gain" 1 '{"Float32":-6.0}' && rt_set "$rnnoise" 0 '{"Bool":true}' ||
@@ -214,8 +235,9 @@ rt_cases() {
   # so the callback must take it often to run into it. At CI's quantum (2048)
   # it rarely does; at 64 it does many times a second. The audit judges this
   # window alone, since a non-real-time runner may drop audio at 64 frames.
-  # A probe filter (a unity gain) lives exactly as long as the window: the
-  # cycles it logs when removed show the quantum the callbacks really ran at.
+  # A probe filter (a unity gain) lives exactly as long as the window, the
+  # edits inside it: the shortest and longest cycle it logs when removed show
+  # every cycle ran at 64 frames, and its cycle count that it ran throughout.
   pw-metadata -n settings 0 clock.force-quantum 64 > /dev/null
   sleep 1
   probe=$(rt_add_filter "$fx" Gain) || fail "could not add the probe filter to Fx"
@@ -228,8 +250,9 @@ rt_cases() {
   until=$(pwh now)
   pw-metadata -n settings 0 clock.force-quantum "${MIXYARD_PW_QUANTUM:-0}" > /dev/null
   sleep 0.5
-  # At least 3/4 of the cycles a 64-frame quantum gives in that time; 128
-  # frames would give half.
+  check "every cycle of the probe ran at a 64-frame quantum (frames $(rt_frames "$probe" | tr ' ' '-'))" \
+    test "$(rt_frames "$probe")" = "64 64"
+  # At least 3/4 of the cycles a 64-frame quantum gives in that time.
   min_cycles=$(((until - since) / 1000000 * RATE / 64 / 1000 * 3 / 4))
   cycles=$(rt_cycles "$probe")
   check "the callbacks ran at a 64-frame quantum through the window: the probe ran ${cycles:-no} cycles, at least $min_cycles" \

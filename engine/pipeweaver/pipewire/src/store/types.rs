@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 use std::str::FromStr;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU32, AtomicU64};
 use strum::IntoEnumIterator;
 use strum_macros::EnumIter;
 use ulid::Ulid;
@@ -132,6 +132,10 @@ pub(crate) struct FilterStats {
     /// Input ports that had no buffer, or a short one, in a cycle: read as
     /// silence (or padded with it).
     pub(crate) missing_inputs: AtomicU64,
+    /// The shortest and longest cycle in frames (0: none yet). Only the
+    /// process callback writes them.
+    pub(crate) min_frames: AtomicU32,
+    pub(crate) max_frames: AtomicU32,
 }
 
 impl ManagedFilter {

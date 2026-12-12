@@ -1474,32 +1474,39 @@ def cmd_hammer(args):
     SetFilterValue, and each --batch-body FILTER=JSON_LIST as one
     SetFilterValues batch. Every reply must be 200 without an error, and the
     values applied must reach --min-rate in every whole second (a reply comes
-    once the daemon applied the batch)."""
+    once the daemon applied the batch), with at least --min-filter-requests
+    replies for every filter in every whole second, so one stalled filter
+    shows. No request starts after the deadline."""
     import http.client
     import threading
-    bodies = []  # (body, values it applies)
+    bodies = []  # (filter, body, values it applies)
     for item in args.set:
         target, _, value = item.partition("=")
         filt, _, pid = target.partition(":")
         pid, value = int(pid), json.loads(value)
         batch = [{"id": pid, "value": value}] * args.batch
-        bodies.append((json.dumps({"Pipewire": {"SetFilterValues": [filt, batch]}}), args.batch))
-        bodies.append((json.dumps({"Pipewire": {"SetFilterValue": [filt, pid, value]}}), 1))
+        bodies.append((filt, json.dumps({"Pipewire": {"SetFilterValues": [filt, batch]}}), args.batch))
+        bodies.append((filt, json.dumps({"Pipewire": {"SetFilterValue": [filt, pid, value]}}), 1))
     for item in args.batch_body:
         filt, _, values = item.partition("=")
         values = json.loads(values)
-        bodies.append((json.dumps({"Pipewire": {"SetFilterValues": [filt, values]}}), len(values)))
+        bodies.append((filt, json.dumps({"Pipewire": {"SetFilterValues": [filt, values]}}), len(values)))
     start = time.monotonic()
     end = start + args.seconds
     lock = threading.Lock()
-    per_second = [0] * max(1, int(args.seconds))
-    totals = {"requests": 0, "values": 0}
+    seconds = max(1, int(args.seconds))
+    per_second = [0] * seconds
+    # Replies per filter in each whole second.
+    per_filter = {filt: [0] * seconds for filt, _, _ in bodies}
+    totals = {"requests": 0, "values": 0, "last_reply": start}
     errors = []
 
     def client():
         conn = http.client.HTTPConnection("127.0.0.1", args.port, timeout=30)
         while time.monotonic() < end and not errors:
-            for body, count in bodies:
+            for filt, body, count in bodies:
+                if time.monotonic() >= end:
+                    return
                 try:
                     conn.request("POST", "/api/command", body=body,
                                  headers={"Content-Type": "application/json"})
@@ -1514,9 +1521,11 @@ def cmd_hammer(args):
                         errors.append({"status": status, "reply": text[:200]})
                         return
                     totals["values"] += count
+                    totals["last_reply"] = max(totals["last_reply"], done)
                     second = int(done - start)
-                    if second < len(per_second):
+                    if second < seconds:
                         per_second[second] += count
+                        per_filter[filt][second] += 1
 
     threads = [threading.Thread(target=client) for _ in range(args.clients)]
     for t in threads:
@@ -1525,7 +1534,9 @@ def cmd_hammer(args):
         t.join()
     res = {"check": "hammer", "clients": args.clients, "requests": totals["requests"],
            "values": totals["values"], "errors": errors[:3],
-           "rate_per_s": round(totals["values"] / args.seconds), "per_second": per_second}
+           "rate_per_s": round(totals["values"] / args.seconds), "per_second": per_second,
+           "per_filter": per_filter, "overrun_s": round(max(0.0, totals["last_reply"] - end), 3)}
+    slowest = min(per_filter.items(), key=lambda item: min(item[1])) if per_filter else None
     if errors:
         res["error"] = "a request failed"
     elif totals["requests"] == 0:
@@ -1533,6 +1544,9 @@ def cmd_hammer(args):
     elif min(per_second) < args.min_rate:
         # A second with too few edits leaves a lock the callback shares with them unexposed.
         res["error"] = f"a second with {min(per_second)} values applied, expected at least {args.min_rate:g}"
+    elif slowest and min(slowest[1]) < args.min_filter_requests:
+        res["error"] = (f"a second with {min(slowest[1])} replies for {slowest[0]}, "
+                        f"expected at least {args.min_filter_requests}")
     return out(res, "error" not in res)
 
 
@@ -1544,7 +1558,8 @@ def ws_frames(sock, until):
     buf = b""
 
     def recv():
-        while time.monotonic() < until:
+        while (left := until - time.monotonic()) > 0:
+            sock.settimeout(min(left, 0.1))
             try:
                 return sock.recv(65536)
             except socket.timeout:
@@ -1585,18 +1600,22 @@ def ws_frames(sock, until):
 
 def cmd_meter_ws(args):
     """Meter events from the daemon's meter WebSocket for --seconds: the node --id
-    must report at least --min-percent in every whole second of the window and
-    no reading above --max-percent, at least --min-rate events per second
-    overall, and the socket must stay open to the end."""
+    must report at least --min-per-second times and at least --min-percent once
+    in every whole second of the window, no reading above --max-percent, and
+    the socket must stay open to the end. --log writes every reading of the
+    node with its CLOCK_MONOTONIC time, for meter-steps."""
     import base64
     import socket
-    sock = socket.create_connection(("127.0.0.1", args.port), timeout=args.seconds + 5)
+    upgrade_end = time.monotonic() + 5
+    sock = socket.create_connection(("127.0.0.1", args.port), timeout=5)
     key = base64.b64encode(os.urandom(16)).decode()
     sock.sendall((f"GET /api/websocket/meter HTTP/1.1\r\nHost: 127.0.0.1:{args.port}\r\n"
                   f"Origin: http://127.0.0.1:{args.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                   f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
     head = b""
     while b"\r\n\r\n" not in head:
+        if time.monotonic() >= upgrade_end:
+            return out({"check": "meter-ws", "error": "no upgrade reply within 5 s"}, False)
         chunk = sock.recv(1)
         if not chunk:
             return out({"check": "meter-ws", "error": "connection closed during the upgrade"}, False)
@@ -1605,10 +1624,11 @@ def cmd_meter_ws(args):
         return out({"check": "meter-ws", "error": head.split(b"\r\n")[0].decode()}, False)
     start = time.monotonic()
     end = start + args.seconds
-    sock.settimeout(1)
     events, closed, highest = 0, False, 0
-    # The highest reading in each whole second of the window.
+    # The highest reading and the number of readings in each whole second of the window.
     per_second = [0] * max(1, int(args.seconds))
+    counts = [0] * len(per_second)
+    log = open(args.log, "w") if args.log else None
     frames = ws_frames(sock, end)
     while time.monotonic() < end:
         try:
@@ -1626,13 +1646,20 @@ def cmd_meter_ws(args):
             percent = event.get("percent", 0)
             second = min(int(now - start), len(per_second) - 1)
             per_second[second] = max(per_second[second], percent)
+            counts[second] += 1
             highest = max(highest, percent)
+            if log:
+                log.write(json.dumps({"t": now_ns(), "percent": percent}) + "\n")
     sock.close()
+    if log:
+        log.close()
     rate = events / args.seconds
     res = {"check": "meter-ws", "id": args.id, "events": events, "rate_per_s": round(rate, 1),
-           "per_second": per_second, "highest": highest}
+           "per_second": per_second, "counts": counts, "highest": highest}
     if closed:
         res["error"] = "the daemon closed the meter socket during the window"
+    elif min(counts) < args.min_per_second:
+        res["error"] = f"a second with {min(counts)} readings, expected at least {args.min_per_second}"
     elif min(per_second) < args.min_percent:
         res["error"] = f"a second without a reading of at least {args.min_percent} %"
     elif highest > args.max_percent:
@@ -1640,6 +1667,33 @@ def cmd_meter_ws(args):
     elif rate < args.min_rate:
         res["error"] = f"{rate:.1f} events/s, expected at least {args.min_rate:g}"
     return out(res, "error" not in res)
+
+
+def cmd_meter_steps(args):
+    """Judges stretches of a meter-ws --log: for each --step START_NS:END_NS:MIN:MAX,
+    every whole second from START has at least --min-per-second readings and
+    every reading from START to END is within MIN..MAX %."""
+    readings = [json.loads(line) for line in open(args.log) if line.strip()]
+    res = {"check": "meter-steps", "log": args.log, "steps": []}
+    errors = []
+    for step in args.step:
+        start, end, low, high = (int(x) for x in step.split(":"))
+        seconds = max(1, (end - start) // 1_000_000_000)
+        inside = [r for r in readings if start <= r["t"] < start + seconds * 1_000_000_000]
+        counts = [0] * seconds
+        for r in inside:
+            counts[(r["t"] - start) // 1_000_000_000] += 1
+        outside = [r["percent"] for r in inside if not low <= r["percent"] <= high]
+        res["steps"].append({"band": [low, high], "counts": counts,
+                             "percent": sorted({r["percent"] for r in inside}), "outside": outside[:10]})
+        if min(counts) < args.min_per_second:
+            errors.append(f"{low}..{high} %: a second with {min(counts)} readings, "
+                          f"expected at least {args.min_per_second}")
+        elif outside:
+            errors.append(f"{low}..{high} %: {len(outside)} reading(s) outside, first {outside[0]} %")
+    if errors:
+        res["error"] = "; ".join(errors)
+    return out(res, not errors)
 
 
 # ---------------------------------------------------------------- CLI
@@ -1898,6 +1952,8 @@ def main():
     p.add_argument("--batch-body", action="append", default=[],
                    help='FILTER_ULID=JSON list of {"id", "value"}: one SetFilterValues batch per round')
     p.add_argument("--min-rate", type=float, default=0, help="values applied in every whole second, at least")
+    p.add_argument("--min-filter-requests", type=int, default=0,
+                   help="replies for every filter in every whole second, at least")
     p.set_defaults(fn=cmd_hammer)
 
     p = sub.add_parser("meter-ws", help="meter events for a node from the meter WebSocket")
@@ -1907,7 +1963,16 @@ def main():
     p.add_argument("--min-percent", type=int, default=1)
     p.add_argument("--max-percent", type=int, default=255)
     p.add_argument("--min-rate", type=float, default=5, help="events per second (the daemon sends 10)")
+    p.add_argument("--min-per-second", type=int, default=5,
+                   help="readings of the node in every whole second (the daemon sends 10)")
+    p.add_argument("--log", help="write every reading of the node, timed, to this file")
     p.set_defaults(fn=cmd_meter_ws)
+
+    p = sub.add_parser("meter-steps", help="stretches of a meter-ws --log within their bands")
+    p.add_argument("--log", required=True)
+    p.add_argument("--step", action="append", required=True, help="START_NS:END_NS:MIN:MAX (repeatable)")
+    p.add_argument("--min-per-second", type=int, default=5)
+    p.set_defaults(fn=cmd_meter_steps)
 
     args = ap.parse_args()
     try:
