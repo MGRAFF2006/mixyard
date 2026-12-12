@@ -47,9 +47,11 @@ for var in XDG_CONFIG_HOME XDG_DATA_HOME; do
     die "$var=$value is not an absolute path; set it to one or unset it"
 done
 INSTALL_DIR=$HOME/.local/bin
-# Spelled the way systemd and Mixyard spell them: no duplicate or trailing slashes.
-CONFIG_HOME=$(realpath -ms -- "${XDG_CONFIG_HOME:-$HOME/.config}")
-DATA_HOME=$(realpath -ms -- "${XDG_DATA_HOME:-$HOME/.local/share}")
+# Without duplicate or trailing slashes, as systemd spells unit paths. Nothing else
+# changes: "dir/.." keeps its meaning through symbolic links.
+squeeze_slashes() { sed -E 's#/+#/#g; s#(.)/$#\1#' <<< "$1"; }
+CONFIG_HOME=$(squeeze_slashes "${XDG_CONFIG_HOME:-$HOME/.config}")
+DATA_HOME=$(squeeze_slashes "${XDG_DATA_HOME:-$HOME/.local/share}")
 STORE=$DATA_HOME/mixyard/profiles
 AUTOSTART_FILES=("$CONFIG_HOME/autostart/io.mixyard.daemon.desktop"
   "$CONFIG_HOME/autostart/io.mixyard.daemon.mixyard.desktop")
