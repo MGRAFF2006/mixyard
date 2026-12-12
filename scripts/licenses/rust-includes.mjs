@@ -15,6 +15,10 @@ import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 const IDENT = /[A-Za-z0-9_]/;
+// A raw string's opener, matched at a position of the whole source (any number of #).
+const RAW_OPEN = /[bc]?r(#*)"/y;
+// Rust's whitespace (Pattern_White_Space) is \s plus U+0085, U+200E and U+200F.
+const WS = "[\\s\\u0085\\u200E\\u200F]";
 
 // stripComments(src): src with each comment replaced by a space.
 function stripComments(src) {
@@ -46,9 +50,10 @@ function stripComments(src) {
       out += " ";
       continue;
     }
-    // Raw strings (r"..", r#".."#, br"..") end only at their own delimiter.
-    if ((c === "r" || (c === "b" && d === "r")) && !(i > 0 && IDENT.test(src[i - 1]))) {
-      const m = /^b?r(#*)"/.exec(src.slice(i, i + 256));
+    // Raw strings (r"..", r#".."#, br"..", cr"..") end only at their own delimiter.
+    if ((c === "r" || ((c === "b" || c === "c") && d === "r")) && !(i > 0 && IDENT.test(src[i - 1]))) {
+      RAW_OPEN.lastIndex = i;
+      const m = RAW_OPEN.exec(src);
       if (m) {
         const close = `"${m[1]}`;
         const end = src.indexOf(close, i + m[0].length);
@@ -80,8 +85,8 @@ function stripComments(src) {
   return out;
 }
 
-const MACRO = /\binclude_(bytes|str|dir)\s*!\s*[([{]\s*/g;
-const RENAMED = /\binclude_(bytes|str|dir)\s+as\b/;
+const MACRO = new RegExp(`\\binclude_(bytes|str|dir)${WS}*!${WS}*[([{]${WS}*`, "g");
+const RENAMED = new RegExp(`\\binclude_(bytes|str|dir)${WS}+as\\b`);
 for (const file of process.argv.slice(2)) {
   const code = stripComments(readFileSync(file, "utf8"));
   if (RENAMED.test(code)) console.log(`UNSUPPORTED ${file}`);

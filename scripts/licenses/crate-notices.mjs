@@ -211,6 +211,7 @@ const grantBlock = (lines, i) => {
   let to = i;
   const open = lines.slice(0, i + 1).map((l) => l.includes("/*")).lastIndexOf(true);
   const closed = lines.slice(0, i).map((l) => l.includes("*/")).lastIndexOf(true);
+  if (!/^\s*\/\//.test(lines[i]) && !(open !== -1 && open > closed)) return lines[i].trim();
   if (open !== -1 && open > closed) {
     from = open;
     while (to < lines.length - 1 && !lines[to].includes("*/")) to++;
