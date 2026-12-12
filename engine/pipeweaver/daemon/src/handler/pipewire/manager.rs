@@ -28,7 +28,7 @@ use pipeweaver_shared::{AppTarget, DeviceType, FilterConfig, ForeignLinkReport, 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use strum::IntoEnumIterator;
 use tokio::select;
 use tokio::sync::mpsc::Sender;
@@ -90,6 +90,11 @@ pub(crate) struct PipewireManager {
     // Devices Mixyard muted because every source they feed is silent; only
     // these are ever unmuted by Mixyard (see MuteManager::sync_device_mutes).
     pub(crate) owned_device_mutes: HashSet<u32>,
+    // Device mute reconciliations held back while a batch runs.
+    pub(crate) device_mute_batch: Option<HashMap<u32, Option<bool>>>,
+    // The mute Mixyard last sent each device, and when, until PipeWire
+    // reports it back (see MuteManager::device_mute_observed).
+    pub(crate) sent_device_mutes: HashMap<u32, (bool, Instant)>,
 
     // Volume syncs which we're waiting for a response from Pipewire
     pub(crate) pending_volume_syncs: HashMap<u32, u8>,
@@ -150,6 +155,8 @@ impl PipewireManager {
             physical_target: HashMap::default(),
 
             owned_device_mutes: HashSet::default(),
+            device_mute_batch: None,
+            sent_device_mutes: HashMap::default(),
             pending_volume_syncs: HashMap::default(),
 
             meter_enabled: false,
@@ -410,7 +417,10 @@ impl PipewireManager {
                             }
 
                             debug!("Loading Profile, Clock Rate: {:?}", self.clock_rate);
+                            // Mixyard: devices are judged for mute sync once every strip is back.
+                            self.begin_device_mute_batch();
                             let loaded = guard!(&mut exit_rx, self.load_profile(), pipewire_exited);
+                            self.end_device_mute_batch();
                             loaded_profile = true;
 
                             // Mixyard: without its matrix (or with a half-built graph) the
@@ -565,6 +575,9 @@ impl PipewireManager {
                         }
                         PipewireReceiver::DeviceRemoved(id) => {
                             debug!("Device Removed: {}", id);
+                            // Mixyard: PipeWire may reuse the id for another device.
+                            self.owned_device_mutes.remove(&id);
+                            self.sent_device_mutes.remove(&id);
                             if let Some(node) = self.device_nodes.remove(&id) {
                                 // Mixyard: consent and arming end with this appearance of the device.
                                 self.grants.forget(node.serial);

@@ -470,13 +470,14 @@ impl PrimaryWorker {
     }
 }
 
-/// Mixyard: waits for the audio engine's stop result. Only `true` counts as a clean stop; a
-/// `false` (one of its threads panicked) or a dropped sender (the manager panicked) does not.
 /// Mixyard: how long a stopping engine may take. One stuck in a PipeWire
 /// request that never completes counts as an unclean stop, so a shutdown
 /// never hangs on it.
 const ENGINE_STOP_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Mixyard: waits for the audio engine's stop result. Only `true` counts as a clean stop; a
+/// `false` (one of its threads panicked), a dropped sender (the manager panicked) or no result
+/// within [`ENGINE_STOP_TIMEOUT`] does not.
 async fn engine_stopped_cleanly(stop_receiver: oneshot::Receiver<bool>) -> bool {
     let clean = matches!(
         time::timeout(ENGINE_STOP_TIMEOUT, stop_receiver).await,

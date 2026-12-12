@@ -12,7 +12,7 @@ use anyhow::{Result, anyhow, bail};
 use enum_map::EnumMap;
 use log::warn;
 use pipeweaver_pipewire::oneshot;
-use pipeweaver_pipewire::{MediaClass, NodeProperties, PipewireMessage};
+use pipeweaver_pipewire::{LinkType, MediaClass, NodeProperties, PipewireMessage};
 use pipeweaver_profile::{
     DeviceDescription, MAX_MIX_NAME_LENGTH, MAX_MIXES, MAX_SOURCES, PhysicalSourceDevice,
     PhysicalTargetDevice, VirtualSourceDevice, VirtualTargetDevice,
@@ -486,7 +486,12 @@ impl NodeManagementLocal for PipewireManager {
         // Ok, before we finish off, we need to find the last active filter (if applicable) and
         // connect it up to us.
         if let Some(last) = self.filter_custom_get_last(desc.id).await {
-            self.link_create_filter_to_filter(last, desc.id).await?;
+            // Mixyard: checked, so a refused chain end fails the target.
+            self.link_create_type_to_type_checked(
+                LinkType::Filter(last),
+                LinkType::Filter(desc.id),
+            )
+            .await?;
         }
 
         // Its saved volume and mute first, then this target's mix feeds the
@@ -511,7 +516,9 @@ impl NodeManagementLocal for PipewireManager {
         self.meter_map.insert(desc.id, meter);
 
         if let Some(last) = self.filter_custom_get_last(desc.id).await {
-            self.link_create_filter_to_node(last, desc.id).await?;
+            // Mixyard: checked, so a refused chain end fails the target.
+            self.link_create_type_to_type_checked(LinkType::Filter(last), LinkType::Node(desc.id))
+                .await?;
         }
 
         // Its saved volume and mute first, then this target's mix feeds the

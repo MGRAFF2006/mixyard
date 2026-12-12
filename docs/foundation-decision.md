@@ -145,6 +145,17 @@ On PipeWire 1.4.2, the hop from a client stream into a virtual source node
 adds one quantum (2048 frames in CI); on 1.0.5 it does not. That hop is
 before the matrix, so the latency case measures from the source node.
 
+**Output buffers.** `pw_filter` moves a queued output buffer to the port
+only once the consumer has taken the previous one, and only one per cycle
+(`filter.c`, `impl_node_process`). A filter that queues a buffer while the
+previous one is still unconsumed leaves it waiting behind that one, and the
+port stays a quantum late for good. Since PipeWire 1.2 a port has at least
+two buffers, so this can happen; the effect is one channel of a mix a quantum
+behind the other. The matrix records each output port's io area and skips a
+port whose last buffer is still unconsumed: that port loses the cycle's
+quantum once instead of falling a quantum behind for good. The debug log
+counts these skips ("held outputs").
+
 ## Alternatives rejected
 
 | Alternative | Reason |

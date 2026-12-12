@@ -181,6 +181,10 @@ async fn main() -> Result<()> {
         global_settings.clone(),
     ));
 
+    // Mixyard: SIGTERM is handled from here on, also while the foreground start below waits
+    // for the engine.
+    let runtime = task::spawn(spawn_runtime(shutdown.clone()));
+
     if !args.background {
         let (tx, rx) = oneshot::channel();
         let message = DaemonMessage::RunDaemon(DaemonCommand::OpenInterface, tx);
@@ -189,7 +193,6 @@ async fn main() -> Result<()> {
     }
 
     let tray_icon = task::spawn(spawn_tray(shutdown.clone(), manager_send.clone()));
-    let runtime = task::spawn(spawn_runtime(shutdown.clone()));
 
     // Wait for a Shutdown Trigger
     let _ = shutdown.clone().recv().await;
@@ -208,11 +211,22 @@ async fn main() -> Result<()> {
     // cleanly, and a worker or IPC server that panicked end the daemon with an error.
     match worker {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => return Err(e),
-        Err(e) => bail!("the primary worker failed: {}", e),
+        // Exit here rather than return: an engine that did not stop may still hold a runtime
+        // thread in a blocking join, and dropping the runtime would wait for it forever.
+        Ok(Err(e)) => exit_failed(e),
+        Err(e) => exit_failed(anyhow!("the primary worker failed: {}", e)),
     }
     if let Err(e) = ipc {
         bail!("the IPC server failed: {}", e);
     }
     Ok(())
+}
+
+/// Mixyard: report `e` as returning it from `main` would, and exit with status 1 at once,
+/// without waiting for runtime threads.
+fn exit_failed(e: anyhow::Error) -> ! {
+    error!("{:#}", e);
+    log::logger().flush();
+    eprintln!("Error: {:?}", e);
+    std::process::exit(1)
 }

@@ -124,20 +124,11 @@ impl PhysicalDevices for PipewireManager {
             })
             .map(|device| device.node_id)
             .collect();
-        // Devices that joined a source here, with their synced mute from before.
-        let mut joined: Vec<(u32, Option<bool>)> = vec![];
         for node_id in matched {
             match node_type {
-                NodeType::PhysicalSource => {
-                    joined.push((node_id, self.synced_device_mute(node_id)));
-                    self.capture_link(node_id, id).await?
-                }
+                NodeType::PhysicalSource => self.capture_link(node_id, id).await?,
                 _ => self.playback_link(id, node_id).await?,
             }
-        }
-        // Reconciled once the loop over the node list is done.
-        for (node, before) in joined {
-            self.reconcile_device_mute(node, before);
         }
 
         Ok(())
@@ -148,95 +139,12 @@ impl PhysicalDevices for PipewireManager {
         node: PhysicalDevice,
         sender: Sender<WorkerMessage>,
     ) -> Result<()> {
-        let mut changed = false;
-        // Mixyard: the device's mute is reconciled once, after it joined every strip.
-        let before = self.synced_device_mute(node.node_id);
-        // We need to check through our profile to see if we can find this device
-        let devices = self.profile.devices.sources.physical_devices.clone();
-        'start: for (dev_i, device) in devices.iter().enumerate() {
-            // Clarification needed first, we go over the 'attached device' list twice, the
-            // first time to match the absolute ALSA defined name, and the second time to
-            // attempt to match the description (Human Readable Name). The main reason we do
-            // this is so if you have two devices with the same description, we don't want to
-            // incorrectly match, or consider the work done, the ALSA match should hopefully catch
-            // them all.
-
-            if let Some(node_name) = &node.name {
-                for (name_i, dev) in device.attached_devices.iter().enumerate() {
-                    if let Some(name) = &dev.name
-                        && name == node_name
-                    {
-                        debug!("Attaching Node {} to {}", node_name, device.description.id);
-
-                        // Mixyard: linked only with consent (session.rs).
-                        self.capture_link(node.node_id, device.description.id)
-                            .await?;
-
-                        // We'll force upgrade the description regardless, just to ensure the
-                        // node is accurately represented
-                        let mut descriptor = dev.clone();
-                        descriptor.description = node.description.clone();
-
-                        let mut device = device.clone();
-                        device.attached_devices[name_i] = descriptor;
-                        self.profile.devices.sources.physical_devices[dev_i] = device;
-
-                        // Let the Primary Worker know we've changed the config
-                        changed = true;
-
-                        // Mixyard: every strip that lists this device gets it back (upstream stopped
-                        // at the first), so a device shared by two strips survives an engine reset.
-                        continue 'start;
-                    }
-                }
-            }
-
-            if let Some(node_desc) = node.description.as_ref().filter(|_| MATCH_BY_DESCRIPTION) {
-                for (desc_i, dev) in device.attached_devices.iter().enumerate() {
-                    if let Some(desc) = &dev.description
-                        && desc == node_desc
-                    {
-                        // Firstly, attach the Node
-                        debug!("Attaching Node {} to {}", node_desc, device.description.id);
-                        if !self.capture_allowed(node.node_id) {
-                            continue 'start;
-                        }
-                        self.link_create_unmanaged_to_filter(node.node_id, device.description.id)
-                            .await?;
-
-                        if let Some(devices) = self.physical_source.get_mut(&device.description.id)
-                            && !devices.contains(&node.node_id)
-                        {
-                            devices.push(node.node_id);
-                        }
-
-                        debug!("Updating Profile Node to Name: {:?}", node.name);
-
-                        // This is kinda ugly, but due to likely a changed node name, we need to
-                        // update the profile to ensure this now matches the new location for
-                        // future checks. Again, we *WANT* to defer to the name where possible.
-                        let mut descriptor = dev.clone();
-                        descriptor.name = node.name.clone();
-
-                        let mut device = device.clone();
-                        device.attached_devices[desc_i] = descriptor;
-                        self.profile.devices.sources.physical_devices[dev_i] = device;
-                        changed = true;
-
-                        break 'start;
-                    }
-                }
-            }
-        }
-
-        self.reconcile_device_mute(node.node_id, before);
-
-        // Mixyard: one notice per device event, however many strips took the device back,
-        // so a replay never queues more messages than upstream did.
-        if changed {
-            let _ = sender.send(WorkerMessage::ProfileChanged).await;
-        }
-        Ok(())
+        // Mixyard: a device that joins several strips is judged for mute sync
+        // once it has joined them all.
+        self.begin_device_mute_batch();
+        let result = self.source_device_attach(node, sender).await;
+        self.end_device_mute_batch();
+        result
     }
 
     async fn target_device_added(
@@ -537,9 +445,7 @@ impl PhysicalDevices for PipewireManager {
                 // Mixyard: the attachment is recorded; audio flows only with consent.
                 let pw_node = self.locate_node(new_node).map(|node| node.node_id);
                 if let Some(node_id) = pw_node {
-                    let before = self.synced_device_mute(node_id);
                     self.capture_link(node_id, id).await?;
-                    self.reconcile_device_mute(node_id, before);
                 }
             }
             NodeType::PhysicalTarget => {
@@ -627,10 +533,7 @@ impl PhysicalDevices for PipewireManager {
                 let pw_node = self.locate_node(descriptor).map(|node| node.node_id);
                 if let Some(node_id) = pw_node {
                     // Unlinks it from this strip, and drops the bridge once no strip uses it.
-                    let before = self.synced_device_mute(node_id);
-                    let result = self.capture_unlink(node_id, id).await;
-                    self.reconcile_device_mute(node_id, before);
-                    result?;
+                    self.capture_unlink(node_id, id).await?;
                 }
             }
             NodeType::PhysicalTarget => {
@@ -728,10 +631,108 @@ impl PhysicalDevices for PipewireManager {
     }
 }
 
-#[allow(unused)]
-trait PhysicalDevicesLocal {}
+trait PhysicalDevicesLocal {
+    /// [`PhysicalDevices::source_device_added`] without the mute batch.
+    async fn source_device_attach(
+        &mut self,
+        node: PhysicalDevice,
+        sender: Sender<WorkerMessage>,
+    ) -> Result<()>;
+}
 
-impl PhysicalDevicesLocal for PipewireManager {}
+impl PhysicalDevicesLocal for PipewireManager {
+    async fn source_device_attach(
+        &mut self,
+        node: PhysicalDevice,
+        sender: Sender<WorkerMessage>,
+    ) -> Result<()> {
+        let mut changed = false;
+        // We need to check through our profile to see if we can find this device
+        let devices = self.profile.devices.sources.physical_devices.clone();
+        'start: for (dev_i, device) in devices.iter().enumerate() {
+            // Clarification needed first, we go over the 'attached device' list twice, the
+            // first time to match the absolute ALSA defined name, and the second time to
+            // attempt to match the description (Human Readable Name). The main reason we do
+            // this is so if you have two devices with the same description, we don't want to
+            // incorrectly match, or consider the work done, the ALSA match should hopefully catch
+            // them all.
+
+            if let Some(node_name) = &node.name {
+                for (name_i, dev) in device.attached_devices.iter().enumerate() {
+                    if let Some(name) = &dev.name
+                        && name == node_name
+                    {
+                        debug!("Attaching Node {} to {}", node_name, device.description.id);
+
+                        // Mixyard: linked only with consent (session.rs).
+                        self.capture_link(node.node_id, device.description.id)
+                            .await?;
+
+                        // We'll force upgrade the description regardless, just to ensure the
+                        // node is accurately represented
+                        let mut descriptor = dev.clone();
+                        descriptor.description = node.description.clone();
+
+                        let mut device = device.clone();
+                        device.attached_devices[name_i] = descriptor;
+                        self.profile.devices.sources.physical_devices[dev_i] = device;
+
+                        // Let the Primary Worker know we've changed the config
+                        changed = true;
+
+                        // Mixyard: every strip that lists this device gets it back (upstream stopped
+                        // at the first), so a device shared by two strips survives an engine reset.
+                        continue 'start;
+                    }
+                }
+            }
+
+            if let Some(node_desc) = node.description.as_ref().filter(|_| MATCH_BY_DESCRIPTION) {
+                for (desc_i, dev) in device.attached_devices.iter().enumerate() {
+                    if let Some(desc) = &dev.description
+                        && desc == node_desc
+                    {
+                        // Firstly, attach the Node
+                        debug!("Attaching Node {} to {}", node_desc, device.description.id);
+                        if !self.capture_allowed(node.node_id) {
+                            continue 'start;
+                        }
+                        self.link_create_unmanaged_to_filter(node.node_id, device.description.id)
+                            .await?;
+
+                        if let Some(devices) = self.physical_source.get_mut(&device.description.id)
+                            && !devices.contains(&node.node_id)
+                        {
+                            devices.push(node.node_id);
+                        }
+
+                        debug!("Updating Profile Node to Name: {:?}", node.name);
+
+                        // This is kinda ugly, but due to likely a changed node name, we need to
+                        // update the profile to ensure this now matches the new location for
+                        // future checks. Again, we *WANT* to defer to the name where possible.
+                        let mut descriptor = dev.clone();
+                        descriptor.name = node.name.clone();
+
+                        let mut device = device.clone();
+                        device.attached_devices[desc_i] = descriptor;
+                        self.profile.devices.sources.physical_devices[dev_i] = device;
+                        changed = true;
+
+                        break 'start;
+                    }
+                }
+            }
+        }
+
+        // Mixyard: one notice per device event, however many strips took the device back,
+        // so a replay never queues more messages than upstream did.
+        if changed {
+            let _ = sender.send(WorkerMessage::ProfileChanged).await;
+        }
+        Ok(())
+    }
+}
 
 #[cfg(test)]
 mod tests {

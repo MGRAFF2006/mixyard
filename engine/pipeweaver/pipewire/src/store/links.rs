@@ -425,6 +425,28 @@ impl Store {
         }
     }
 
+    /// Mixyard: a port link (PipeWire id `pw_id`) of a group still being
+    /// created went away. The group fails, through the same drain as a link
+    /// error, so a stereo group can never be confirmed with one side missing.
+    /// Whether `pw_id` was such a link.
+    pub fn pending_link_removed(&mut self, pw_id: u32) -> bool {
+        let found = self.pending_link_syncs.iter().find_map(|pending| {
+            pending
+                .bound_ids
+                .iter()
+                .find(|&(_, &bound)| bound == pw_id)
+                .map(|(&link, _)| (pending.parent_id, link))
+        });
+        if let Some(failed) = found {
+            warn!(
+                "[Link {}:{}] Removed while its group was created",
+                failed.0, failed.1
+            );
+            self.failed_links.push(failed);
+        }
+        found.is_some()
+    }
+
     pub fn managed_link_ready_check(&mut self, id: Ulid) {
         // Mixyard: a group with a recorded, not yet handled failure is never
         // confirmed; the drain reports it as failed.
