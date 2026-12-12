@@ -40,6 +40,8 @@ impl Store {
         }
 
         self.unmanaged_device_nodes.remove(&id);
+        // Mixyard: PipeWire reuses ids; a new node must not inherit this one's unmute.
+        self.pending_unmutes.remove(&id);
         for client in self.unmanaged_devices.values_mut() {
             client.nodes.retain(|n| n != &id);
         }
@@ -270,6 +272,7 @@ impl Store {
             // No parent, set directly on the node
             // (PipeWire reports no route mute for it, so nothing is pending.)
             node.set_mute(muted);
+            self.pending_unmutes.remove(&id);
             return Ok(true);
         };
 

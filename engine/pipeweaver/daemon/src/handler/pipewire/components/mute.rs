@@ -308,7 +308,7 @@ impl MuteManager for PipewireManager {
                 warn!("Muting devices without a confirmed matrix fade: {e}");
             }
             for node in mute {
-                self.mute_device_after_fade(node);
+                self.mute_device_if_unmuted(node);
             }
         }
         Ok(())
@@ -336,7 +336,9 @@ impl MuteManager for PipewireManager {
         };
         match self.device_mute_action(node, before, muted) {
             DeviceMuteAction::Nothing => {}
-            DeviceMuteAction::Mute => self.set_owned_device_mute(node, true),
+            // The desktop may have muted it since this manager last saw a
+            // report: only a mute actually sent becomes Mixyard's.
+            DeviceMuteAction::Mute => self.mute_device_if_unmuted(node),
             DeviceMuteAction::Adopt => {
                 self.owned_device_mutes.insert(node);
             }
@@ -391,7 +393,7 @@ trait MuteManagerLocal {
     fn set_owned_device_mute(&mut self, node: u32, muted: bool);
     fn observed_device_mute(&self, node: u32) -> bool;
     fn sent_device_mute(&self, node: u32) -> Option<bool>;
-    fn mute_device_after_fade(&mut self, node: u32);
+    fn mute_device_if_unmuted(&mut self, node: u32);
     fn get_source_mute_states(&self, source: Ulid) -> Result<&MuteStates>;
     fn get_source_mute_states_mut(&mut self, source: Ulid) -> Result<&mut MuteStates>;
     fn is_device_effectively_muted(&self, node_id: u32) -> bool;
@@ -432,12 +434,12 @@ impl MuteManagerLocal for PipewireManager {
             .map(|(muted, _)| *muted)
     }
 
-    /// Mute a device once its fade has played. The desktop may have muted it
-    /// meanwhile, while this manager could not see the report: PipeWire's
-    /// thread, which has, mutes it only if it is still unmuted (or its muted
-    /// report predates an unmute Mixyard sent), and only a mute it sent
-    /// becomes Mixyard's.
-    fn mute_device_after_fade(&mut self, node: u32) {
+    /// Mute a device (once its fade has played, or when an attach or detach
+    /// leaves it silent). The desktop may have muted it while this manager
+    /// could not see the report: PipeWire's thread, which has, mutes it only
+    /// if it is still unmuted (or its muted report predates an unmute Mixyard
+    /// sent), and only a mute it sent becomes Mixyard's.
+    fn mute_device_if_unmuted(&mut self, node: u32) {
         let (tx, rx) = oneshot::channel();
         let sent = self
             .pipewire()
@@ -449,7 +451,7 @@ impl MuteManagerLocal for PipewireManager {
                 self.owned_device_mutes.insert(node);
                 self.sent_device_mutes.insert(node, (true, Instant::now()));
             }
-            Ok(false) => debug!("Device {node} was muted outside Mixyard during the fade"),
+            Ok(false) => debug!("Device {node} was already muted outside Mixyard"),
             Err(e) => warn!("Could not mute device {node}: {e}"),
         }
     }

@@ -182,16 +182,25 @@ m_loss() {
   # Only the sources that still sound: in the second of the loss, the lost tone's
   # end leaks into an absent-send measurement. The after-loss capture checks those.
   # Charlie is fitted but not checked; where it stops (at once: its input goes
-  # away), up to two 10 ms blocks per channel may glitch.
+  # away), up to two adjacent 10 ms blocks may glitch, on either channel.
   for mix in rec aux; do
     LEVELS_JSON+=("$CASE_OUT/levels-loss-$mix.json")
     # shellcheck disable=SC2046
     pwh_ok "levels-loss-$mix" levels --captured "$CASE_OUT/loss-$mix.wav" --rel-tol "$M_TOL" \
-      --fit "$M_FREQ_charlie" --allow-glitches 4 \
+      --fit "$M_FREQ_charlie" --allow-glitches 4 --glitch-span 2 \
       --min-seconds "$SECONDS_PER_CAPTURE" $(m_expect "$mix" $(m_sounding "$mix" alpha bravo delta)) &&
       pwh_ok "zero-runs-loss-$mix" zero-runs --captured "$CASE_OUT/loss-$mix.wav" --max-run 1 ||
       return 1
   done
+  # Negative control: 40 ms at 10 % gain on one channel, off the block grid,
+  # is more glitched blocks than one loss accounts for.
+  pwh_ok loss-dip-wav mutate --captured "$CASE_OUT/loss-rec.wav" --out "$CASE_OUT/loss-dip.wav" \
+    --frame $((RATE / 2 + RATE / 200)) --frames $((RATE / 25)) --channel 1 --gain 0.1
+  # shellcheck disable=SC2046
+  expect_fail "levels detects a 40 ms drop of a surviving send during a loss" pwh_quiet negative-loss-dip levels \
+    --captured "$CASE_OUT/loss-dip.wav" --rel-tol "$M_TOL" --fit "$M_FREQ_charlie" \
+    --allow-glitches 4 --glitch-span 2 \
+    --min-seconds "$SECONDS_PER_CAPTURE" $(m_expect rec $(m_sounding rec alpha bravo delta))
 }
 
 # m_lag CHANNEL: channel 0 is one channel (FL or FR) of the Ramp source as it

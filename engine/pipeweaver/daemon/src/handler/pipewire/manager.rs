@@ -32,7 +32,7 @@ use strum::IntoEnumIterator;
 use tokio::select;
 use tokio::sync::mpsc::Sender;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{self, JoinHandle};
 use tokio::time::sleep;
 use ulid::Ulid;
 
@@ -302,8 +302,10 @@ impl PipewireManager {
         // Spawn up the Sync -> Async task loop
         let receiver = thread::spawn(move || run_receiver_wrapper(recv, send_async, exit_tx));
 
-        // Run up the Pipewire Handler
-        let pipewire = PipewireRunner::new(send.clone());
+        // Run up the Pipewire Handler. Mixyard: this and the joins below block, so they run
+        // off the async workers (`block_in_place`); with a single worker, the signal handler
+        // and the shutdown deadline would otherwise wait behind them.
+        let pipewire = task::block_in_place(|| PipewireRunner::new(send.clone()));
         self.pipewire = match pipewire {
             Ok(pipewire) => Some(pipewire),
             Err(e) => {
@@ -311,7 +313,7 @@ impl PipewireManager {
 
                 // Stop the receiver wrapper
                 let _ = send_sync.send(PipewireReceiver::Quit);
-                return if receiver.join().is_ok() {
+                return if task::block_in_place(|| receiver.join()).is_ok() {
                     PipewireStop::Clean
                 } else {
                     PipewireStop::Unclean
@@ -906,7 +908,7 @@ impl PipewireManager {
             .pipewire()
             .send_message(PipewireMessage::Quit(!pipewire_exited));
         let pipewire_stopped = match self.pipewire.take() {
-            Some(runtime) => runtime.stop(),
+            Some(runtime) => task::block_in_place(|| runtime.stop()),
             None => PipewireStop::Clean,
         };
 
@@ -916,7 +918,7 @@ impl PipewireManager {
         recv_async.close();
 
         let _ = send_sync.send(PipewireReceiver::Quit);
-        let wrapper_stopped = receiver.join().is_ok();
+        let wrapper_stopped = task::block_in_place(|| receiver.join()).is_ok();
 
         let _ = self.worker_sender.send(ManagerStopped).await;
 

@@ -135,9 +135,6 @@ impl PrimaryWorker {
             let (stop_sender, stop_receiver) = oneshot::channel();
             let (ready_sender, ready_receiver) = oneshot::channel();
             let mut profile_tick = time::interval(Duration::from_secs(5));
-            // Mixyard: set once a reset asked the engine to stop; it must report that it stopped
-            // by then.
-            let mut reset_deadline: Option<time::Instant> = None;
 
             debug!("[PrimaryWorker] Spawning Pipewire Task..");
             let config = PipewireManagerConfig {
@@ -209,8 +206,18 @@ impl PrimaryWorker {
                                 // Restart the Pipewire Manager, so continue on the main loop
                                 info!("[PrimaryWorker] Restarting Pipewire Manager, Saving Profile");
 
-                                // We should fetch the 'latest' profile from the PipeWire runner
-                                self.update_status(&command_sender, false).await;
+                                // We should fetch the 'latest' profile from the PipeWire runner.
+                                // Mixyard: bounded, so a stalled engine still gets the stop below
+                                // (and its deadline); the last status is saved instead.
+                                if time::timeout(
+                                    ENGINE_STOP_TIMEOUT,
+                                    self.update_status(&command_sender, false),
+                                )
+                                .await
+                                .is_err()
+                                {
+                                    warn!("[PrimaryWorker] No status from the engine before the reset");
+                                }
 
                                 if let Some(status) = &self.last_status {
                                     session_profile = Some(status.audio.profile.clone());
@@ -221,9 +228,28 @@ impl PrimaryWorker {
                                     command_sender.send(ManagerMessage::Quit),
                                 )
                                 .await;
-                                reset_deadline.get_or_insert_with(|| {
-                                    time::Instant::now() + ENGINE_STOP_TIMEOUT
-                                });
+
+                                // Mixyard: wait here for the manager to stop, as a shutdown does,
+                                // so no other command reaches (and blocks on) a stopping engine.
+                                // Other requests wait in their queue for the new engine.
+                                let stopped = time::timeout(ENGINE_STOP_TIMEOUT, async {
+                                    while let Some(message) = worker_receiver.recv().await {
+                                        if matches!(message, WorkerMessage::ManagerStopped) {
+                                            break;
+                                        }
+                                    }
+                                })
+                                .await;
+                                if stopped.is_err() {
+                                    // Never start a second engine beside one that did not stop for
+                                    // the reset; stop the daemon, so its exit reports the failure.
+                                    error!("[PrimaryWorker] The audio engine did not stop for the reset");
+                                    let _ = self.manager_alive.send(false);
+                                    engine_stop_failed = true;
+                                    self.shutdown.trigger();
+                                    break 'main;
+                                }
+                                break;
                             }
                             MessageResult::None => {}
                         }
@@ -241,44 +267,9 @@ impl PrimaryWorker {
                                 self.update_status(&command_sender, false).await;
                                 profile_changed = true;
                             }
-                            WorkerMessage::ManagerStopped => {
-                                // Something's stopped the manager, we need to restart it.
-                                info!("[PrimaryWorker] Pipewire Manager stopped");
-                                let _ = self.manager_alive.send(false);
-
-                                // Mixyard: the manager sends its stop result right after this
-                                // message; keep it, so a panic here still fails the daemon's exit
-                                // (also when a shutdown arrives during the restart delay).
-                                let stop = engine_stop(stop_receiver).await;
-                                if stop != EngineStop::Clean {
-                                    engine_stop_failed = true;
-                                }
-
-                                // Mixyard: restart from the session's current state, and save it.
-                                // Never beside an engine that may still run: stop instead.
-                                if let Some(status) = &self.last_status {
-                                    session_profile = Some(status.audio.profile.clone());
-                                    let _ = self.save_profile(&profile_path, &status.audio.profile);
-                                }
-                                if stop == EngineStop::Stuck {
-                                    self.shutdown.trigger();
-                                    break 'main;
-                                }
-                                continue 'main;
-                            }
+                            // Something's stopped the manager, we need to restart it.
+                            WorkerMessage::ManagerStopped => break,
                         }
-                    }
-
-                    // Mixyard: never start a second engine beside one that did not stop for the
-                    // reset; stop the daemon instead, so its exit reports the failure. (The
-                    // future is built, not polled, while there is no deadline.)
-                    _ = time::sleep_until(reset_deadline.unwrap_or_else(time::Instant::now)),
-                        if reset_deadline.is_some() => {
-                        error!("[PrimaryWorker] The audio engine did not stop for the reset");
-                        let _ = self.manager_alive.send(false);
-                        engine_stop_failed = true;
-                        self.shutdown.trigger();
-                        break 'main;
                     }
 
                     _ = profile_tick.tick() => {
@@ -305,6 +296,29 @@ impl PrimaryWorker {
                         break 'main;
                     }
                 }
+            }
+
+            // The manager stopped, on its own or for a reset.
+            info!("[PrimaryWorker] Pipewire Manager stopped");
+            let _ = self.manager_alive.send(false);
+
+            // Mixyard: the manager sends its stop result right after `ManagerStopped`; keep it, so
+            // a panic here still fails the daemon's exit (also when a shutdown arrives during the
+            // restart delay).
+            let stop = engine_stop(stop_receiver).await;
+            if stop != EngineStop::Clean {
+                engine_stop_failed = true;
+            }
+
+            // Mixyard: restart from the session's current state, and save it. Never beside an
+            // engine that may still run: stop instead.
+            if let Some(status) = &self.last_status {
+                session_profile = Some(status.audio.profile.clone());
+                let _ = self.save_profile(&profile_path, &status.audio.profile);
+            }
+            if stop == EngineStop::Stuck {
+                self.shutdown.trigger();
+                break 'main;
             }
         }
 

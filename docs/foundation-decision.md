@@ -212,10 +212,11 @@ filters are part of Pipeweaver's real-time work, outside this change.
   microphone attached to a silent source is treated as Mixyard's and unmuted
   when the source becomes audible. A live microphone newly attached to a
   silent synced source is muted at once. One no synced source uses any more
-  keeps the mute it has. After the fade, the mute is sent only if PipeWire
-  still reports the microphone unmuted (or reported nothing since an unmute
-  Mixyard sent less than 2 s earlier), so a desktop mute during the fade
-  stays the desktop's. PipeWire's reports carry no sender: for 2 s after a
+  keeps the mute it has. Every mute Mixyard sends (after the fade, or when an
+  attach or detach leaves a microphone silent) is sent only if PipeWire still
+  reports the microphone unmuted (or reported nothing since an unmute Mixyard
+  sent less than 2 s earlier), so a desktop mute in the meantime stays the
+  desktop's. PipeWire's reports carry no sender: for 2 s after a
   change Mixyard reads a report of its own last value as its echo, so a
   desktop change of that same value in that window, or one that crosses a
   Mixyard mute in flight, can still be taken for Mixyard's.

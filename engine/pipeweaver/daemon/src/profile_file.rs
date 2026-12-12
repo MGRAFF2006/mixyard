@@ -53,8 +53,9 @@ pub fn read_profile(path: &Path) -> Result<(Profile, bool)> {
                     return Ok(result);
                 }
                 Err(ParseError::Migration(e)) => {
-                    return Err(anyhow!("{e}"))
-                        .context("the A/B profile was left as it is; its backup is next to it");
+                    return Err(anyhow!("{e}")).context(
+                        "the A/B profile was left as it is, and the daemon did not start",
+                    );
                 }
                 Err(ParseError::Unreadable(e)) => e,
             }
@@ -248,8 +249,9 @@ fn sync_parent(path: &Path) -> Result<()> {
 enum ParseError {
     /// Not a profile this build can read: set it aside.
     Unreadable(String),
-    /// A valid A/B profile that does not fit the matrix: leave it in place, so a build with
-    /// more room (or a hand edit) can still migrate it.
+    /// A valid A/B profile that does not fit the matrix, or whose meaning the migration would
+    /// have to guess: leave it in place, so a build with more room (or a hand edit) can still
+    /// migrate it.
     Migration(MigrateError),
 }
 
@@ -259,7 +261,9 @@ fn parse_profile(bytes: &[u8]) -> Result<(Profile, bool), ParseError> {
         serde_json::from_slice(bytes).map_err(|e| ParseError::Unreadable(e.to_string()))?;
     let (value, migrated) = match migrate_to_current(value, &mut ulid::Ulid::generate) {
         Ok(result) => result,
-        Err(e @ MigrateError::TooLarge(_)) => return Err(ParseError::Migration(e)),
+        Err(e @ (MigrateError::TooLarge(_) | MigrateError::Ambiguous(_))) => {
+            return Err(ParseError::Migration(e));
+        }
         Err(e) => return Err(ParseError::Unreadable(e.to_string())),
     };
     let profile =
@@ -684,6 +688,33 @@ mod tests {
             fs::read_dir(&dir).unwrap().count(),
             1,
             "no backup until it fits"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two spellings of one source with different routes: version 1 kept the last in file
+    /// order, which a migration cannot see. The file stays as it is, not set aside.
+    #[test]
+    fn an_ab_profile_with_conflicting_route_keys_stays_in_place() {
+        let dir = scratch_dir("ab-ambiguous");
+        let path = dir.join("mixyard-profile.json");
+        let source = "01H00000000000000000000AAA";
+        let v1 = format!(
+            r#"{{"routes": {{"{source}": ["01H00000000000000000000BBB"], "{}": []}}}}"#,
+            source.to_lowercase()
+        );
+        fs::write(&path, &v1).unwrap();
+
+        let error = read_profile(&path).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("cannot be migrated"),
+            "{error:#}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), v1, "not set aside");
+        assert_eq!(
+            fs::read_dir(&dir).unwrap().count(),
+            1,
+            "nothing else written"
         );
         fs::remove_dir_all(&dir).unwrap();
     }

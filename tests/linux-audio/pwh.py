@@ -232,6 +232,13 @@ def cmd_levels(args):
                 first = res["glitches"][0]
                 errors.append(f"{len(res['glitches'])} glitched 10 ms block(s), first block {first['block']} "
                               f"on channel {first['channel']}")
+            elif res["glitches"] and args.glitch_span:
+                # The accepted glitches must be one event (where a --fit tone
+                # stops), not faults spread over the capture.
+                found = [g["block"] for g in res["glitches"]]
+                if max(found) - min(found) + 1 > args.glitch_span:
+                    errors.append(f"glitched 10 ms blocks {min(found)} to {max(found)} span more than "
+                                  f"{args.glitch_span} block(s)")
     if res["non_finite"]:
         errors.append("non-finite samples")
     if errors:
@@ -1360,6 +1367,8 @@ def main():
                    help="FREQ fitted in the 10 ms blocks but not checked (repeatable)")
     p.add_argument("--allow-glitches", type=int, default=0,
                    help="glitched 10 ms blocks accepted, such as where a --fit tone stops")
+    p.add_argument("--glitch-span", type=int, default=0,
+                   help="accepted glitched blocks must lie within this many adjacent blocks (0 = anywhere)")
     p.set_defaults(fn=cmd_levels)
 
     p = sub.add_parser("stream", help="endless raw Float32 stereo signal on stdout")
