@@ -200,20 +200,13 @@ impl PrimaryWorker {
 
             debug!("[PrimaryWorker] Pipewire Manager Ready, Loading Initial Status");
 
-            // Load the initial status. Mixyard (#193): it covers every change before it,
-            // and the notifications are still taken while the manager answers.
-            if !notes.stopped {
-                notes.changed = false;
-                let initial = self.update_status(&command_sender, true);
-                while_noting(initial, &mut worker_receiver, &mut notes).await;
-            }
-            // Mixyard (#193): an engine that stopped while starting is not reported alive.
-            if !notes.stopped {
-                // A change after the initial status's snapshot is read again.
-                if notes.changed {
-                    self.update_status(&command_sender, false).await;
-                }
-
+            // Load the initial status. Mixyard (#193): an engine that stopped while starting,
+            // or whose status could not be read, is not reported alive.
+            let status_read = !notes.stopped
+                && self
+                    .read_first_status(&command_sender, &mut worker_receiver, &mut notes)
+                    .await;
+            if status_read && !notes.stopped {
                 // Set the manager as alive
                 let _ = self.manager_alive.send(true);
             }
@@ -455,6 +448,31 @@ impl PrimaryWorker {
     }
 
     /// Refreshes `last_status` from the PipeWire manager; false if it could not be reached.
+    /// Mixyard (#193): reads the status once the engine is ready. The engine's notifications
+    /// are taken meanwhile, so an engine blocked on a full worker queue still answers; a change
+    /// during a read is read again, a few times at most. False if a read failed.
+    async fn read_first_status(
+        &mut self,
+        pw_tx: &Manage,
+        receiver: &mut mpsc::Receiver<WorkerMessage>,
+        notes: &mut StartNotes,
+    ) -> bool {
+        let mut initial = true;
+        for _ in 0..FIRST_STATUS_READS {
+            // The read covers every change before it.
+            notes.changed = false;
+            let read = self.update_status(pw_tx, initial);
+            if !while_noting(read, receiver, notes).await {
+                return false;
+            }
+            if notes.stopped || !notes.changed {
+                break;
+            }
+            initial = false;
+        }
+        true
+    }
+
     async fn update_status(&mut self, pw_tx: &Manage, initial: bool) -> bool {
         let mut status = DaemonStatus::default();
 
@@ -557,6 +575,9 @@ impl PrimaryWorker {
 /// request that never completes counts as an unclean stop, so a shutdown
 /// never hangs on it.
 const ENGINE_STOP_TIMEOUT: Duration = Duration::from_secs(15);
+/// Mixyard (#193): the most status reads before the engine is reported alive. A change
+/// during the last one is covered by the next notification's read.
+const FIRST_STATUS_READS: usize = 4;
 
 /// Mixyard: how the audio engine stopped.
 #[derive(Debug, PartialEq)]
@@ -780,6 +801,7 @@ mod tests {
     //! Mixyard: a change is acknowledged only once the session's state holds it, so an engine
     //! restart right after the acknowledgement cannot undo it.
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::broadcast;
     use ulid::Ulid;
 
@@ -874,39 +896,65 @@ mod tests {
         assert_eq!(engine_stop_within(rx, limit).await, EngineStop::Unclean);
     }
 
-    /// A stand-in for an engine that reports more changes than the worker queue holds before
-    /// it reads its next command, as the real one may while it starts.
-    fn busy_engine() -> (Manage, mpsc::Receiver<WorkerMessage>) {
+    /// A stand-in for an engine that, before it answers each of its first `busy` status
+    /// requests, reports more changes than the worker queue holds, as the real one may while
+    /// it starts, and answers once the worker took them. Later requests are answered at once.
+    /// Counts the requests it answered.
+    fn busy_engine(busy: usize) -> (Manage, mpsc::Receiver<WorkerMessage>, Arc<AtomicUsize>) {
         let (tx, mut rx) = mpsc::channel(8);
         let (worker_tx, worker_rx) = mpsc::channel(4);
+        let answered = Arc::new(AtomicUsize::new(0));
+        let count = answered.clone();
         tokio::spawn(async move {
             let _ = worker_tx.send(WorkerMessage::ProfileChanged).await;
-            for _ in 0..16 {
-                let _ = worker_tx.send(WorkerMessage::TransientChange).await;
-            }
-            if let Some(ManagerMessage::GetAudioConfiguration(reply)) = rx.recv().await {
+            for round in 0.. {
+                if round < busy {
+                    for _ in 0..16 {
+                        let _ = worker_tx.send(WorkerMessage::TransientChange).await;
+                    }
+                    // Answer once the worker took them all, so no change is left for later.
+                    while worker_tx.capacity() < worker_tx.max_capacity() {
+                        task::yield_now().await;
+                    }
+                }
+                let Some(ManagerMessage::GetAudioConfiguration(reply)) = rx.recv().await else {
+                    break;
+                };
                 let _ = reply.send(AudioConfiguration::default());
+                count.fetch_add(1, Ordering::SeqCst);
             }
         });
-        (tx, worker_rx)
+        (tx, worker_rx, answered)
     }
 
-    /// Mixyard (#193): the first status read after the start takes the engine's notifications
-    /// meanwhile; without that, an engine blocked on the full queue never answers it.
-    #[tokio::test]
-    async fn the_first_status_is_read_while_the_engine_reports_changes() {
-        let limit = Duration::from_secs(5);
-        let (pw_tx, mut worker_rx) = busy_engine();
+    async fn first_status(busy: usize) -> (bool, StartNotes, usize) {
+        let (pw_tx, mut worker_rx, answered) = busy_engine(busy);
         let mut notes = StartNotes::default();
         let mut worker = worker();
-        let status = worker.update_status(&pw_tx, true);
-        let read = time::timeout(limit, while_noting(status, &mut worker_rx, &mut notes)).await;
-        assert_eq!(read.ok(), Some(true), "the engine blocked");
-        assert!(notes.changed && notes.profile_changed && !notes.stopped);
+        let read = worker.read_first_status(&pw_tx, &mut worker_rx, &mut notes);
+        let read = time::timeout(Duration::from_secs(5), read).await;
+        let read = read.expect("the engine blocked");
+        (read, notes, answered.load(Ordering::SeqCst))
+    }
 
-        let (pw_tx, _worker_rx) = busy_engine();
+    /// Mixyard (#193): the status reads after the start take the engine's notifications
+    /// meanwhile; without that, an engine blocked on the full queue never answers.
+    #[tokio::test]
+    async fn the_first_status_is_read_while_the_engine_reports_changes() {
+        // Changes during the first two reads: a third, quiet read follows.
+        let (read, notes, answered) = first_status(2).await;
+        assert!(read && notes.profile_changed && !notes.changed && !notes.stopped);
+        assert_eq!(answered, 3);
+
+        // An engine that keeps changing is still reported, after a bounded number of reads.
+        let (read, _, answered) = first_status(usize::MAX).await;
+        assert!(read);
+        assert_eq!(answered, FIRST_STATUS_READS);
+
+        // Without taking the notifications, the engine never answers.
+        let (pw_tx, _worker_rx, _) = busy_engine(1);
         let short = Duration::from_millis(200);
-        let plain = time::timeout(short, worker.update_status(&pw_tx, true)).await;
+        let plain = time::timeout(short, worker().update_status(&pw_tx, true)).await;
         assert!(plain.is_err(), "without the notes the engine never answers");
     }
 
