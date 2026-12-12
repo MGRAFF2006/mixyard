@@ -158,10 +158,10 @@ port whose last buffer is still unconsumed: that port loses the cycle's
 quantum once instead of falling a quantum behind for good. The debug log
 counts these skips ("held outputs"). This is a plausible cause of the one
 capture on PipeWire 1.4 whose right channel stayed a quantum behind its left,
-not a proven one: the guard never fired in the runs since, and Pipeweaver's
-own filters (the effects and pass-throughs of a target's chain) still
-queue an output buffer every cycle, so the same lag can arise there. Those
-filters are part of Pipeweaver's real-time work, outside this change.
+not a proven one: the guard never fired in the runs since. Pipeweaver's own
+filters (the effects and pass-throughs of each chain) queued an output buffer
+every cycle, so the same lag could arise there; since the real-time work of
+2026-12-12 they share the matrix's port code and skip such a port too.
 
 ## Alternatives rejected
 
@@ -174,12 +174,14 @@ filters are part of Pipeweaver's real-time work, outside this change.
 
 ## Risks we accept, and how we contain them
 
-- **Pipeweaver's audio callbacks are not real-time safe.** The per-source
-  filters allocate per cycle and take a write lock, and the meter uses
-  `blocking_send`. The mix matrix's own callback does none of this (no
-  allocation, locks or blocking; checked by a counting allocator in its
-  tests), but it shares a graph with those filters. This is fixed in a later
-  PR on the fork; until then, the soak test on the roadmap stays open.
+- **Pipeweaver's audio callbacks were not real-time safe.** The per-source
+  filters allocated per cycle and took a write lock shared with parameter
+  edits, and the meter used `blocking_send`. Fixed on 2026-12-12: no filter
+  Mixyard creates allocates, locks, waits or sends on the data thread, and
+  the audio suite audits that thread in a running daemon (case 17). What
+  remains: the data thread runs without real-time priority where RTKit is
+  missing (as in CI), and the LV2 host, still off, would run third-party
+  plugin code there.
 - **The control API has no authentication.** This fork binds it to loopback
   only, with no option to change that, and rejects foreign `Host` values,
   cross-origin writes and cross-origin WebSocket upgrades. Any other local user

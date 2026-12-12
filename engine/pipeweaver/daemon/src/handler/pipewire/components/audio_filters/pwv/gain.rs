@@ -1,19 +1,32 @@
 use crate::{APP_ID, APP_NAME, APP_NAME_ID};
 use anyhow::bail;
 use log::debug;
-use pipeweaver_pipewire::{FilterHandler, FilterProperties, MediaClass};
+use pipeweaver_pipewire::{
+    AtomicF32, FilterHandler, FilterProcessor, FilterProperties, MediaClass, ParamSeq,
+};
 use pipeweaver_shared::{FilterProperty, FilterState, FilterValue};
 use std::collections::HashMap;
 use std::str::FromStr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use ulid::Ulid;
 
+/// The parameters, shared between the control side and the process callback,
+/// which reads them as one set (see [`ParamSeq`]).
+struct GainShared {
+    seq: ParamSeq,
+    enabled: AtomicBool,
+    /// dB, -36 to +36.
+    amount: AtomicF32,
+}
+
+/// The control side: the process callback applies a change from its next cycle.
 pub struct GainFilter {
-    enabled: bool,
-    amount: f32,
+    shared: Arc<GainShared>,
 }
 
 impl GainFilter {
-    pub(crate) fn new(values: HashMap<String, FilterValue>) -> Self {
+    pub(crate) fn new(values: HashMap<String, FilterValue>) -> (Self, GainProcessor) {
         let amount = values.get("amount").unwrap_or(&FilterValue::Float32(0.0));
         let amount = match amount {
             FilterValue::Float32(amount) => *amount,
@@ -27,7 +40,22 @@ impl GainFilter {
             _ => true,
         };
 
-        Self { enabled, amount }
+        let shared = Arc::new(GainShared {
+            seq: ParamSeq::default(),
+            enabled: AtomicBool::new(enabled),
+            amount: AtomicF32::new(amount),
+        });
+        (
+            Self {
+                shared: shared.clone(),
+            },
+            GainProcessor {
+                shared,
+                seen: 0,
+                enabled,
+                gain: db_to_gain(amount),
+            },
+        )
     }
 }
 
@@ -46,7 +74,7 @@ impl FilterHandler for GainFilter {
                 id: GainProperties::Enabled as u32,
                 name: "Enabled".to_string(),
                 symbol: "enabled".to_string(),
-                value: FilterValue::Bool(self.enabled),
+                value: FilterValue::Bool(self.shared.enabled.load(Ordering::Relaxed)),
 
                 min: 0.0,
                 max: 1.0,
@@ -59,7 +87,7 @@ impl FilterHandler for GainFilter {
                 id: GainProperties::Amount as u32,
                 name: "Amount".to_string(),
                 symbol: "amount".to_string(),
-                value: FilterValue::Float32(self.amount),
+                value: FilterValue::Float32(self.shared.amount.load()),
 
                 min: -36.0,
                 max: 36.0,
@@ -72,10 +100,11 @@ impl FilterHandler for GainFilter {
 
     fn set_property(&mut self, id: u32, value: FilterValue) -> anyhow::Result<String> {
         let prop = GainProperties::try_from(id).expect("Invalid property ID");
+        let _write = self.shared.seq.write();
         match prop {
             GainProperties::Enabled => {
                 if let FilterValue::Bool(value) = value {
-                    self.enabled = value;
+                    self.shared.enabled.store(value, Ordering::Relaxed);
                     Ok("enabled".into())
                 } else {
                     bail!("Attempted to Set Enabled as non-boolean");
@@ -83,7 +112,7 @@ impl FilterHandler for GainFilter {
             }
             GainProperties::Amount => {
                 if let FilterValue::Float32(value) = value {
-                    self.amount = value.clamp(-36.0, 36.0);
+                    self.shared.amount.store(value.clamp(-36.0, 36.0));
                     Ok("amount".into())
                 } else {
                     bail!("Attempted to Set Volume as non-decibel float");
@@ -92,18 +121,47 @@ impl FilterHandler for GainFilter {
         }
     }
 
-    fn process_samples(&mut self, inputs: Vec<&mut [f32]>, mut outputs: Vec<&mut [f32]>) {
-        for (i, input) in inputs.iter().enumerate() {
-            if input.is_empty() || outputs[i].is_empty() {
-                continue;
-            }
-            if self.enabled {
-                let gain = 10.0_f32.powf(self.amount / 20.0);
-                for (input_sample, output_sample) in input.iter().zip(outputs[i].iter_mut()) {
+    fn set_properties(&mut self, values: Vec<(u32, FilterValue)>) -> anyhow::Result<()> {
+        // One set for the process callback (see ParamSeq).
+        let shared = self.shared.clone();
+        let _write = shared.seq.write();
+        for (id, value) in values {
+            self.set_property(id, value)?;
+        }
+        Ok(())
+    }
+}
+
+/// The process callback's side.
+pub struct GainProcessor {
+    shared: Arc<GainShared>,
+    /// The parameter set last read (see [`ParamSeq::read_newer`]).
+    seen: u32,
+    enabled: bool,
+    gain: f32,
+}
+
+fn db_to_gain(db: f32) -> f32 {
+    10.0_f32.powf(db / 20.0)
+}
+
+impl FilterProcessor for GainProcessor {
+    fn process_samples(&mut self, inputs: &[&[f32]], outputs: &mut [&mut [f32]]) {
+        let shared = &self.shared;
+        if let Some((enabled, amount)) = shared.seq.read_newer(&mut self.seen, || {
+            (shared.enabled.load(Ordering::Relaxed), shared.amount.load())
+        }) {
+            self.enabled = enabled;
+            self.gain = db_to_gain(amount);
+        }
+        let (enabled, gain) = (self.enabled, self.gain);
+        for (input, output) in inputs.iter().zip(outputs.iter_mut()) {
+            if enabled {
+                for (input_sample, output_sample) in input.iter().zip(output.iter_mut()) {
                     *output_sample = *input_sample * gain;
                 }
             } else {
-                outputs[i].copy_from_slice(input);
+                output.copy_from_slice(input);
             }
         }
     }
@@ -119,7 +177,7 @@ pub fn filter_gain(
     debug!("Filter Name: {}", filter_name);
 
     // Some plugins may have specific defaults, merge them with the incoming map
-    let callback = GainFilter::new(defaults);
+    let (callback, processor) = GainFilter::new(defaults);
 
     let props = FilterProperties {
         filter_id: id,
@@ -133,6 +191,7 @@ pub fn filter_gain(
         linger: false,
 
         callback: Box::new(callback),
+        processor: Box::new(processor),
         ready_sender: None,
     };
 
@@ -167,5 +226,42 @@ impl TryFrom<u32> for GainProperties {
             1 => Ok(GainProperties::Amount),
             _ => Err(format!("Invalid Value: {value}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(processor: &mut GainProcessor) -> f32 {
+        let input = [0.25_f32; 4];
+        let mut output = [0.0_f32; 4];
+        processor.process_samples(&[&input], &mut [&mut output]);
+        output[0] / input[0]
+    }
+
+    #[test]
+    fn a_cycle_inside_a_batch_keeps_the_previous_settings() {
+        // Enabled at 0 dB, then the batch (+12 dB, disabled): both ends are unity,
+        // but half of it (+12 dB still enabled) is not.
+        let (mut filter, mut processor) = GainFilter::new(HashMap::new());
+        assert_eq!(run(&mut processor), 1.0);
+
+        let shared = filter.shared.clone();
+        let batch = shared.seq.write();
+        filter
+            .set_property(GainProperties::Amount as u32, FilterValue::Float32(12.0))
+            .unwrap();
+        assert_eq!(run(&mut processor), 1.0, "a cycle saw half a batch");
+        filter
+            .set_property(GainProperties::Enabled as u32, FilterValue::Bool(false))
+            .unwrap();
+        drop(batch);
+        assert_eq!(run(&mut processor), 1.0);
+
+        filter
+            .set_property(GainProperties::Enabled as u32, FilterValue::Bool(true))
+            .unwrap();
+        assert!((run(&mut processor) - db_to_gain(12.0)).abs() < 1e-6);
     }
 }

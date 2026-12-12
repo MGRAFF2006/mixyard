@@ -2,9 +2,8 @@ use crate::registry::PipewireRegistry;
 use crate::store::{Store, create_port_link};
 use crate::{DeviceRoute, MediaClass, PWReceiver, PipewireStop};
 use crate::{
-    FilterHandler, FilterProperties, FilterProperty, FilterValue, LinkType, MatrixProperties,
-    MatrixSpec, MatrixSyncRequest, NodeProperties, NodeTarget, PipewireInternalMessage,
-    PipewireReceiver,
+    FilterProperties, FilterProperty, FilterValue, LinkType, MatrixProperties, MatrixSpec,
+    MatrixSyncRequest, NodeProperties, NodeTarget, PipewireInternalMessage, PipewireReceiver,
 };
 use anyhow::Result;
 use anyhow::{anyhow, bail};
@@ -37,10 +36,6 @@ const MATRIX_TICK: Duration = Duration::from_millis(20);
 /// How often the main loop applies the foreign-link rules after the graph changed. A link
 /// that closes a feedback loop through Mixyard is gone within about this long.
 const FOREIGN_LINK_TICK: Duration = Duration::from_millis(50);
-
-pub(crate) struct FilterData {
-    pub callback: Box<dyn FilterHandler>,
-}
 
 struct PipewireManager {
     core: CoreRc,
@@ -585,11 +580,14 @@ pub fn run_pw_main_loop(
     start_tx.send(Ok(())).expect("OneShot Channel is broken!");
     mainloop.run();
 
-    // Mixyard: tear the matrix down here, where its result can be reported.
-    let stop = if teardown_store.borrow_mut().matrix_close() {
+    // Mixyard: tear the filters and the matrix down here, where the result
+    // can be reported.
+    let filters_closed = teardown_store.borrow_mut().filters_close();
+    let matrix_closed = teardown_store.borrow_mut().matrix_close();
+    let stop = if filters_closed && matrix_closed {
         PipewireStop::Clean
     } else {
-        warn!("[PIPEWIRE] The matrix filter did not disconnect cleanly");
+        warn!("[PIPEWIRE] A filter did not disconnect cleanly");
         PipewireStop::Leaked
     };
 

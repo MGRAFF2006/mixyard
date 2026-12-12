@@ -27,9 +27,10 @@ graph:
 | 14. Foreign links | A foreign link from Mon's monitor into Alpha (a loop through the matrix) is removed within 1 s and reported as removed; a foreign link from the microphone into Bravo stays and is reported; application streams are not reported; a removed foreign link is no longer reported | `pw-dump`, daemon status |
 | 15. Link endpoints | (Test-only hook, see Run it.) Arming a sink makes Mixyard's link land on another sink that was never armed, as PipeWire 1.0 does when the armed sink's port id passed to another device before it handled the request (#163): for a physical and a virtual output, the daemon logs that it destroyed the link that joined the other sink, the other sink has no link within 1 s and hears at most 50 ms of sound (exact zeros afterwards), and the armed sink ends disarmed and unlinked | daemon log, `pw-dump`, monitor capture (`pwh.py sound-frames`, `silence`), daemon status |
 | 16. Product CLI | (Runs last, against the daemon of cases 10 and 11.) `mixyard status` without a profile claims nothing applied; `mixyard apply` of a profile with recording inputs is refused without `--reviewed` and saves no draft or engine change, and `--dry-run` lists steps and changes nothing; with it, the engine holds exactly the profile (the earlier strips are gone) and `status` agrees; the profile's sends play at their levels; `mixyard set` moves one send to a new level and leaves the other, and saves it in the desired draft; `mute` silences that send, `unmute` restores it; a send changed with `mixyard-client` shows as the only difference in `status`, `set` on another send is then refused (exit 6) and saves nothing, and `apply` restores it with one step; a stop sent to the HTTP API is refused and the daemon keeps running; `mixyard stop`, sent while an engine reset has the PipeWire manager down, ends the daemon with status 0, removes its socket and every Mixyard node, and logs no panic; afterwards `status` reports `not-running`, a second `stop` succeeds, and `set` exits 4 without changing the draft | `levels` on the output's capture, the profile store, `pw-dump`, exit status |
+| 17. Real-time safety | (Runs after case 15.) PipeWire's data threads make no malloc-family call, futex wait or wake, contended pthread lock wait, condition wait, `sched_yield` or sleep: over each daemon's whole run, teardown included (checked at every stop, in the full suite and in `--matrix-only`), and in three windows of this case, which puts every effect (gain, RNNoise, bleep) on one source. Before the daemon starts, a positive control shows the audit flags each kind. First each effect shows in the target's audio: RNNoise's voice detector takes the tone for speech, so it passes at −6 dB in every second (a detector that never ran would close the gate; the denoiser reshapes the tone's phase from frame to frame, so its 10 ms blocks are not checked), and with the detector's threshold at 1, so nothing counts as speech, the gate takes it at least 20 dB below the gain's −6 dB; the bleep replaces it with its own tone. On one meter socket, from its first reading on, the source's meter reads the tone at −6 dB, follows it to −26 dB and reads 0 % once it stops: every reading of each 2 s step is in its band, with at least 5 readings in every second. Then the windows: all effects running while their parameters change, with a meter reading in every second; edit batches (2000 values each, from four connections, at least 10 000 values applied and at least 2 replies for every filter in every second, none started after the window) back to back, including two-property gain batches that alternate between two unity settings, while the target stays at exactly 0 dB in every 10 ms block (half a batch would play at +12 dB); and the same edits at a 64-frame quantum, where a lock the callback shared with the edits would be hit many times a second. A probe filter that lives only around that window (its last reply at most 0.5 s after the end) must log, after its disconnect, that its shortest and longest cycle were both 64 frames, and so many cycles that at least 3/4 of what a 64-frame quantum gives fell within the edits (from the first request to the last reply), even if it ran at full rate whenever it lived outside them (`pwh.py probe-bound`). Every daemon's whole run is audited when it stops, also the last one, which `mixyard stop` ends (case 16) | `rt-audit.so` (`LD_PRELOAD`), `rt-audit-selftest`, `pwh.py rt-audit`, `levels`, `hammer`, `meter-ws`, `meter-steps`, `probe-bound`, daemon log |
 
 Expected levels come from the dB values the test sets, not from the daemon.
-Cases 3–8 also run on their own at 44.1 kHz (`--rate 44100 --matrix-only`).
+Cases 3–8 and 17 also run on their own at 44.1 kHz (`--rate 44100 --matrix-only`).
 
 `levels` checks each tone in every second and in every 10 ms block: the
 signal must be exactly the expected tones, without silence, clicks or a phase
@@ -63,11 +64,56 @@ command's capture frame that the 800 ms full-level window alone accepts, a fade
 300 ms after that frame, and a mono capture. `lag` and `zero-runs` were checked against synthetic
 signals with a one-quantum delay, silent channels and a gap.
 
-Any deviation fails the run. The engine's audio callback is not real-time
-safe yet, so a capture can contain a dropout; a flaky hosted run is rerun by
-hand, and GitHub records the rerun on the pull request. A failed level check
+Any deviation fails the run, including a dropout. There are no automatic
+retries: a flaky hosted run is rerun by hand, and GitHub records the rerun on
+the pull request. A failed level check
 writes what was measured to the log and the job summary, and CI keeps the
 captures.
+
+## Real-time audit
+
+`rt-audit.c` is built at the start of each run and preloaded into the
+daemon. It interposes the allocator; `syscall` for futex waits (how Rust's
+`std` and `parking_lot` block on a lock or channel) and futex wakes (how
+they hand work to a thread waiting on a lock, condvar, `std` channel or
+thread park, even when the sender neither allocates nor blocks; a tokio
+worker parked in its I/O driver is woken through an eventfd instead, which
+is not seen); `sched_yield` (`parking_lot` spinning on a
+held lock); the sleep calls; pthread mutexes, rwlocks and semaphores (tried
+first, so only a lock another thread holds counts); and condition waits. It
+logs each such call made on a thread PipeWire names `data-loop`
+(`pw-data-loop` on 1.0, `data-loop.N` later), with a backtrace for a
+thread's first 200. Once a second it logs that each data thread is alive, so
+a check fails if it saw no data thread at all. It counts everything on the
+thread, PipeWire's own work included. Each daemon gets a fresh log, and a
+check accepts only that daemon's process in it.
+
+Its limits: a lock taken without contention is a single atomic instruction;
+glibc's own internal futex calls, other system calls (PipeWire signals its
+graph with `write` and `read` on eventfds) and lock-free spinning leave no
+trace either. Case 17 therefore makes contention likely: while edit batches
+run (at least 10 000 values/s), a shared lock is held for well under 1 % of
+the time, so at CI's quantum (2048) the callback rarely meets it; at 64
+frames it does many times a second, and a probe filter's cycle count shows
+that window ran at that quantum. Checked by mutants on a Boat VM (PipeWire 1.0.5), one
+`--matrix-only` run each from a clean build of the changed crates, after an
+unmutated run passed: one `Vec` allocated per cycle in the filter callback
+fails the first window (4878 allocations); a `try_send` per cycle on a
+channel whose receiver waits, which neither allocates nor blocks, fails it
+too (2483 wakes); upstream's per-filter lock, taken by the callback and by
+parameter edits, fails the 64-frame window (4 waits in `parking_lot`'s
+rwlock; in one earlier run it failed the first window), and with the first
+two windows' audits switched off it failed the 64-frame window in 7 runs of
+7 (6 to 35 waits); an RNNoise that never runs its network fails the speech
+check (the tone at 5e-5); a meter that publishes a constant peak fails the
+−26 dB step.
+A gain that reads its two values without `ParamSeq` passes the suite: a
+cycle would have to land between the two stores of one batch, nanoseconds
+apart, so the unit test `a_cycle_inside_a_batch_keeps_the_previous_settings`
+in `pwv/gain.rs` covers it instead and fails on that mutant. The audit found that
+RNNoise allocated in its first frame on every new data thread (nnnoiseless
+plans its FFTs lazily in thread-locals), now patched (see
+`engine/pipeweaver/vendor/nnnoiseless/MIXYARD.md`).
 
 Case 8 measures from the source node's monitor, not from the player: on
 PipeWire 1.4 the hop from a client stream into a virtual source node can add
@@ -109,6 +155,10 @@ machine. Logs, captures, `pw-dump` snapshots and each check's JSON land in
 - `matrix.sh`: the mix matrix cases (3–8).
 - `consent.sh`: microphone consent, output arming, foreign links and link
   endpoints (12–15), run after case 8.
+- `rt.sh`, `rt-audit.c`, `rt-audit-selftest.c`: the real-time audit, its
+  positive control and case 17. The audit needs a C
+  compiler (`install-deps.sh` installs `gcc`) and `addr2line` (binutils) to
+  name the code in a backtrace.
 - `cli.sh`: the product CLI `mixyard` against the daemon (16), run last.
 - `run.sh`: the cases above; `--rate HZ` sets the graph rate and
-  `--matrix-only` runs cases 3–8 alone.
+  `--matrix-only` runs cases 3–8 and 17 alone.

@@ -22,6 +22,8 @@ default-members = [
     "profile",
     "shared",
 ]
+# Patched third-party crates (see [patch.crates-io]): built as dependencies, not members.
+exclude = ["vendor/nnnoiseless"]
 
 [workspace.package]
 # Mixyard fork of Pipeweaver 0.1.9 (b9c1559); see engine/README.md.
@@ -68,3 +70,9 @@ ulid = { version = "3.0", features = ["serde"] }
 
 ### TokIO
 tokio = { version = "1.51", features = ["rt-multi-thread", "sync", "macros"] }
+
+# Mixyard: nnnoiseless 0.5.2 with its FFTs planned and allocated up front, so
+# RNNoise never allocates on PipeWire's real-time thread. See
+# vendor/nnnoiseless/MIXYARD.md.
+[patch.crates-io]
+nnnoiseless = { path = "vendor/nnnoiseless" }

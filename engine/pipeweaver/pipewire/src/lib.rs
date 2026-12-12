@@ -458,7 +458,10 @@ pub struct FilterProperties {
 
     pub class: MediaClass,
     pub linger: bool,
+    /// The parameters, on the main loop.
     pub callback: Box<dyn FilterHandler>,
+    /// The audio processing, in the real-time process callback.
+    pub processor: Box<dyn FilterProcessor>,
 
     pub ready_sender: Option<oneshot::Sender<()>>,
 }
@@ -546,7 +549,12 @@ pub enum NodeTarget {
     UnmanagedNode(u32),
 }
 
-pub type FilterCallback = dyn FnMut(Vec<&mut [f32]>, Vec<&mut [f32]>) + Send;
+/// The control side of a filter Mixyard creates: describes and changes its
+/// parameters on the PipeWire main loop. It shares them with its
+/// [`FilterProcessor`] through atomics only (see [`AtomicF32`]); the process
+/// callback picks a change up at the start of its next cycle. A filter whose
+/// callback reads several parameters publishes each change, and each batch
+/// from [`Self::set_properties`], as one set (see [`ParamSeq`]).
 pub trait FilterHandler: Send + 'static {
     fn get_properties(&self) -> Vec<FilterProperty>;
     fn get_property(&self, id: u32) -> FilterProperty;
@@ -558,8 +566,154 @@ pub trait FilterHandler: Send + 'static {
         }
         Ok(())
     }
+}
 
-    fn process_samples(&mut self, inputs: Vec<&mut [f32]>, outputs: Vec<&mut [f32]>);
+/// The audio side of a filter Mixyard creates: runs in the filter's process
+/// callback on PipeWire's real-time data thread. It must not allocate or
+/// free memory, take a lock, block, make a system call or panic; everything it
+/// needs is allocated when the filter is created, and it is dropped on the
+/// main loop once the filter is off the data loop.
+///
+/// Every input and output slice holds the cycle's frames. An input port
+/// without a buffer reads silence; what is written to an output that cannot
+/// take the cycle (unlinked, or its last buffer still unconsumed) is dropped.
+/// A processor that must know which outputs are unlinked can ask for those
+/// as empty slices instead (see [`Self::unlinked_outputs_empty`]).
+pub trait FilterProcessor: Send + 'static {
+    fn process_samples(&mut self, inputs: &[&[f32]], outputs: &mut [&mut [f32]]);
+
+    /// True: an output port with no buffer this cycle (not linked) is passed
+    /// as an empty slice rather than a full-length one whose samples are
+    /// dropped. Read once, when the filter is created.
+    fn unlinked_outputs_empty(&self) -> bool {
+        false
+    }
+}
+
+/// An `f32` shared between a filter's control side and its process callback,
+/// stored as its bits in an [`AtomicU32`](std::sync::atomic::AtomicU32).
+/// Lock-free on every platform PipeWire runs on.
+#[derive(Debug, Default)]
+pub struct AtomicF32(std::sync::atomic::AtomicU32);
+
+impl AtomicF32 {
+    pub fn new(value: f32) -> Self {
+        Self(std::sync::atomic::AtomicU32::new(value.to_bits()))
+    }
+
+    /// The last value stored. Relaxed: a parameter needs no ordering with
+    /// other memory (use a [`ParamSeq`] where several must arrive together).
+    pub fn load(&self) -> f32 {
+        f32::from_bits(self.0.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    pub fn store(&self, value: f32) {
+        self.0
+            .store(value.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Lets a filter's process callback read the parameters its control side
+/// changes together as one set (a sequence lock over atomics). The control
+/// side stores them while it holds [`Self::write`]; the callback loads them in
+/// [`Self::read_newer`], which never waits: when a write is open or overlaps
+/// the loads, it reports nothing and the callback keeps its previous set.
+#[derive(Debug, Default)]
+pub struct ParamSeq {
+    /// Odd while a write is open; raised by two for every write.
+    seq: std::sync::atomic::AtomicU32,
+    /// Open writes, nested ones included. Only the control side (one thread,
+    /// the main loop) touches it.
+    depth: std::sync::atomic::AtomicU32,
+}
+
+/// An open [`ParamSeq::write`]: the changes are published when the outermost
+/// one drops. Not `Send`: a write opens and closes on the one control thread
+/// (`depth` counts that thread's nesting only).
+pub struct ParamWrite<'a>(&'a ParamSeq, std::marker::PhantomData<*const ()>);
+
+impl ParamSeq {
+    /// Open a write. Nested writes (a batch calling the single-value setter)
+    /// publish once, when the outermost closes.
+    pub fn write(&self) -> ParamWrite<'_> {
+        use std::sync::atomic::{Ordering, fence};
+        if self.depth.fetch_add(1, Ordering::Relaxed) == 0 {
+            self.seq.fetch_add(1, Ordering::Relaxed);
+            // A reader that loads any store made after this sees the odd count.
+            fence(Ordering::Release);
+        }
+        ParamWrite(self, std::marker::PhantomData)
+    }
+
+    /// The set `load` reads, unless it is still the set `seen` names or a
+    /// write was open or overlapped the loads. `seen` then names the new set.
+    /// Lock-free and allocation-free: for the process callback.
+    pub fn read_newer<T>(&self, seen: &mut u32, load: impl FnOnce() -> T) -> Option<T> {
+        use std::sync::atomic::{Ordering, fence};
+        let before = self.seq.load(Ordering::Acquire);
+        if before == *seen || before % 2 == 1 {
+            return None;
+        }
+        let value = load();
+        fence(Ordering::Acquire);
+        if self.seq.load(Ordering::Relaxed) != before {
+            return None;
+        }
+        *seen = before;
+        Some(value)
+    }
+}
+
+impl Drop for ParamWrite<'_> {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering;
+        if self.0.depth.fetch_sub(1, Ordering::Relaxed) == 1 {
+            self.0.seq.fetch_add(1, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(test)]
+mod param_seq_tests {
+    use super::*;
+
+    #[test]
+    fn a_batch_is_read_whole_or_not_at_all() {
+        let seq = ParamSeq::default();
+        let (a, b) = (AtomicF32::new(0.0), AtomicF32::new(0.0));
+        let mut seen = 0;
+        assert_eq!(seq.read_newer(&mut seen, || (a.load(), b.load())), None);
+
+        let batch = seq.write();
+        {
+            // The single-value setter inside the batch.
+            let _one = seq.write();
+            a.store(1.0);
+        }
+        assert_eq!(seq.read_newer(&mut seen, || (a.load(), b.load())), None);
+        b.store(2.0);
+        drop(batch);
+        assert_eq!(
+            seq.read_newer(&mut seen, || (a.load(), b.load())),
+            Some((1.0, 2.0))
+        );
+        assert_eq!(seq.read_newer(&mut seen, || (a.load(), b.load())), None);
+    }
+
+    #[test]
+    fn a_write_during_the_loads_is_not_read() {
+        let seq = ParamSeq::default();
+        let a = AtomicF32::new(0.0);
+        let mut seen = 0;
+        drop(seq.write());
+        let torn = seq.read_newer(&mut seen, || {
+            let _write = seq.write();
+            a.store(1.0);
+            a.load()
+        });
+        assert_eq!(torn, None);
+        assert_eq!(seq.read_newer(&mut seen, || a.load()), Some(1.0));
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

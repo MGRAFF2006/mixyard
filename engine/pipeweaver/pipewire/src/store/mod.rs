@@ -29,6 +29,7 @@ mod links;
 mod matrix;
 mod nodes;
 mod remove;
+mod rt_port;
 mod types;
 mod unmanaged;
 
@@ -68,6 +69,9 @@ pub(crate) struct Store {
     // These are nodes, filters and links created by us
     managed_nodes: HashMap<Ulid, ManagedNode>,
     managed_filters: HashMap<Ulid, ManagedFilter>,
+    /// Mixyard: a removed filter's disconnect failed (its state is leaked),
+    /// so the engine stop is not a clean one (see `filters_close`).
+    filters_leaked: bool,
     managed_links: HashMap<Ulid, ManagedLink>,
 
     // The N-mix matrix filter
@@ -121,6 +125,7 @@ impl Store {
 
             managed_nodes: HashMap::new(),
             managed_filters: HashMap::new(),
+            filters_leaked: false,
             managed_links: HashMap::new(),
 
             matrix: None,

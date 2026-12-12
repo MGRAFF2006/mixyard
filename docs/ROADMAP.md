@@ -42,14 +42,19 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       outputs fail until `mixyard-client mix delete` removes unused mixes.
 - [ ] Switching the mix a target plays, and adding the first effect to a
       source or target, with a fade, not a cut.
-- [ ] Real-time-safe audio callbacks: no allocation, locks or blocking sends.
-      The mix matrix's callback is, and it never gets a port while it runs;
-      Pipeweaver's per-source filters and meter are not. Pipeweaver's other
-      filters free their process callback before disconnecting the filter
-      (the matrix disconnects first), and queue an output buffer every cycle
-      even while the last one is unconsumed, which can leave a port a quantum
-      late for good (the matrix skips such a port; see "Output buffers" in
-      the foundation decision).
+- [x] Real-time-safe audio callbacks: no allocation, lock, wait or channel
+      send on PipeWire's data thread in any filter Mixyard creates (matrix,
+      gain, volume, pass-through, meter, microphone bridge, RNNoise, bleep).
+      Parameters travel through atomics, a batch as one set, meters through
+      an atomic peak read off the thread, and RNNoise's FFTs are planned when
+      the filter is created (patched nnnoiseless). Every filter disconnects
+      before its callback is freed and skips an output port whose last buffer
+      is unconsumed. The suite audits the data thread (allocations, futex
+      waits and wakes, contended pthread locks, sleeps) over every daemon run
+      and while parameter edits run back to back, and shows each effect in
+      the audio. The LV2 host stays off: a plugin's `connect_port()` and
+      `run()` are third-party code, and its URID mapper is not real-time
+      safe.
 - [ ] Soak test: 30–60 minutes with bounded xruns and memory.
 - [ ] Source loss gives silence and leaves no nodes or links behind. (Done:
       removing a source leaves the other sources in every mix untouched.)

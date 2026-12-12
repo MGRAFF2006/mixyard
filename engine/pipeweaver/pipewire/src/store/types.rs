@@ -3,22 +3,22 @@
 //! `store` submodules. Nothing in here touches `Store` itself - see the
 //! individual submodules (`nodes`, `filters`, `links`, ...) for behaviour.
 
-use crate::manager::FilterData;
+use super::rt_port::IoHook;
+use crate::FilterHandler;
 use crate::{Direction, LinkType};
 use anyhow::{Result, bail};
 use enum_map::{Enum, EnumMap};
 use oneshot::Sender;
-use parking_lot::RwLock;
-use pipewire::filter::{FilterListener, FilterPort, FilterRc};
+use pipewire::filter::{FilterListener, FilterRc};
 use pipewire::link::{Link, LinkListener};
 use pipewire::node::{Node, NodeListener, NodeState};
 use pipewire::properties::PropertiesBox;
 use pipewire::proxy::ProxyListener;
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
-use std::rc::Rc;
 use std::str::FromStr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64};
 use strum::IntoEnumIterator;
 use strum_macros::EnumIter;
 use ulid::Ulid;
@@ -91,27 +91,62 @@ pub struct ManagedFilter {
     /// The Pipewire Node ID for this Filter
     pub(crate) pw_id: Option<u32>,
 
-    pub(crate) _listener: FilterListener<Rc<RwLock<FilterData>>>,
-
     /// The Ulid Identifier
     pub(crate) id: Ulid,
 
     // This maintains a general port map of location -> index
     pub(crate) port_map: EnumMap<Direction, EnumMap<PortLocation, u32>>,
 
-    /// Details of the ports assigned to this filter
-    pub(crate) _input_ports: Rc<RefCell<Vec<FilterPort>>>,
-    pub(crate) _output_ports: Rc<RefCell<Vec<FilterPort>>>,
-
-    /// These two fields need to exist purely to prevent the filter and the listener from
-    /// being dropped, they're never directly accessed, they're just a store.
-    pub(crate) _filter: FilterRc,
-
     /// The 'Ready Sender' is called once the filter is setup and ready-to-go
     pub(crate) ready_sender: Option<Option<Sender<()>>>,
 
-    /// The Data related to the filter, including the sample processing callback
-    pub data: Rc<RwLock<FilterData>>,
+    /// Mixyard: the filter's parameters, on the main loop. The process
+    /// callback has its own side ([`crate::FilterProcessor`]) and shares the
+    /// parameters with this one through atomics only, never a lock.
+    pub(crate) control: Box<dyn FilterHandler>,
+
+    /// Mixyard: the process callback's counters.
+    pub(crate) stats: Arc<FilterStats>,
+
+    /// Mixyard: the main loop's state listener. Separate from the process
+    /// listener: each callback gets a `&mut` to its listener's callbacks.
+    pub(crate) state_listener: Option<FilterListener<()>>,
+    // Mixyard: dropped in `ManagedFilter::close`: the filter is disconnected
+    // first, so the data thread no longer runs the process callback this
+    // listener owns (both leaked if the disconnect fails).
+    pub(crate) process_listener: Option<FilterListener<()>>,
+    /// The port io registration, removed like the process listener.
+    pub(crate) io_hook: Option<IoHook>,
+    pub(crate) filter: FilterRc,
+    /// Set once `ManagedFilter::close` ran.
+    pub(crate) closed: bool,
+}
+
+/// Counters a filter's process callback keeps (see `ManagedFilter::close`).
+pub(crate) struct FilterStats {
+    /// Cycles processed.
+    pub(crate) cycles: AtomicU64,
+    /// Output buffers still unconsumed, so the port skipped that cycle.
+    pub(crate) held_outputs: AtomicU64,
+    /// Input ports that had no buffer, or a short one, in a cycle: read as
+    /// silence (or padded with it).
+    pub(crate) missing_inputs: AtomicU64,
+    /// The shortest cycle in frames (`u32::MAX`: none yet) and the longest
+    /// (0: none yet). Only the process callback writes them.
+    pub(crate) min_frames: AtomicU32,
+    pub(crate) max_frames: AtomicU32,
+}
+
+impl FilterStats {
+    pub(crate) fn new() -> Self {
+        Self {
+            cycles: AtomicU64::new(0),
+            held_outputs: AtomicU64::new(0),
+            missing_inputs: AtomicU64::new(0),
+            min_frames: AtomicU32::new(u32::MAX),
+            max_frames: AtomicU32::new(0),
+        }
+    }
 }
 
 impl ManagedFilter {

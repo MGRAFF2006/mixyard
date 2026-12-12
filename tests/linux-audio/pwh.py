@@ -210,7 +210,10 @@ def cmd_levels(args):
         # one that stops mid-capture.
         for freq in args.fit:
             tones.setdefault(float(freq), 0.0)
-        res["blocks"] = block_analysis(samp, ch, rate, start, seconds, tones, audible)
+        # --no-blocks: an effect that reshapes the tone (a denoiser) leaves no
+        # clean tone to fit, so only the per-second levels and gaps are checked.
+        res["blocks"] = None if args.no_blocks else block_analysis(samp, ch, rate, start, seconds,
+                                                                   tones, audible)
         if res["blocks"] is not None:
             # A block that is silent throughout fits "no tone" exactly; count
             # the blocks a silent gap covers as glitched, not as level errors.
@@ -1347,6 +1350,415 @@ def cmd_soak_check(args):
     return out(res, ok)
 
 
+# ---------------------------------------------------------------- real-time audit
+
+def now_ns():
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+
+
+def cmd_now(args):
+    """CLOCK_MONOTONIC in ns, the clock rt-audit.c stamps its events with."""
+    print(now_ns())
+    return 0
+
+
+def read_maps(path):
+    maps = []
+    with open(path) as f:
+        for line in f:
+            cols = line.split(maxsplit=5)
+            if len(cols) < 6 or not cols[5].strip().startswith("/"):
+                continue
+            start, end = (int(x, 16) for x in cols[0].split("-"))
+            maps.append((start, end, int(cols[2], 16), cols[5].strip()))
+    return maps
+
+
+def symbolize(addresses, maps):
+    """'function (file+0xoffset)' per address, via addr2line where available."""
+    located = []
+    for a in addresses:
+        hit = next(((path, a - s + off) for s, e, off, path in maps if s <= a < e), None)
+        located.append(hit)
+    names = {}
+    by_path = {}
+    for hit in located:
+        if hit:
+            by_path.setdefault(hit[0], set()).add(hit[1])
+    for path, offsets in by_path.items():
+        offsets = sorted(offsets)
+        try:
+            text = subprocess.run(["addr2line", "-f", "-C", "-e", path] + [hex(o) for o in offsets],
+                                  capture_output=True, text=True, timeout=60).stdout.splitlines()
+        except (OSError, subprocess.SubprocessError):
+            text = []
+        for i, o in enumerate(offsets):
+            fn = text[2 * i] if 2 * i < len(text) else "??"
+            names[(path, o)] = fn
+    result = []
+    for a, hit in zip(addresses, located):
+        if not hit:
+            result.append(hex(a))
+        else:
+            result.append(f"{names.get(hit, '??')} ({os.path.basename(hit[0])}+{hex(hit[1])})")
+    return result
+
+
+def cmd_rt_audit(args):
+    """No allocation, lock wait, wake or sleep on a PipeWire data thread
+    (rt-audit.c's log). With --pid, the log must come from that process alone:
+    one that also holds an earlier run's or another process's lines fails."""
+    events, alive, threads, ready, overflow = [], 0, 0, [], 0
+    with open(args.log) as f:
+        for line in f:
+            cols = line.split()
+            if not cols:
+                continue
+            if cols[0] == "ready":
+                ready.append(int(cols[1]))
+            elif cols[0] == "rt-overflow":
+                overflow += 1
+            elif cols[0] == "rt-thread":
+                threads += 1
+            elif cols[0] == "alive" and args.since <= int(cols[2]) <= args.until:
+                alive += 1
+            elif cols[0] == "event":
+                t = int(cols[2])
+                if args.since <= t <= args.until:
+                    events.append((cols[1], t, [int(x, 16) for x in cols[4:]]))
+    counts = {}
+    for kind, _, _ in events:
+        counts[kind] = counts.get(kind, 0) + 1
+    res = {"check": "rt-audit", "log": args.log, "processes": ready, "data_threads": threads,
+           "alive_reports": alive, "events": counts}
+    if events:
+        # Only a thread's first 200 events carry a backtrace (rt-audit.c).
+        traced = [e for e in events if e[2]]
+        maps = read_maps(args.maps) if args.maps and os.path.exists(args.maps) else []
+        res["first"] = [{"kind": k, "stack": symbolize(trace, maps)[:12]} for k, _, trace in traced[:3]]
+        if not traced:
+            res["first"] = "no backtrace: the thread's first 200 events came before this window"
+    if args.pid is not None and ready != [args.pid]:
+        res["error"] = f"the log holds processes {ready}, expected only {args.pid}"
+    elif args.expect:
+        # A positive control: each KIND[=MIN] must be there.
+        for item in args.expect:
+            kind, _, least = item.partition("=")
+            if counts.get(kind, 0) < int(least or 1):
+                res["error"] = f"{counts.get(kind, 0)} {kind} event(s), expected at least {least or 1}"
+                break
+        return out(res, threads > 0 and "error" not in res)
+    elif overflow:
+        res["error"] = f"{overflow} data thread(s) not audited: more alive at once than rt-audit.c tracks"
+    elif threads == 0:
+        res["error"] = "the audit saw no PipeWire data thread (is rt-audit.so preloaded?)"
+    elif alive < args.min_alive:
+        res["error"] = f"{alive} reports from a running data thread, expected at least {args.min_alive}"
+    elif events:
+        res["error"] = f"{len(events)} forbidden calls on a PipeWire data thread"
+    return out(res, "error" not in res)
+
+
+def cmd_ulid(args):
+    """A new ULID (48-bit ms time, 80 random bits, Crockford base32)."""
+    alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    value = (int(time.time() * 1000) << 80) | int.from_bytes(os.urandom(10), "big")
+    print("".join(alphabet[(value >> (5 * i)) & 31] for i in reversed(range(26))))
+    return 0
+
+
+def cmd_hammer(args):
+    """Parameter edits back to back for --seconds while audio plays, from
+    --clients connections at once: each round sends, per --set
+    FILTER:ID=VALUE, one SetFilterValues batch of --batch copies and one
+    SetFilterValue, and each --batch-body FILTER=JSON_LIST as one
+    SetFilterValues batch. Every reply must be 200 without an error, and the
+    values applied must reach --min-rate in every whole second (a reply comes
+    once the daemon applied the batch), with at least --min-filter-requests
+    replies for every filter in every whole second, so one stalled filter
+    shows. No request starts after the deadline; with --max-overrun the last
+    reply must come within that many seconds of it. first_request_ns and
+    last_reply_ns (CLOCK_MONOTONIC, read directly) bound the interval the
+    acknowledged edits covered: from the first request sent to the last
+    successful reply."""
+    import http.client
+    import threading
+    bodies = []  # (filter, body, values it applies)
+    for item in args.set:
+        target, _, value = item.partition("=")
+        filt, _, pid = target.partition(":")
+        pid, value = int(pid), json.loads(value)
+        batch = [{"id": pid, "value": value}] * args.batch
+        bodies.append((filt, json.dumps({"Pipewire": {"SetFilterValues": [filt, batch]}}), args.batch))
+        bodies.append((filt, json.dumps({"Pipewire": {"SetFilterValue": [filt, pid, value]}}), 1))
+    for item in args.batch_body:
+        filt, _, values = item.partition("=")
+        values = json.loads(values)
+        bodies.append((filt, json.dumps({"Pipewire": {"SetFilterValues": [filt, values]}}), len(values)))
+    # One clock (CLOCK_MONOTONIC, ns) for the deadline, the buckets and the
+    # interval the edits covered.
+    start = now_ns()
+    end = start + int(args.seconds * 1e9)
+    lock = threading.Lock()
+    seconds = max(1, int(args.seconds))
+    per_second = [0] * seconds
+    # Replies per filter in each whole second.
+    per_filter = {filt: [0] * seconds for filt, _, _ in bodies}
+    totals = {"requests": 0, "values": 0, "first_request_ns": None, "last_reply_ns": None}
+    errors = []
+
+    def client():
+        conn = http.client.HTTPConnection("127.0.0.1", args.port, timeout=args.seconds + 5)
+        while now_ns() < end and not errors:
+            for filt, body, count in bodies:
+                if now_ns() >= end:
+                    return
+                try:
+                    # Connected first, so the send time leaves out the connection setup.
+                    if conn.sock is None:
+                        conn.connect()
+                    sent_ns = now_ns()
+                    if sent_ns >= end:  # the connection took us past the deadline
+                        return
+                    conn.request("POST", "/api/command", body=body,
+                                 headers={"Content-Type": "application/json"})
+                    resp = conn.getresponse()
+                    status, text = resp.status, resp.read().decode(errors="replace")
+                except (OSError, http.client.HTTPException) as e:
+                    status, text = 0, repr(e)
+                done_ns = now_ns()
+                with lock:
+                    totals["requests"] += 1
+                    if status != 200 or '"Err' in text:
+                        errors.append({"status": status, "reply": text[:200]})
+                        return
+                    totals["values"] += count
+                    if totals["first_request_ns"] is None or sent_ns < totals["first_request_ns"]:
+                        totals["first_request_ns"] = sent_ns
+                    if totals["last_reply_ns"] is None or done_ns > totals["last_reply_ns"]:
+                        totals["last_reply_ns"] = done_ns
+                    second = (done_ns - start) // 1_000_000_000
+                    if second < seconds:
+                        per_second[second] += count
+                        per_filter[filt][second] += 1
+
+    threads = [threading.Thread(target=client) for _ in range(args.clients)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    res = {"check": "hammer", "clients": args.clients, "requests": totals["requests"],
+           "values": totals["values"], "errors": errors[:3],
+           "rate_per_s": round(totals["values"] / args.seconds), "per_second": per_second,
+           "first_request_ns": totals["first_request_ns"], "last_reply_ns": totals["last_reply_ns"]}
+    overrun = max(0, (totals["last_reply_ns"] or end) - end) / 1e9
+    res["per_filter"], res["overrun_s"] = per_filter, round(overrun, 3)
+    slowest = min(per_filter.items(), key=lambda item: min(item[1])) if per_filter else None
+    if errors:
+        res["error"] = "a request failed"
+    elif totals["requests"] == 0:
+        res["error"] = "no request sent"
+    elif min(per_second) < args.min_rate:
+        # A second with too few edits leaves a lock the callback shares with them unexposed.
+        res["error"] = f"a second with {min(per_second)} values applied, expected at least {args.min_rate:g}"
+    elif args.max_overrun is not None and overrun > args.max_overrun:
+        res["error"] = f"the last reply came {overrun:.3f} s after the deadline, at most {args.max_overrun:g}"
+    elif slowest and min(slowest[1]) < args.min_filter_requests:
+        res["error"] = (f"a second with {min(slowest[1])} replies for {slowest[0]}, "
+                        f"expected at least {args.min_filter_requests}")
+    return out(res, "error" not in res)
+
+
+def cmd_probe_bound(args):
+    """A filter that lived within [--from-ns, --until-ns] and ran --cycles
+    cycles, all of --quantum frames, during edits that ran within the
+    --hammer JSON's [first_request_ns, last_reply_ns]: at --quantum frames a
+    callback runs at most RATE/QUANTUM times a second, so at most
+    ceil(d * RATE / QUANTUM) + 1 of its cycles fell in an interval of d
+    outside the edits (the +1 for a cycle across its edge). The cycles left,
+    a lower bound on those during the edits, must reach --fraction of what
+    the quantum gives during them, rounded up."""
+    hammer = json.load(open(args.hammer))
+    edit_from, edit_until = hammer.get("first_request_ns"), hammer.get("last_reply_ns")
+    res = {"check": "probe-bound", "cycles": args.cycles}
+    if edit_from is None or edit_until is None:
+        res["error"] = "the hammer acknowledged no edit"
+        return out(res, False)
+    per = args.quantum * 1_000_000_000  # ns * RATE / per = cycles
+
+    def at_most(d_ns):
+        return -(-max(0, d_ns) * args.rate // per) + 1 if d_ns > 0 else 0
+
+    outside = at_most(edit_from - args.from_ns) + at_most(args.until_ns - edit_until)
+    num, den = args.fraction.split("/")
+    need = -(-(edit_until - edit_from) * args.rate * int(num) // (per * int(den)))
+    under = args.cycles - outside
+    res.update({"edits_s": round((edit_until - edit_from) / 1e9, 4),
+                "outside_s": round((edit_from - args.from_ns + args.until_ns - edit_until) / 1e9, 4),
+                "outside_at_most": outside, "under_at_least": under, "need": need})
+    if args.from_ns > edit_from or args.until_ns < edit_until:
+        res["error"] = "the filter's lifetime does not contain the edits"
+    elif under < need:
+        res["error"] = f"at least {under} cycles during the edits, expected at least {need}"
+    return out(res, "error" not in res)
+
+
+def ws_frames(sock, until):
+    """Text payloads of server WebSocket frames (unmasked, as a server sends them),
+    until the socket closes or CLOCK_MONOTONIC passes `until`. A socket timeout
+    only means no data yet."""
+    import socket
+    buf = b""
+
+    def recv():
+        while (left := until - time.monotonic()) > 0:
+            sock.settimeout(min(left, 0.1))
+            try:
+                return sock.recv(65536)
+            except socket.timeout:
+                continue
+        return None
+
+    while True:
+        while len(buf) < 2:
+            chunk = recv()
+            if not chunk:
+                return
+            buf += chunk
+        length, head = buf[1] & 0x7F, 2
+        if length == 126:
+            head = 4
+        elif length == 127:
+            head = 10
+        while len(buf) < head:
+            chunk = recv()
+            if not chunk:
+                return
+            buf += chunk
+        if length == 126:
+            length = struct.unpack(">H", buf[2:4])[0]
+        elif length == 127:
+            length = struct.unpack(">Q", buf[2:10])[0]
+        while len(buf) < head + length:
+            chunk = recv()
+            if not chunk:
+                return
+            buf += chunk
+        opcode, payload, buf = buf[0] & 0x0F, buf[head:head + length], buf[head + length:]
+        if opcode == 1:
+            yield payload.decode()
+        elif opcode == 8:
+            return
+
+
+def cmd_meter_ws(args):
+    """Meter events from the daemon's meter WebSocket for --seconds: the node --id
+    must report at least --min-per-second times and at least --min-percent once
+    in every whole second of the window, no reading above --max-percent, and
+    the socket must stay open to the end. --log writes every reading of the
+    node with its CLOCK_MONOTONIC time, for meter-steps."""
+    import base64
+    import socket
+    upgrade_end = time.monotonic() + 5
+    sock = socket.create_connection(("127.0.0.1", args.port), timeout=5)
+    key = base64.b64encode(os.urandom(16)).decode()
+    sock.sendall((f"GET /api/websocket/meter HTTP/1.1\r\nHost: 127.0.0.1:{args.port}\r\n"
+                  f"Origin: http://127.0.0.1:{args.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                  f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+    head = b""
+    while b"\r\n\r\n" not in head:
+        left = upgrade_end - time.monotonic()
+        if left <= 0:
+            return out({"check": "meter-ws", "error": "no upgrade reply within 5 s"}, False)
+        sock.settimeout(left)
+        try:
+            chunk = sock.recv(1)
+        except socket.timeout:
+            continue
+        if not chunk:
+            return out({"check": "meter-ws", "error": "connection closed during the upgrade"}, False)
+        head += chunk
+    if b" 101 " not in head.split(b"\r\n")[0]:
+        return out({"check": "meter-ws", "error": head.split(b"\r\n")[0].decode()}, False)
+    start = time.monotonic()
+    end = start + args.seconds
+    events, closed, highest = 0, False, 0
+    # The highest reading and the number of readings in each whole second of the window.
+    per_second = [0] * max(1, int(args.seconds))
+    counts = [0] * len(per_second)
+    log = open(args.log, "w", buffering=1) if args.log else None  # line by line: rt.sh waits for the first
+    frames = ws_frames(sock, end)
+    while time.monotonic() < end:
+        try:
+            text = next(frames)
+        except StopIteration:
+            # The generator ends at the deadline too; before it, the daemon closed the socket.
+            closed = time.monotonic() < end
+            break
+        now = time.monotonic()
+        if now >= end:
+            break
+        event = json.loads(text)
+        if event.get("id") == args.id:
+            events += 1
+            percent = event.get("percent", 0)
+            second = min(int(now - start), len(per_second) - 1)
+            per_second[second] = max(per_second[second], percent)
+            counts[second] += 1
+            highest = max(highest, percent)
+            if log:
+                log.write(json.dumps({"t": now_ns(), "percent": percent}) + "\n")
+    sock.close()
+    if log:
+        log.close()
+    rate = events / args.seconds
+    res = {"check": "meter-ws", "id": args.id, "events": events, "rate_per_s": round(rate, 1),
+           "per_second": per_second, "counts": counts, "highest": highest}
+    if closed:
+        res["error"] = "the daemon closed the meter socket during the window"
+    elif min(counts) < args.min_per_second:
+        res["error"] = f"a second with {min(counts)} readings, expected at least {args.min_per_second}"
+    elif min(per_second) < args.min_percent:
+        res["error"] = f"a second without a reading of at least {args.min_percent} %"
+    elif highest > args.max_percent:
+        res["error"] = f"a reading of {highest} %, expected at most {args.max_percent} %"
+    elif rate < args.min_rate:
+        res["error"] = f"{rate:.1f} events/s, expected at least {args.min_rate:g}"
+    return out(res, "error" not in res)
+
+
+def cmd_meter_steps(args):
+    """Judges stretches of a meter-ws --log: for each --step START_NS:END_NS:MIN:MAX,
+    every reading from START to END is within MIN..MAX %, and every whole
+    second from START that ends by END has at least --min-per-second readings."""
+    readings = [json.loads(line) for line in open(args.log) if line.strip()]
+    res = {"check": "meter-steps", "log": args.log, "steps": []}
+    errors = []
+    for step in args.step:
+        start, end, low, high = (int(x) for x in step.split(":"))
+        seconds = (end - start) // 1_000_000_000
+        if seconds < 1:
+            errors.append(f"a step of {(end - start) / 1e9:.3f} s, shorter than a second")
+            continue
+        inside = [r for r in readings if start <= r["t"] < end]
+        counts = [0] * seconds
+        for r in inside:
+            second = (r["t"] - start) // 1_000_000_000
+            if second < seconds:
+                counts[second] += 1
+        outside = [r["percent"] for r in inside if not low <= r["percent"] <= high]
+        res["steps"].append({"band": [low, high], "counts": counts,
+                             "percent": sorted({r["percent"] for r in inside}), "outside": outside[:10]})
+        if min(counts) < args.min_per_second:
+            errors.append(f"{low}..{high} %: a second with {min(counts)} readings, "
+                          f"expected at least {args.min_per_second}")
+        elif outside:
+            errors.append(f"{low}..{high} %: {len(outside)} reading(s) outside, first {outside[0]} %")
+    if errors:
+        res["error"] = "; ".join(errors)
+    return out(res, not errors)
+
+
 # ---------------------------------------------------------------- CLI
 
 def main():
@@ -1382,6 +1794,9 @@ def main():
     p.add_argument("--min-seconds", type=int, default=1)
     p.add_argument("--fit", action="append", default=[],
                    help="FREQ fitted in the 10 ms blocks but not checked (repeatable)")
+    p.add_argument("--no-blocks", action="store_true",
+                   help="skip the 10 ms block checks (for an effect that reshapes the tone); "
+                        "per-second levels and silent gaps are still checked")
     p.add_argument("--allow-glitches", type=int, default=0,
                    help="glitched 10 ms blocks accepted, such as where a --fit tone stops")
     p.add_argument("--glitch-span", type=int, default=0,
@@ -1571,6 +1986,68 @@ def main():
     p.add_argument("--max-xruns", type=int, default=0)
     p.add_argument("--max-rss-growth-kib", type=int, default=8192)
     p.set_defaults(fn=cmd_soak_check)
+
+    p = sub.add_parser("now", help="CLOCK_MONOTONIC in ns (the rt-audit clock)")
+    p.set_defaults(fn=cmd_now)
+
+    p = sub.add_parser("rt-audit", help="no allocation, lock wait, wake or sleep on a PipeWire data thread")
+    p.add_argument("log", help="the file rt-audit.so wrote (MIXYARD_RT_AUDIT_LOG)")
+    p.add_argument("--since", type=int, default=0, help="CLOCK_MONOTONIC ns; earlier events are ignored")
+    p.add_argument("--until", type=int, default=2**63, help="CLOCK_MONOTONIC ns; later events are ignored")
+    p.add_argument("--min-alive", type=int, default=1,
+                   help="data-thread reports (one per second per thread) required inside the window")
+    p.add_argument("--maps", help="/proc/PID/maps of the audited process, to name the code in a backtrace")
+    p.add_argument("--pid", type=int, help="the audited process: the only one the log may come from")
+    p.add_argument("--expect", action="append", default=[],
+                   help="KIND[=MIN]: a positive control; these events must be there (and pass the check)")
+    p.set_defaults(fn=cmd_rt_audit)
+
+    p = sub.add_parser("ulid", help="print a new ULID")
+    p.set_defaults(fn=cmd_ulid)
+
+    p = sub.add_parser("hammer", help="parameter edits back to back through the daemon's HTTP API")
+    p.add_argument("--port", type=int, default=6498)
+    p.add_argument("--seconds", type=float, required=True)
+    p.add_argument("--batch", type=int, default=1000, help="values per SetFilterValues request")
+    p.add_argument("--clients", type=int, default=1, help="connections sending at the same time")
+    p.add_argument("--set", action="append", default=[],
+                   help='FILTER_ULID:PROPERTY_ID=VALUE_JSON, e.g. 01J...:1={"Float32": -6.0}')
+    p.add_argument("--batch-body", action="append", default=[],
+                   help='FILTER_ULID=JSON list of {"id", "value"}: one SetFilterValues batch per round')
+    p.add_argument("--min-rate", type=float, default=0, help="values applied in every whole second, at least")
+    p.add_argument("--min-filter-requests", type=int, default=0,
+                   help="replies for every filter in every whole second, at least")
+    p.add_argument("--max-overrun", type=float,
+                   help="seconds the last reply may come after the deadline (default: any)")
+    p.set_defaults(fn=cmd_hammer)
+
+    p = sub.add_parser("meter-ws", help="meter events for a node from the meter WebSocket")
+    p.add_argument("--port", type=int, default=6498)
+    p.add_argument("--seconds", type=float, default=3)
+    p.add_argument("--id", required=True, help="the node's ULID")
+    p.add_argument("--min-percent", type=int, default=1)
+    p.add_argument("--max-percent", type=int, default=255)
+    p.add_argument("--min-rate", type=float, default=5, help="events per second (the daemon sends 10)")
+    p.add_argument("--min-per-second", type=int, default=5,
+                   help="readings of the node in every whole second (the daemon sends 10)")
+    p.add_argument("--log", help="write every reading of the node, timed, to this file")
+    p.set_defaults(fn=cmd_meter_ws)
+
+    p = sub.add_parser("probe-bound", help="a filter's cycles during a hammer's edits, at least")
+    p.add_argument("--hammer", required=True, help="the hammer's JSON output")
+    p.add_argument("--cycles", type=int, required=True)
+    p.add_argument("--from-ns", type=int, required=True, help="before the filter was added")
+    p.add_argument("--until-ns", type=int, required=True, help="after its callback stopped")
+    p.add_argument("--rate", type=int, required=True)
+    p.add_argument("--quantum", type=int, default=64)
+    p.add_argument("--fraction", default="3/4")
+    p.set_defaults(fn=cmd_probe_bound)
+
+    p = sub.add_parser("meter-steps", help="stretches of a meter-ws --log within their bands")
+    p.add_argument("--log", required=True)
+    p.add_argument("--step", action="append", required=True, help="START_NS:END_NS:MIN:MAX (repeatable)")
+    p.add_argument("--min-per-second", type=int, default=5)
+    p.set_defaults(fn=cmd_meter_steps)
 
     args = ap.parse_args()
     try:
