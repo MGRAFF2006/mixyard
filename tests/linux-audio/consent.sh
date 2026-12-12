@@ -119,22 +119,23 @@ c_unlinked_within() {
 # c_wav_frames WAV: frames recorded so far (Float32 stereo after a 56-byte header, as in matrix.sh).
 c_wav_frames() { echo $((($(stat -c %s "$1") - 56) / 8)); }
 
-# c_race SOURCE TARGET COMMAND...: drops the managed link SOURCE -> TARGET from outside while the
-# daemon is busy with another command, then sends COMMAND, so that the daemon handles COMMAND
-# before its queued recovery of the dropped link (#153).
+# c_race SOURCE TARGET COMMAND...: drops the managed link SOURCE -> TARGET from outside, then sends
+# COMMAND, while the daemon is still recovering other dropped links: each recovery waits 100 ms
+# and blocks the daemon's loop, and a waiting command goes before a waiting link event. So the
+# daemon handles COMMAND before its recovery of SOURCE -> TARGET (#153). The other links are the
+# sources' and Mon's matrix links, which the daemon recovers.
 c_race() {
-  local ids busy name=Busy$RANDOM rc=0 id
+  local ids busy=() n rc=0 id
   ids=$(c_link_ids "$1" "$2")
   [ -n "$ids" ] || { echo "no link from $1 to $2" >&2; return 1; }
+  for n in alpha bravo delta; do busy+=($(c_link_ids "mixyard_$n" mixyard_matrix)); done
+  busy+=($(c_link_ids mixyard_matrix mixyard_mon))
+  [ "${#busy[@]}" -ge 6 ] || { echo "too few matrix links to drop: ${busy[*]}" >&2; return 1; }
   shift 2
-  "$BIN/mixyard-client" node create virtual-source "$name" >> "$CASE_OUT/client.log" 2>&1 &
-  busy=$!
-  for id in $ids; do pw-cli destroy "$id" > /dev/null || rc=1; done
+  for id in "${busy[@]}" $ids; do pw-cli destroy "$id" > /dev/null || rc=1; done
   "$BIN/mixyard-client" "$@" >> "$CASE_OUT/client.log" 2>&1 || rc=1
-  wait "$busy" || rc=1
-  # The recovery waits 100 ms; leave it time to act if it would.
-  sleep 1.5
-  "$BIN/mixyard-client" node edit "$name" remove >> "$CASE_OUT/client.log" 2>&1 || rc=1
+  # Leave the recoveries time to act.
+  sleep 2
   return $rc
 }
 

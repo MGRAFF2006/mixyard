@@ -491,10 +491,15 @@ impl PipewireManager {
                                 MediaClass::Sink => (false, true),
                                 MediaClass::Duplex => (true, true),
                             };
+                            let is_usable = node.is_usable;
+
+                            // Add node to our definitive list before attaching, so the consent and
+                            // arming checks see this device rather than none.
+                            self.device_nodes.insert(node.node_id, node);
 
                             if is_source {
                                 self.node_list[DeviceType::Source].push(physical_node.clone());
-                                if node.is_usable {
+                                if is_usable {
                                     let sender = self.worker_sender.clone();
                                     let _ = guard!(
                                         &mut exit_rx,
@@ -505,7 +510,7 @@ impl PipewireManager {
                             }
                             if is_target {
                                 self.node_list[DeviceType::Target].push(physical_node.clone());
-                                if node.is_usable {
+                                if is_usable {
                                     let sender = self.worker_sender.clone();
                                     let _ = guard!(
                                         &mut exit_rx,
@@ -515,8 +520,6 @@ impl PipewireManager {
                                 }
                             }
 
-                            // Add node to our definitive list
-                            self.device_nodes.insert(node.node_id, node);
                             if self.worker_sender.capacity() > 0 {
                                 let _ = self.worker_sender.send(TransientChange).await;
                             }
