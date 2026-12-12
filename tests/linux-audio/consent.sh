@@ -107,12 +107,15 @@ c_unlinked_within() {
   local args=() elapsed
   [ -n "$1" ] && args+=(--from "$1")
   [ -n "$2" ] && args+=(--to "$2")
+  local unlinked
   while :; do
-    # The time is taken before the look, so a look that starts in time and finds the links gone
-    # counts, and one that starts late fails even when it finds them gone.
+    unlinked=0
+    pwh links "${args[@]}" --expect-count 0 > "$CASE_OUT/unlinked-within.json" 2> /dev/null && unlinked=1
+    # Timed when the look has finished: a look that ends after the deadline proves nothing, even
+    # if it found the links gone.
     elapsed=$(($(date +%s%3N) - C_T0))
     [ "$elapsed" -le "$C_DEADLINE_MS" ] || { cat "$CASE_OUT/unlinked-within.json" >&2; return 1; }
-    pwh links "${args[@]}" --expect-count 0 > "$CASE_OUT/unlinked-within.json" 2> /dev/null && break
+    [ "$unlinked" -eq 1 ] && break
     sleep 0.05
   done
   note "unlinked within $elapsed ms"

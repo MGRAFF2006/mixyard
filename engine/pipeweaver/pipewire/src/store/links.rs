@@ -49,7 +49,7 @@ impl Store {
         dest: LinkType,
         sender: Sender<bool>,
         listener_store: Weak<RefCell<Store>>,
-    ) -> Result<()> {
+    ) -> Result<Ulid> {
         // Fetch the details of the links that need creating
         let mut group = self.prepare_links(source, dest, sender, registry)?;
 
@@ -67,7 +67,21 @@ impl Store {
             }
         }
         self.add_pending_link(parent_id, group);
-        Ok(())
+        Ok(parent_id)
+    }
+
+    /// Mixyard: the group `parent_id` links real devices: it is confirmed only if each still
+    /// has the serial given here (see [`Self::managed_link_ready_check`]).
+    pub(crate) fn pending_link_expect_serials(
+        &mut self,
+        parent_id: Ulid,
+        serials: Vec<(u32, u32)>,
+    ) {
+        if let Some(pending) =
+            (self.pending_link_syncs.iter_mut()).find(|p| p.parent_id == parent_id)
+        {
+            pending.group.expected_serials = serials;
+        }
     }
 
     pub fn prepare_links(
@@ -146,6 +160,7 @@ impl Store {
             destination: dest.clone(),
             links: port_map,
             ready_sender: Some(sender),
+            expected_serials: vec![],
         };
 
         Ok(group)
@@ -478,11 +493,38 @@ impl Store {
             if !link.all_bound() {
                 return;
             }
+        }
 
+        // Mixyard: PipeWire may have given a reused port id to another device between the
+        // check in create_link and the server handling the request. The server announced any
+        // such replacement before it confirmed these links, so the store knows of it by now:
+        // a mismatch drops the group (destroying its links) and reports failure.
+        let serials = (self.managed_links.get(&id)).map(|link| link.expected_serials.clone());
+        if let Some((node, serial)) = serials.and_then(|s| self.unexpected_serial(&s)) {
+            warn!("Removing link group {id}: node {node} no longer has serial {serial}");
+            if let Some(mut link) = self.managed_links.remove(&id)
+                && let Some(sender) = link.ready_sender.take()
+            {
+                let _ = sender.send(false);
+            }
+            return;
+        }
+
+        if let Some(link) = self.managed_links.get_mut(&id) {
             // Ok, we get here, we're ready
             let sender = link.ready_sender.take();
             let _ = sender.unwrap().send(true);
         }
+    }
+
+    /// Mixyard: the first real device in `serials` whose node id no longer has the expected
+    /// `object.serial` (or is gone).
+    pub(crate) fn unexpected_serial(&mut self, serials: &[(u32, u32)]) -> Option<(u32, u32)> {
+        serials.iter().copied().find(|&(id, serial)| {
+            self.unmanaged_device_node_get(id)
+                .map(|node| node.object_serial)
+                != Some(serial)
+        })
     }
 }
 

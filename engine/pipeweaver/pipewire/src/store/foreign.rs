@@ -105,10 +105,10 @@ impl Store {
                 foreign: !link.client_id.is_some_and(|client| own.contains(&client)),
             })
             .collect();
-        // Links Mixyard made, also those still being created.
-        let groups = (self.managed_links.values())
-            .chain(self.pending_link_syncs.iter().map(|pending| &pending.group));
-        for group in groups {
+        // Links Mixyard made. Groups still being created are left out: a link PipeWire may yet
+        // refuse must not make a foreign link look like a loop. Their links that PipeWire has
+        // announced are among the unmanaged links above, as Mixyard's own.
+        for group in self.managed_links.values() {
             for port in PortLocation::iter() {
                 if let Some(link) = &group.links[port] {
                     links.push(GraphLink {

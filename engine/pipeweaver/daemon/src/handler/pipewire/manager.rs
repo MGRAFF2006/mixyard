@@ -786,11 +786,19 @@ impl PipewireManager {
                                     pipewire_exited
                                 )
                             } else {
-                                guard!(
+                                // Mixyard: checked, so a link to a real device that cannot be
+                                // made again withdraws the device's grant instead of leaving
+                                // it reported active.
+                                let (from, to) = (source.clone(), target.clone());
+                                let result = guard!(
                                     &mut exit_rx,
-                                    self.link_create_type_to_type(source, target),
+                                    self.link_create_type_to_type_checked(source, target),
                                     pipewire_exited
-                                )
+                                );
+                                if result.is_err() {
+                                    guard!(&mut exit_rx, self.device_link_failed(&from, &to), pipewire_exited);
+                                }
+                                result
                             };
                             if let Err(e) = result {
                                 error!("Unable to reestablish link: {}", e);

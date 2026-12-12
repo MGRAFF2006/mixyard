@@ -29,7 +29,12 @@ use pipeweaver_pipewire::{DeviceNode, LinkType, MediaClass};
 use pipeweaver_profile::PhysicalDeviceDescriptor;
 use pipeweaver_shared::NodeType;
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 use ulid::Ulid;
+
+/// How long a new capture bridge may take to start before the grant is withdrawn, so a stuck
+/// filter cannot hold the daemon's command queue (and a revoke waiting in it).
+const BRIDGE_READY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What a grant allows.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -120,13 +125,14 @@ pub(crate) trait SessionGrants {
     fn playback_allowed(&self, node_id: u32) -> bool;
 
     /// Brings a real input into a physical source strip through its bridge, if the input has
-    /// consent; does nothing otherwise.
+    /// consent; does nothing otherwise. A link that fails withdraws the consent (unlinking the
+    /// input everywhere), so a device is never reported active without its links.
     async fn capture_link(&mut self, node_id: u32, strip: Ulid) -> Result<()>;
     /// Takes a real input out of a physical source strip, and removes its bridge once no strip
     /// uses it.
     async fn capture_unlink(&mut self, node_id: u32, strip: Ulid) -> Result<()>;
     /// Links a physical or virtual target strip to a real output, if the output is armed; does
-    /// nothing otherwise.
+    /// nothing otherwise. A link that fails disarms the output, as for [`Self::capture_link`].
     async fn playback_link(&mut self, strip: Ulid, node_id: u32) -> Result<()>;
     /// Unlinks a target strip from a real output.
     async fn playback_unlink(&mut self, strip: Ulid, node_id: u32) -> Result<()>;
@@ -140,6 +146,9 @@ pub(crate) trait SessionGrants {
     /// Whether a dropped link to or from a real device should come back: only while the
     /// device still holds its grant and the user has not detached it.
     fn device_link_wanted(&self, source: &LinkType, target: &LinkType) -> bool;
+    /// A dropped link to or from a real device could not be made again: withdraw that
+    /// device's grant, as a failed [`Self::capture_link`] or [`Self::playback_link`] does.
+    async fn device_link_failed(&mut self, source: &LinkType, target: &LinkType);
     /// Why each attachment of each strip is or is not linked, in attachment order.
     fn attachment_states(&self) -> HashMap<Ulid, Vec<AttachmentState>>;
 }
@@ -163,44 +172,10 @@ impl SessionGrants for PipewireManager {
             );
             return Ok(());
         }
-        let bridge = match self.bridged_filters.get(&node_id) {
-            Some(&(_, get)) => get,
-            None => {
-                let name = (self.device_nodes.get(&node_id))
-                    .and_then(|node| node.name.clone())
-                    .unwrap_or_else(|| String::from("Unknown"));
-                let (put, get) = self.filter_bridge_create(name).await?;
-                self.bridged_filters.insert(node_id, (put, get));
-                let linked = self
-                    .link_create_type_to_type_checked(
-                        LinkType::UnmanagedNode(node_id, None),
-                        LinkType::Filter(put),
-                    )
-                    .await;
-                if let Err(e) = linked {
-                    // A bridge the microphone never reached must not be reused by a later grant.
-                    self.capture_bridge_drop_unused(node_id).await;
-                    return Err(e);
-                }
-                get
-            }
-        };
-        let linked = self
-            .link_create_type_to_type_checked(LinkType::Filter(bridge), LinkType::Filter(strip))
-            .await;
-        if let Err(e) = linked {
-            self.capture_bridge_drop_unused(node_id).await;
-            return Err(e);
+        if let Err(e) = self.capture_link_granted(node_id, strip).await {
+            warn!("Linking input {node_id} to {strip} failed, withdrawing its consent: {e}");
+            self.grant_withdraw(node_id, Grant::Capture).await;
         }
-
-        // Record the use, so that removing this device from another strip does not destroy
-        // the bridge this one still uses.
-        let before = self.synced_device_mute(node_id);
-        let users = self.physical_source.entry(strip).or_default();
-        if !users.contains(&node_id) {
-            users.push(node_id);
-        }
-        self.reconcile_device_mute(node_id, before);
         Ok(())
     }
 
@@ -241,8 +216,14 @@ impl SessionGrants for PipewireManager {
             Some(NodeType::VirtualTarget) => LinkType::Node(strip),
             _ => bail!("{} is not a target strip", strip),
         };
-        self.link_create_type_to_type_checked(source, LinkType::UnmanagedNode(node_id, None))
-            .await
+        let linked = self
+            .link_create_type_to_type_checked(source, LinkType::UnmanagedNode(node_id, None))
+            .await;
+        if let Err(e) = linked {
+            warn!("Linking {strip} to output {node_id} failed, disarming it: {e}");
+            self.grant_withdraw(node_id, Grant::Playback).await;
+        }
+        Ok(())
     }
 
     async fn playback_unlink(&mut self, strip: Ulid, node_id: u32) -> Result<()> {
@@ -299,19 +280,19 @@ impl SessionGrants for PipewireManager {
             .collect();
         // The device's mute is judged once it has joined every strip.
         self.begin_device_mute_batch();
+        let mut result = Ok(());
         for strip in strips {
-            if let Err(e) = self.capture_link(node_id, strip).await {
-                self.end_device_mute_batch();
-                warn!(
-                    "Linking {:?} after consent failed, revoking it: {}",
-                    node.name, e
-                );
-                let _ = Box::pin(self.set_mic_consent(node_id, serial, false)).await;
-                return Err(e);
-            }
+            result = result.and(self.capture_link(node_id, strip).await);
         }
         self.end_device_mute_batch();
-        Ok(())
+        // A link that failed withdrew the consent again (see capture_link).
+        if result.is_ok() && !self.capture_allowed(node_id) {
+            bail!(
+                "Linking {:?} failed, so its consent was withdrawn",
+                node.name
+            );
+        }
+        result
     }
 
     async fn set_output_armed(&mut self, node_id: u32, serial: u32, armed: bool) -> Result<()> {
@@ -352,17 +333,17 @@ impl SessionGrants for PipewireManager {
         if !node.is_usable {
             return Ok(());
         }
+        let mut result = Ok(());
         for (strip, listed) in strips {
-            if listed && let Err(e) = self.playback_link(strip, node_id).await {
-                warn!(
-                    "Linking {:?} after arming failed, disarming it: {}",
-                    node.name, e
-                );
-                let _ = Box::pin(self.set_output_armed(node_id, serial, false)).await;
-                return Err(e);
+            if listed {
+                result = result.and(self.playback_link(strip, node_id).await);
             }
         }
-        Ok(())
+        // A link that failed disarmed the output again (see playback_link).
+        if result.is_ok() && !self.playback_allowed(node_id) {
+            bail!("Linking {:?} failed, so it was disarmed again", node.name);
+        }
+        result
     }
 
     fn device_link_wanted(&self, source: &LinkType, target: &LinkType) -> bool {
@@ -405,6 +386,21 @@ impl SessionGrants for PipewireManager {
                 }
             }
             _ => true,
+        }
+    }
+
+    async fn device_link_failed(&mut self, source: &LinkType, target: &LinkType) {
+        let device = match (source, target) {
+            (LinkType::UnmanagedNode(node, _), _) => Some((*node, Grant::Capture)),
+            (_, LinkType::UnmanagedNode(node, _)) => Some((*node, Grant::Playback)),
+            (LinkType::Filter(get), LinkType::Filter(_)) => (self.bridged_filters.iter())
+                .find(|(_, (_, own))| own == get)
+                .map(|(node, _)| (*node, Grant::Capture)),
+            _ => None,
+        };
+        if let Some((node, grant)) = device {
+            warn!("A link of device {node} could not be made again, withdrawing its grant");
+            self.grant_withdraw(node, grant).await;
         }
     }
 
@@ -455,11 +451,80 @@ impl SessionGrants for PipewireManager {
 }
 
 trait SessionGrantsLocal {
+    /// [`SessionGrants::capture_link`] for an input that has consent.
+    async fn capture_link_granted(&mut self, node_id: u32, strip: Ulid) -> Result<()>;
     /// Removes a real input's capture bridge once no strip uses it.
     async fn capture_bridge_drop_unused(&mut self, node_id: u32);
+    /// Revokes or disarms a device whose link failed.
+    async fn grant_withdraw(&mut self, node_id: u32, grant: Grant);
 }
 
 impl SessionGrantsLocal for PipewireManager {
+    async fn capture_link_granted(&mut self, node_id: u32, strip: Ulid) -> Result<()> {
+        let bridge = match self.bridged_filters.get(&node_id) {
+            Some(&(_, get)) => get,
+            None => {
+                let name = (self.device_nodes.get(&node_id))
+                    .and_then(|node| node.name.clone())
+                    .unwrap_or_else(|| String::from("Unknown"));
+                let (put, get) = (Ulid::generate(), Ulid::generate());
+                // Recorded first, so a bridge that fails or never starts is removed below.
+                self.bridged_filters.insert(node_id, (put, get));
+                let created = self.filter_bridge_create_id(name, (put, get));
+                let created = match tokio::time::timeout(BRIDGE_READY_TIMEOUT, created).await {
+                    Ok(created) => created,
+                    Err(_) => Err(anyhow!("its capture bridge did not start")),
+                };
+                if let Err(e) = created {
+                    self.capture_bridge_drop_unused(node_id).await;
+                    return Err(e);
+                }
+                let linked = self
+                    .link_create_type_to_type_checked(
+                        LinkType::UnmanagedNode(node_id, None),
+                        LinkType::Filter(put),
+                    )
+                    .await;
+                if let Err(e) = linked {
+                    // A bridge the microphone never reached must not be reused by a later grant.
+                    self.capture_bridge_drop_unused(node_id).await;
+                    return Err(e);
+                }
+                get
+            }
+        };
+        let linked = self
+            .link_create_type_to_type_checked(LinkType::Filter(bridge), LinkType::Filter(strip))
+            .await;
+        if let Err(e) = linked {
+            self.capture_bridge_drop_unused(node_id).await;
+            return Err(e);
+        }
+
+        // Record the use, so that removing this device from another strip does not destroy
+        // the bridge this one still uses.
+        let before = self.synced_device_mute(node_id);
+        let users = self.physical_source.entry(strip).or_default();
+        if !users.contains(&node_id) {
+            users.push(node_id);
+        }
+        self.reconcile_device_mute(node_id, before);
+        Ok(())
+    }
+
+    async fn grant_withdraw(&mut self, node_id: u32, grant: Grant) {
+        let Some(serial) = self.device_nodes.get(&node_id).map(|node| node.serial) else {
+            return;
+        };
+        let result = match grant {
+            Grant::Capture => Box::pin(self.set_mic_consent(node_id, serial, false)).await,
+            Grant::Playback => Box::pin(self.set_output_armed(node_id, serial, false)).await,
+        };
+        if let Err(e) = result {
+            warn!("Withdrawing the grant of device {node_id} left an error: {e}");
+        }
+    }
+
     async fn capture_bridge_drop_unused(&mut self, node_id: u32) {
         let used = (self.physical_source.values().flatten()).any(|&user| user == node_id);
         if !used && let Some((put, get)) = self.bridged_filters.remove(&node_id) {
