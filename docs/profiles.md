@@ -16,7 +16,8 @@ history is accepted or persisted.
 
 ## Commands
 
-Build with `cargo build --locked --package mixyard` (Rust stable; no new deps).
+Build with `cargo build --locked --manifest-path engine/pipeweaver/Cargo.toml -p mixyard-cli`
+(the binary is `engine/pipeweaver/target/debug/mixyard`).
 All examples deliberately use a disposable directory, not the per-user store:
 
 ```sh
@@ -160,7 +161,9 @@ no normal stdout result. Help remains plain text.
   `commit-uncertain`. A stdout failure after a mutation can also mean it committed.
 - 5: stale store revision, existing writer/abandoned lock, or pending recovery.
 
-Run `cargo test --locked --package mixyard`. Existing cross-platform core CI
-runs the store and subprocess CLI tests, including Windows-only delete-sharing
-failure and portable repeated replacements. These tests attest to local file
+Run `cargo test --locked` (store tests) and
+`cargo test --locked --manifest-path engine/pipeweaver/Cargo.toml -p mixyard-cli`
+(subprocess CLI tests). Core CI runs the store tests, including the Windows-only
+delete-sharing failure in the nightly Windows job; the CLI tests run with the
+engine on Linux. These tests attest to local file
 behavior and policy planning, not native audio or hardware/power-loss outcomes.

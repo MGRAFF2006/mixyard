@@ -31,12 +31,22 @@ branch provides today.
   delay probing and per-channel compensation ([DSP](docs/dsp.md),
   [workbench](docs/dsp-web.md), [latency](docs/latency.md)).
 - **Headless runtime.** `mixyard-runtime serve` with current-user-only local
-  IPC; CLI `status`, `events` and `shutdown`; read-only native device
-  inventory on Linux ([runtime](docs/runtime.md)).
+  IPC and read-only native device inventory on Linux
+  ([runtime](docs/runtime.md)). Retired: `mixyard status` and `mixyard stop`
+  now drive the engine daemon.
 - **Desktop prototype.** Tauri/Vue shell that can attach read-only to a running
   local runtime and show a labelled demo ([desktop](apps/desktop/README.md)).
 - Linux (PipeWire) adapter groundwork and a shared native engine, with
   synthetic and fixture-based verification ([Linux adapter](adapters/linux/README.md)).
+- **`mixyard` drives the Linux engine.** `mixyard apply` brings the running
+  `mixyard-daemon` to a Mixyard profile and saves it as the desired draft;
+  `set` (send level in dB), `mute` and `unmute` change the draft and the
+  engine together; `status` compares the engine with the draft and says why
+  audio is not applied (daemon not running, microphone needs consent, output
+  disarmed, device missing, mix peak above full scale); `consent`, `arm` and
+  `stop` reach the daemon over its private local socket. A profile that routes
+  a microphone or feeds a recording input needs `--reviewed`
+  ([CLI guide](docs/cli.md)).
 - **Mix matrix in the Linux engine.** Up to 32 mixes from up to 64 sources,
   rendered in one PipeWire filter in the engine daemon. Each source has a send
   into each mix, with a level from −90 to +12 dB and a mute; a source without

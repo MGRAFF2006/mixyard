@@ -1,5 +1,11 @@
 # Foreground lifecycle runtime (IPC v1)
 
+> **Retired.** `mixyard` no longer talks to this runtime: its `status`,
+> `events` and `shutdown` commands are gone, and `mixyard status` and
+> `mixyard stop` now drive the engine daemon ([CLI guide](cli.md)). The
+> runtime is removed with the old adapters; this page describes it until
+> then.
+
 Build both binaries with `cargo build --locked --bins`. On Linux/macOS:
 
 ```sh
