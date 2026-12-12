@@ -7134,6 +7134,10 @@ Copyright (c) 2020 Henrik Enquist and RealFFT contributors
 
 No license file in the package.
 
+## Vendored crates, modified by Mixyard
+
+None.
+
 ## NOTICE files
 
 None of the crates above ships a NOTICE file.

@@ -13,7 +13,7 @@
 // that no crate uses fails too, so a version change forces a new review. Every
 // NOTICE file of any listed crate is printed as well (Apache-2.0 section 4(d)).
 //
-// Vendored crates (path dependencies outside the workspace, such as a patched copy
+// Vendored crates (path dependencies outside Mixyard's own crates, such as a patched copy
 // under engine/pipeweaver/vendor/) have publish = false, so cargo-about's private
 // ignore drops them. They are listed here instead, with their license, copying and
 // authors files verbatim, their MIXYARD.md describing Mixyard's changes, and their
@@ -144,11 +144,12 @@ for (const key of Object.keys(reviewed)) {
   }
 }
 
-// Path dependencies that are not workspace members: vendored copies of third-party crates.
+// Path dependencies other than Mixyard's own crates (the engine's workspace members and
+// the repository's root crate): vendored copies of third-party crates.
 const repo = resolve(dirname(manifest), "..", "..");
 const members = new Set(metadata.workspace_members);
 const vendored = metadata.packages
-  .filter((p) => p.source === null && !members.has(p.id))
+  .filter((p) => p.source === null && !members.has(p.id) && dirname(p.manifest_path) !== repo)
   .sort((a, b) => a.name.localeCompare(b.name));
 const aboutToml = readFileSync(new URL("about.toml", import.meta.url), "utf8");
 const accepted = new Set(
