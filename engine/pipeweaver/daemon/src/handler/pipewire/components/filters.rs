@@ -290,16 +290,15 @@ impl FilterManagement for PipewireManager {
                         // We need to attach the pass-through to the volume / meter ports..
                         let meter = self.meter_map[&target];
 
-                        if self.meter_enabled {
-                            if let Err(e) = self.link_create_filter_to_filter(pass_id, meter).await
-                            {
-                                // Mixyard: nothing was rewired yet; drop what was created.
-                                self.source_filter_end.remove(&device_id);
-                                let _ = self.filter_remove(pass_id).await;
-                                self.filter_config.remove(&filter.id);
-                                let _ = self.filter_remove(filter.id).await;
-                                return Err(e);
-                            }
+                        if self.meter_enabled
+                            && let Err(e) = self.link_create_filter_to_filter(pass_id, meter).await
+                        {
+                            // Mixyard: nothing was rewired yet; drop what was created.
+                            self.source_filter_end.remove(&device_id);
+                            let _ = self.filter_remove(pass_id).await;
+                            self.filter_config.remove(&filter.id);
+                            let _ = self.filter_remove(filter.id).await;
+                            return Err(e);
                         }
 
                         // The matrix input now comes from the pass-through

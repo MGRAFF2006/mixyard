@@ -541,10 +541,9 @@ impl<P> Rt<P> {
             self.shared
                 .rendered_generation
                 .store(self.core.generation, Ordering::Release);
-            self.shared.rendered_taken.store(
-                self.shared.taken.load(Ordering::Relaxed),
-                Ordering::Release,
-            );
+            self.shared
+                .rendered_taken
+                .store(self.shared.taken.load(Ordering::Relaxed), Ordering::Release);
             // After those: a reader that sees this time also sees them.
             // `rate` is the core's rate here.
             let ns = (frames as u64 * 1_000_000_000)

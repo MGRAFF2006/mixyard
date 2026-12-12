@@ -246,10 +246,7 @@ fn a_skipped_cycle_adds_no_rendered_time() {
     let before = rt_rendered(&rt);
     control.apply(spec(&[0], &[0], &[(0, 0, 0.0)])).unwrap();
     rt.process(RATE / 2, FRAMES, &mut io);
-    assert!(
-        !control.settled(),
-        "taken by a skipped cycle, not rendered"
-    );
+    assert!(!control.settled(), "taken by a skipped cycle, not rendered");
     assert_eq!(rt_rendered(&rt), before, "a skipped cycle renders no time");
     rt.process(RATE, FRAMES, &mut io);
     assert!(rt_rendered(&rt) > before);

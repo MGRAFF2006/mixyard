@@ -98,13 +98,19 @@ fn keep_ab_backup(path: &Path, bytes: &[u8]) -> Result<bool> {
         Err(e) if e.kind() == ErrorKind::NotFound => false,
         Err(e) => return Err(e).with_context(|| format!("checking {:?}", backup)),
     };
-    let written = if exists { false } else { write_new(&backup, bytes)? };
+    let written = if exists {
+        false
+    } else {
+        write_new(&backup, bytes)?
+    };
     if !written {
         // An earlier start wrote it, completely (see write_new), or one appeared meanwhile.
         // Anything but a readable A/B profile there is not a backup, and migrating without one
         // would lose the A/B profile.
         check_ab_backup(&backup)?;
-        if fs::read(&backup).with_context(|| format!("reading {:?}", backup))? != bytes {
+        if fs::read(&backup).with_context(|| format!("reading {:?}", backup))? != bytes
+            && !already_kept(&backup, bytes)?
+        {
             // That start stopped before saving, and the file changed since: keep this too.
             let kept = keep_also(&backup, bytes)?;
             info!("[Profile] Saved the changed A/B profile to {:?}", kept);
@@ -141,6 +147,29 @@ fn write_new(target: &Path, bytes: &[u8]) -> Result<bool> {
 }
 
 /// Keeps `bytes` next to `backup` as `<backup>-<unix seconds>[-<n>]`.
+/// Whether a regular file named `<backup>-…` next to it already holds `bytes`.
+fn already_kept(backup: &Path, bytes: &[u8]) -> Result<bool> {
+    let (Some(dir), Some(name)) = (backup.parent(), backup.file_name()) else {
+        return Ok(false);
+    };
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let prefix = format!("{}-", name.to_string_lossy());
+    for entry in fs::read_dir(dir).with_context(|| format!("listing {:?}", dir))? {
+        let entry = entry.with_context(|| format!("listing {:?}", dir))?;
+        if entry.file_name().to_string_lossy().starts_with(&prefix)
+            && entry.file_type().is_ok_and(|t| t.is_file())
+            && fs::read(entry.path()).is_ok_and(|kept| kept == bytes)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn keep_also(backup: &Path, bytes: &[u8]) -> Result<PathBuf> {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
