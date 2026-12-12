@@ -321,7 +321,9 @@ if the default looks wrong.
   (logs), `~/.local/share/mixyard/profiles` and Mixyard's runtime directory.
   Nothing else is touched. The paths follow `XDG_CONFIG_HOME` and
   `XDG_DATA_HOME` when you set them; set them the same in your shell and your
-  desktop session. The build stays in the checkout: `engine/pipeweaver/target`
+  desktop session. The script refuses these paths, `HOME` and the checkout's
+  path if they hold control characters or invalid UTF-8, and the XDG paths if
+  they hold `.` or `..` components, before it changes anything. The build stays in the checkout: `engine/pipeweaver/target`
   (`cargo clean` in `engine/pipeweaver` removes it), `engine/pipeweaver/web/node_modules`
   and `engine/pipeweaver/daemon/web-content`.
 

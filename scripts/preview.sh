@@ -14,7 +14,41 @@
 # PipeWire or WirePlumber configuration.
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+say() { printf '%s\n' "$*"; }
+die() {
+  printf 'preview.sh: %s\n' "$*" >&2
+  exit 1
+}
+
+# plain_chars NAME PATH: refuse, before anything changes, a path with control
+# characters (newlines among them) or invalid UTF-8, which command output and unit
+# files cannot carry exactly.
+plain_chars() {
+  local LC_ALL=C
+  [[ $2 == *[[:cntrl:]]* ]] && die "$1 contains a control character; this script supports only plain paths"
+  iconv -f UTF-8 -t UTF-8 <<< "$2" > /dev/null 2>&1 || die "$1 is not valid UTF-8; this script supports only plain paths"
+}
+# plain_path NAME PATH: plain_chars, and no "." or ".." components, whose meaning
+# through symbolic links differs from their spelling, and not /.
+plain_path() {
+  plain_chars "$1" "$2"
+  case /$2/ in
+    */./* | */../*) die "$1=$2 has '.' or '..' components; give the path without them" ;;
+  esac
+  [[ $2 == *[!/]* ]] || die "$1=$2 is not supported"
+}
+
+# The checkout this script is in, through symbolic links as the kernel resolved them.
+unset CDPATH
+plain_chars "the script's path" "${BASH_SOURCE[0]}"
+case ${BASH_SOURCE[0]} in
+  */*) ROOT=${BASH_SOURCE[0]%/*}/.. ;;
+  *) ROOT=.. ;;
+esac
+# The trailing "." keeps a final newline that command substitution would drop.
+ROOT=$(cd -P -- "$ROOT" && pwd -P && echo .)
+ROOT=${ROOT%$'\n.'}
+plain_path "the checkout's path" "$ROOT"
 ENGINE=$ROOT/engine/pipeweaver
 BUILD_DIR=$ENGINE/target/release
 BINARIES=(mixyard-daemon mixyard mixyard-client)
@@ -32,32 +66,23 @@ MIN_RUST=1.95.0
 MIN_NODE_20=20.19.0
 MIN_NODE_22=22.12.0
 
-say() { printf '%s\n' "$*"; }
-die() {
-  printf 'preview.sh: %s\n' "$*" >&2
-  exit 1
-}
-
 # The XDG base directories, as Mixyard resolves them. A relative value is invalid
 # (XDG spec); refuse it rather than guess which directory it means.
 [[ ${HOME:-} == /* ]] || die "HOME must be set to an absolute path"
-for var in XDG_CONFIG_HOME XDG_DATA_HOME; do
+plain_path HOME "$HOME"
+for var in XDG_CONFIG_HOME XDG_DATA_HOME XDG_RUNTIME_DIR; do
   value=${!var:-}
   [ -z "$value" ] || [[ $value == /* ]] ||
     die "$var=$value is not an absolute path; set it to one or unset it"
+  [ -z "$value" ] || plain_path "$var" "$value"
 done
 INSTALL_DIR=$HOME/.local/bin
-# simplify_path VAR PATH: set VAR to the absolute PATH as systemd spells unit paths,
-# without duplicate slashes, "." components or a trailing slash. Each step names the
-# same directory; ".." stays, since it would not through a symbolic link. Plain
-# string operations, so any character in a name, newlines too, is kept.
+# simplify_path VAR PATH: set VAR to PATH as systemd spells unit paths, without
+# duplicate or trailing slashes (plain_path refused "." and ".." components).
 simplify_path() {
   local p=$2
   while [[ $p == *//* ]]; do p=${p//\/\//\/}; done
-  while [[ $p == */./* ]]; do p=${p//\/.\//\/}; done
-  [[ $p == */. ]] && p=${p%.}
-  [[ $p == ?*/ ]] && p=${p%/}
-  printf -v "$1" '%s' "$p"
+  printf -v "$1" '%s' "${p%/}"
 }
 simplify_path CONFIG_HOME "${XDG_CONFIG_HOME:-$HOME/.config}"
 simplify_path DATA_HOME "${XDG_DATA_HOME:-$HOME/.local/share}"
@@ -440,8 +465,8 @@ cmd_uninstall() {
         say "Deleted $path"
       fi
     done
-    # The store's parent goes only if nothing else is in it.
-    rmdir -- "$DATA_HOME/mixyard" 2> /dev/null || true
+    # The store's parent goes only if nothing else is in it and no link is in its path.
+    symlink_in_path "$DATA_HOME/mixyard" || rmdir -- "$DATA_HOME/mixyard" 2> /dev/null || true
   else
     for path in "${dirs[@]}"; do
       if [ -e "$path" ]; then say "Kept $path"; fi
