@@ -107,7 +107,8 @@ daemon_start() {
 # clean shutdown from one. The daemon exits nonzero when its worker, its IPC server
 # or the audio engine (including its PipeWire threads) fails to stop cleanly.
 # A panic in any other thread fails the stop too: log-panics logs every panic
-# as "panicked at".
+# as "panicked at". grep must report "no match" (status 1); a log it cannot
+# read (status 2) fails the check.
 daemon_stop() {
   kill -TERM "$DAEMON_PID"
   local _ rc=0
@@ -118,7 +119,7 @@ daemon_stop() {
   [ "$rc" -eq 0 ] || fail "daemon exited with status $rc after SIGTERM ($1): $(tail -5 "$DAEMON_LOG")"
   note "ok: daemon exited with status 0 after SIGTERM ($1)"
   check "daemon removed its IPC socket after SIGTERM ($1)" test ! -e "$SOCK"
-  check "daemon logged no panic ($1)" sh -c '! grep -q "panicked at" "$1"' _ "$DAEMON_LOG"
+  check "daemon logged no panic ($1)" sh -c 'grep -q "panicked at" "$1"; [ "$?" -eq 1 ]' _ "$DAEMON_LOG"
 }
 
 hw_untouched() {
