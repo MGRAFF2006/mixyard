@@ -112,6 +112,8 @@ impl Store {
                 if let Some(node) = self.unmanaged_device_nodes.get_mut(&id) {
                     node.sent_upstream = false;
                 }
+                // Mixyard (#193): until it is reported again, it holds the start up too.
+                self.initial_device_unsettled(id);
             }
 
             return;

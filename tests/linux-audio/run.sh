@@ -120,9 +120,9 @@ daemon_start() {
   # Case 18 (#193): the device list at the moment `mixyard status` first reports the daemon
   # running (what `scripts/preview.sh install` waits for), read at once. An empty store, as
   # the script uses, keeps the answer independent of any profile.
-  local _ store status ready=0
+  local store status ready=0 deadline=$((SECONDS + 30))
   store=$(mktemp -d)
-  for _ in $(seq 1500); do
+  while [ "$SECONDS" -lt "$deadline" ]; do
     if status=$("$BIN/mixyard" status --store "$store" 2> /dev/null) && [[ $status == *'"running": true'* ]]; then
       status_json > "$CASE_OUT/ready-$1.devices.json" && ready=1
       break

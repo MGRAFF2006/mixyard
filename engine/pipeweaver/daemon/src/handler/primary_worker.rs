@@ -138,7 +138,7 @@ impl PrimaryWorker {
             // as pipewire sends in data, and we run the risk of blocking the command sender.
             let (worker_sender, mut worker_receiver) = mpsc::channel(256);
             let (stop_sender, stop_receiver) = oneshot::channel();
-            let (ready_sender, ready_receiver) = oneshot::channel();
+            let (ready_sender, mut ready_receiver) = oneshot::channel();
             let mut profile_tick = time::interval(Duration::from_secs(5));
 
             debug!("[PrimaryWorker] Spawning Pipewire Task..");
@@ -155,10 +155,22 @@ impl PrimaryWorker {
             task::spawn(run_pipewire_manager(config, stop_sender));
 
             // Wait until the manager reports itself as ready. Mixyard: a
-            // shutdown during the start stops the engine there.
-            let ready = select! {
-                ready = ready_receiver => Some(ready),
-                _ = self.shutdown.recv() => None,
+            // shutdown during the start stops the engine there. Mixyard (#193): the
+            // manager waits for the devices present at the start before it reports ready
+            // and may notify this worker meanwhile; take those notifications here, so it
+            // never blocks on a full queue. The status is read once it is ready anyway.
+            let mut early_profile_change = false;
+            let mut early_stop = false;
+            let ready = loop {
+                select! {
+                    ready = &mut ready_receiver => break Some(ready),
+                    Some(message) = worker_receiver.recv() => match message {
+                        WorkerMessage::TransientChange => {}
+                        WorkerMessage::ProfileChanged => early_profile_change = true,
+                        WorkerMessage::ManagerStopped => early_stop = true,
+                    },
+                    _ = self.shutdown.recv() => break None,
+                }
             };
             let Some(ready) = ready else {
                 info!("[PrimaryWorker] Stopping while the audio engine starts");
@@ -193,14 +205,21 @@ impl PrimaryWorker {
 
             debug!("[PrimaryWorker] Pipewire Manager Ready, Loading Initial Status");
 
-            // Load the initial status
-            self.update_status(&command_sender, true).await;
-            let mut profile_changed = false;
+            // Mixyard (#193): an engine that stopped while starting is not reported alive.
+            if !early_stop {
+                // Load the initial status
+                self.update_status(&command_sender, true).await;
 
-            // Set the manager as alive
-            let _ = self.manager_alive.send(true);
+                // Set the manager as alive
+                let _ = self.manager_alive.send(true);
+            }
+            let mut profile_changed = early_profile_change;
 
             loop {
+                // Mixyard (#193): the manager stopped while this worker waited for it.
+                if std::mem::take(&mut early_stop) {
+                    break;
+                }
                 select! {
                     Some(message) = message_receiver.recv() => {
                         match self.handle_message(&command_sender, message).await {

@@ -63,6 +63,14 @@ impl Store {
         }
     }
 
+    /// The device node `id` was reported and is withdrawn again (its ports changed): while
+    /// the start still waits for devices, it waits for this one to come back too.
+    pub(crate) fn initial_device_unsettled(&mut self, id: u32) {
+        if let InitialDevices::Pending(pending) = &mut self.initial_devices {
+            pending.insert(id);
+        }
+    }
+
     fn initial_devices_check(&mut self) {
         if let InitialDevices::Pending(pending) = &self.initial_devices
             && pending.is_empty()
@@ -131,9 +139,28 @@ mod tests {
         assert_eq!(reported(&rx), 1);
 
         // Once only: later devices are reported as they come.
-        store.initial_device_settled(41);
+        store.initial_device_unsettled(40);
+        store.initial_device_settled(40);
         store.initial_listing_complete();
         assert_eq!(reported(&rx), 0);
+    }
+
+    #[test]
+    fn a_device_withdrawn_while_the_start_waits_is_waited_for_again() {
+        let (tx, rx) = mpsc::channel();
+        let mut store = Store::new(tx);
+        store.set_initial_sync(5);
+        store.unmanaged_device_nodes.insert(40, node(false));
+        store.unmanaged_device_nodes.insert(41, node(false));
+        assert!(store.initial_sync_done(5));
+
+        store.initial_device_settled(40);
+        // Its ports changed: the daemon drops it until it is reported again.
+        store.initial_device_unsettled(40);
+        store.initial_device_settled(41);
+        assert_eq!(reported(&rx), 0, "the withdrawn device is not back yet");
+        store.initial_device_settled(40);
+        assert_eq!(reported(&rx), 1);
     }
 
     #[test]
