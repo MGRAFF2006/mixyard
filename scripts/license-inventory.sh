@@ -46,35 +46,49 @@ version=$("$CARGO_ABOUT" --version 2> /dev/null | awk '{print $2}') ||
   die "cargo-about not found; install $ABOUT_VERSION or set CARGO_ABOUT"
 [ "$version" = "$ABOUT_VERSION" ] || die "cargo-about $version found, $ABOUT_VERSION required"
 
-# Every asset file the binaries embed must be named in THIRD_PARTY_NOTICES.md: every
-# file in the web UI's public/ (tracked or not: Vite copies them all), every file in
-# its src/ that is not source code, and every file that Rust code outside tests/
-# includes with include_bytes!, or with include_str! unless it is code or JSON or
-# TOML configuration (the macro may span lines). The rest of the Vite output, which
-# the daemon embeds with include_dir!, is covered by the npm inventory. Paths in the
-# notices are relative to engine/pipeweaver, or to the repository for files outside
-# it.
+# Every asset file the binaries embed must have a row in the "Files the daemon ships"
+# table of THIRD_PARTY_NOTICES.md: every file or symlink in the web UI's public/
+# (tracked or not: Vite copies them all, following links), every file in its src/
+# that is not source code, and every file that Rust code outside tests/ includes with
+# include_bytes!, or with include_str! unless it is code or JSON or TOML configuration.
+# An include macro whose argument is not a plain string literal fails: its file cannot
+# be checked. The rest of the Vite output, which the daemon embeds with include_dir!,
+# is covered by the npm inventory. Paths are relative to engine/pipeweaver, or to the
+# repository for files outside it.
 shipped_assets() {
   local public
-  public=$(cd "$ROOT" && find engine/pipeweaver/web/public -type f | LC_ALL=C sort)
+  public=$(cd "$ROOT" && find engine/pipeweaver/web/public ! -type d | LC_ALL=C sort)
   [ -n "$public" ] || die "found no files in engine/pipeweaver/web/public; the asset scan is broken"
   printf '%s\n' "$public"
-  (cd "$ROOT" && find engine/pipeweaver/web/src -type f) |
+  (cd "$ROOT" && find engine/pipeweaver/web/src ! -type d) |
     { grep -Ev '\.(vue|js|mjs|cjs|ts|css|scss|json|html|d\.ts)$' || true; }
   # shellcheck disable=SC2016 # Perl code, not shell.
   (cd "$ROOT" && find src engine/pipeweaver -name '*.rs' -not -path '*/target/*' \
     -not -path '*/node_modules/*' -not -path '*/tests/*' -print0 |
-    xargs -0 perl -0777 -ne 'while (/include_(bytes|str)!\s*\(\s*"([^"]+)"/g) {
-      my ($m, $t) = ($1, $2);
+    xargs -0 perl -0777 -ne 'while (/include_(bytes|str)!\s*\(\s*("([^"\\]+)")?/g) {
+      my ($m, $t) = ($1, $3);
+      if (!defined $t) { print "UNSUPPORTED $ARGV\n"; next; }
       next if $m eq "str" && $t =~ /\.(rs|json|toml)$/;
       (my $d = $ARGV) =~ s{/[^/]+$}{};
       print "$d/$t\n";
-    }') | while IFS= read -r path; do realpath -m --relative-to="$ROOT" "$ROOT/$path"; done
+    }') | while IFS= read -r path; do
+    case $path in
+      "UNSUPPORTED "*) die "${path#UNSUPPORTED }: include_bytes!/include_str! without a plain string literal; the asset check cannot follow it" ;;
+    esac
+    realpath -m --relative-to="$ROOT" "$ROOT/$path"
+  done
 }
+# The first column of the "Files the daemon ships" table: `path` per row.
+recorded_assets() {
+  awk '/^## Files the daemon ships/ { on = 1; next } /^## / { on = 0 }
+    on && /^\| `/ { split($0, cell, "`"); print cell[2] }' "$NOTICES"
+}
+recorded=$(recorded_assets)
+[ -n "$recorded" ] || die "THIRD_PARTY_NOTICES.md has no rows in its \"Files the daemon ships\" table"
 assets=$(shipped_assets)
 missing=()
 while IFS= read -r asset; do
-  grep -qF "\`${asset#engine/pipeweaver/}\`" "$NOTICES" || missing+=("$asset")
+  grep -qxF -- "${asset#engine/pipeweaver/}" <<< "$recorded" || missing+=("$asset")
 done <<< "$assets"
 if [ ${#missing[@]} -gt 0 ]; then
   printf 'license-inventory: shipped asset not listed in THIRD_PARTY_NOTICES.md: %s\n' "${missing[@]}" >&2

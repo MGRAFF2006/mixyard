@@ -6061,13 +6061,23 @@ the following restrictions:
 ## Copyright notices for generic license texts
 
 cargo-about could not match the license files of these crates, so the texts above
-are the generic ones with a placeholder copyright line. Each crate's own license
-files follow; a crate that ships none is listed with the authors in its Cargo.toml.
+are generic ones without the crate's copyright line. For each crate: its own license
+files, the copyright lines in its source files, and a copyright notice reviewed from
+its upstream repository (`scripts/licenses/crate-copyrights.json`) where its package
+has none.
 
 ### alloc-stdlib 0.2.2
 
 License: BSD-3-Clause. Authors in its Cargo.toml: Daniel Reiter Horn <danielrh@dropbox.com>.
 Source: https://github.com/dropbox/rust-alloc-no-stdlib.
+
+Copyright notice from its upstream repository:
+
+```text
+Copyright (c) 2016 Dropbox, Inc.
+```
+
+(https://github.com/dropbox/rust-alloc-no-stdlib/blob/master/LICENSE)
 
 No license file in the package.
 
@@ -6102,6 +6112,14 @@ these licenses.
 
 License: BSD-3-Clause AND MIT. Authors in its Cargo.toml: Daniel Reiter Horn <danielrh@dropbox.com>; The Brotli Authors.
 Source: https://github.com/dropbox/rust-brotli.
+
+Copyright notice from its upstream repository:
+
+```text
+Copyright (c) 2016 Dropbox, Inc. (BSD-3-Clause part)
+```
+
+(https://github.com/dropbox/rust-brotli/blob/769efcbca153bfc4737f1986459da5d9d23368b8/LICENSE.BSD-3-Clause)
 
 `LICENSE.MIT`:
 
@@ -6403,12 +6421,28 @@ limitations under the License.
 License: MIT. Authors in its Cargo.toml: Geoffroy Couprie <geo.couprie@gmail.com>; Pierre Chifflier <chifflier@wzdftpd.net>.
 Source: https://github.com/rust-bakery/cookie-factory.
 
+Copyright notice from its upstream repository:
+
+```text
+Copyright (c) 2017-2023 Geoffroy Couprie
+```
+
+(https://github.com/rust-bakery/cookie-factory/blob/d36b805dbd7dd65f2df947235c5bcc573afe2c76/LICENSES/MIT.txt)
+
 No license file in the package.
 
 ### dasp 0.11.0
 
 License: MIT OR Apache-2.0. Authors in its Cargo.toml: mitchmindtree <mitchell.nordine@gmail.com>.
 Source: https://github.com/rustaudio/dasp.git.
+
+Copyright notice from its upstream repository:
+
+```text
+Copyright (c) 2016 RustAudio Developers
+```
+
+(https://github.com/RustAudio/dasp/blob/221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc/LICENSE-MIT)
 
 No license file in the package.
 
@@ -6417,12 +6451,28 @@ No license file in the package.
 License: MIT OR Apache-2.0. Authors in its Cargo.toml: mitchmindtree <mitchell.nordine@gmail.com>.
 Source: https://github.com/rustaudio/dasp.git.
 
+Copyright notice from its upstream repository:
+
+```text
+Copyright (c) 2016 RustAudio Developers
+```
+
+(https://github.com/RustAudio/dasp/blob/221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc/LICENSE-MIT)
+
 No license file in the package.
 
 ### dasp_frame 0.11.0
 
 License: MIT OR Apache-2.0. Authors in its Cargo.toml: mitchmindtree <mitchell.nordine@gmail.com>.
 Source: https://github.com/rustaudio/dasp.git.
+
+Copyright notice from its upstream repository:
+
+```text
+Copyright (c) 2016 RustAudio Developers
+```
+
+(https://github.com/RustAudio/dasp/blob/221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc/LICENSE-MIT)
 
 No license file in the package.
 
@@ -6431,12 +6481,28 @@ No license file in the package.
 License: MIT OR Apache-2.0. Authors in its Cargo.toml: mitchmindtree <mitchell.nordine@gmail.com>.
 Source: https://github.com/rustaudio/dasp.git.
 
+Copyright notice from its upstream repository:
+
+```text
+Copyright (c) 2016 RustAudio Developers
+```
+
+(https://github.com/RustAudio/dasp/blob/221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc/LICENSE-MIT)
+
 No license file in the package.
 
 ### dasp_peak 0.11.0
 
 License: MIT OR Apache-2.0. Authors in its Cargo.toml: mitchmindtree <mitchell.nordine@gmail.com>.
 Source: https://github.com/rustaudio/dasp.git.
+
+Copyright notice from its upstream repository:
+
+```text
+Copyright (c) 2016 RustAudio Developers
+```
+
+(https://github.com/RustAudio/dasp/blob/221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc/LICENSE-MIT)
 
 No license file in the package.
 
@@ -6445,12 +6511,28 @@ No license file in the package.
 License: MIT OR Apache-2.0. Authors in its Cargo.toml: mitchmindtree <mitchell.nordine@gmail.com>.
 Source: https://github.com/rustaudio/dasp.git.
 
+Copyright notice from its upstream repository:
+
+```text
+Copyright (c) 2016 RustAudio Developers
+```
+
+(https://github.com/RustAudio/dasp/blob/221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc/LICENSE-MIT)
+
 No license file in the package.
 
 ### dasp_rms 0.11.0
 
 License: MIT OR Apache-2.0. Authors in its Cargo.toml: mitchmindtree <mitchell.nordine@gmail.com>.
 Source: https://github.com/rustaudio/dasp.git.
+
+Copyright notice from its upstream repository:
+
+```text
+Copyright (c) 2016 RustAudio Developers
+```
+
+(https://github.com/RustAudio/dasp/blob/221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc/LICENSE-MIT)
 
 No license file in the package.
 
@@ -6459,12 +6541,28 @@ No license file in the package.
 License: MIT OR Apache-2.0. Authors in its Cargo.toml: mitchmindtree <mitchell.nordine@gmail.com>.
 Source: https://github.com/rustaudio/sample.git.
 
+Copyright notice from its upstream repository:
+
+```text
+Copyright (c) 2016 RustAudio Developers
+```
+
+(https://github.com/RustAudio/dasp/blob/221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc/LICENSE-MIT)
+
 No license file in the package.
 
 ### dasp_signal 0.11.0
 
 License: MIT OR Apache-2.0. Authors in its Cargo.toml: mitchmindtree <mitchell.nordine@gmail.com>.
 Source: https://github.com/rustaudio/dasp.git.
+
+Copyright notice from its upstream repository:
+
+```text
+Copyright (c) 2016 RustAudio Developers
+```
+
+(https://github.com/RustAudio/dasp/blob/221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc/LICENSE-MIT)
 
 No license file in the package.
 
@@ -6473,6 +6571,14 @@ No license file in the package.
 License: MIT OR Apache-2.0. Authors in its Cargo.toml: mitchmindtree <mitchell.nordine@gmail.com>.
 Source: https://github.com/rustaudio/dasp.git.
 
+Copyright notice from its upstream repository:
+
+```text
+Copyright (c) 2016 RustAudio Developers
+```
+
+(https://github.com/RustAudio/dasp/blob/221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc/LICENSE-MIT)
+
 No license file in the package.
 
 ### dasp_window 0.11.1
@@ -6480,12 +6586,39 @@ No license file in the package.
 License: MIT OR Apache-2.0. Authors in its Cargo.toml: mitchmindtree <mitchell.nordine@gmail.com>.
 Source: https://github.com/rustaudio/dasp.git.
 
+Copyright notice from its upstream repository:
+
+```text
+Copyright (c) 2016 RustAudio Developers
+```
+
+(https://github.com/RustAudio/dasp/blob/221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc/LICENSE-MIT)
+
 No license file in the package.
 
 ### enum-map 3.1.0
 
 License: MIT OR Apache-2.0. Authors in its Cargo.toml: Luna Borowska <luna@borowska.pw>.
 Source: https://codeberg.org/sugar700/enum-map.
+
+Copyright lines in its source files:
+
+```text
+2017 - 2022 Kamila Borowska <kamila@borowska.pw>
+2017 - 2023 Luna Borowska <luna@borowska.pw>
+2018 - 2023 Luna Borowska <luna@borowska.pw>
+2019 Riey <creeper844@gmail.com>
+2020 Amanieu d'Antras <amanieu@gmail.com>
+2021 - 2023 Luna Borowska <luna@borowska.pw>
+2021 Alex Sayers <alex@asayers.com>
+2021 Bruno Corrêa Zimmermann <brunoczim@gmail.com>
+2021 micycle
+2022 Cass Fridkin <cass@cloudflare.com>
+2022 Mateusz Kowalczyk <fuuzetsu@fuuzetsu.co.uk>
+2022 philipp <descpl@yahoo.de>
+2023 Nicolas Carranza <nicarran@yandex.com>
+2024 +merlan #flirora <uruwi@protonmail.com>
+```
 
 `LICENSES/Apache-2.0.txt`:
 
@@ -6710,6 +6843,19 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 License: MIT OR Apache-2.0. Authors in its Cargo.toml: Luna Borowska <luna@borowska.pw>.
 Source: https://codeberg.org/sugar700/enum-map.
 
+Copyright lines in its source files:
+
+```text
+2017 - 2022 Luna Borowska <luna@borowska.pw>
+2018 hcpl <hcpl.prog@gmail.com>
+2019 mara <vmedea@protonmail.com>
+2021 - 2022 Luna Borowska <luna@borowska.pw>
+2021 - 2023 Luna Borowska <luna@borowska.pw>
+2021 Bruno Corrêa Zimmermann <brunoczim@gmail.com>
+2021 Dietrich <dietrich@teilgedanken.de>
+2022 Luna Borowska <luna@borowska.pw>
+```
+
 `LICENSES/Apache-2.0.txt`:
 
 ```text
@@ -6933,12 +7079,28 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 License: MIT OR Apache-2.0. Authors in its Cargo.toml: Rob Ede <robjtede@icloud.com>.
 Source: https://github.com/robjtede/impl-more.
 
+Copyright notice from its upstream repository:
+
+```text
+Copyright (c) 2022-NOW Rob Ede
+```
+
+(https://github.com/robjtede/impl-more/blob/main/LICENSE-MIT)
+
 No license file in the package.
 
 ### include_dir 0.7.4
 
 License: MIT. Authors in its Cargo.toml: Michael Bryan <michaelfbryan@gmail.com>.
 Source: https://github.com/Michael-F-Bryan/include_dir.
+
+Copyright notice from its upstream repository:
+
+```text
+Copyright (c) 2017 Michael Bryan
+```
+
+(https://github.com/Michael-F-Bryan/include_dir/blob/d742c6fffce99ee89da91b934e7ce6fb2a82680c/LICENSE)
 
 No license file in the package.
 
@@ -6947,12 +7109,28 @@ No license file in the package.
 License: MIT. Authors in its Cargo.toml: Michael Bryan <michaelfbryan@gmail.com>.
 Source: https://github.com/Michael-F-Bryan/include_dir.
 
+Copyright notice from its upstream repository:
+
+```text
+Copyright (c) 2017 Michael Bryan
+```
+
+(https://github.com/Michael-F-Bryan/include_dir/blob/d742c6fffce99ee89da91b934e7ce6fb2a82680c/LICENSE)
+
 No license file in the package.
 
 ### realfft 3.5.0
 
 License: MIT. Authors in its Cargo.toml: HEnquist <henrik.enquist@gmail.com>.
 Source: https://github.com/HEnquist/realfft.
+
+Copyright notice from its upstream repository:
+
+```text
+Copyright (c) 2020 Henrik Enquist and RealFFT contributors
+```
+
+(https://github.com/HEnquist/realfft/blob/master/LICENSE)
 
 No license file in the package.
 

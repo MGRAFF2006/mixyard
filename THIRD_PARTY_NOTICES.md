@@ -181,8 +181,12 @@ JavaScript (next section).
 It lists every Rust crate in the engine's dependency graph for x86_64 Linux
 (the root crate `mixyard` is part of that graph, so its dependencies are
 included) and every production npm package of the web UI, each with its
-license texts. CI checks that it matches the lockfiles; a crate or package
-under a license that has not been reviewed fails the check. Licenses that
+license texts. Where cargo-about can only print a generic license text, it adds
+the crate's own copyright notice: from the crate's files, its source files, or a
+notice reviewed from its upstream repository
+(`scripts/licenses/crate-copyrights.json`). CI checks that it matches the
+lockfiles; a crate or package under a license that has not been reviewed, or
+a crate without a copyright notice, fails the check. Licenses that
 need a note:
 
 - **Font Awesome Free** (`@fortawesome/free-solid-svg-icons`,

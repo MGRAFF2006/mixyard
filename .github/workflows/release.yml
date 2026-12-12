@@ -165,7 +165,8 @@ jobs:
         cp LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.md CHANGELOG.md "$stage/"
         # The standard library's notices, from the toolchain that built the binaries.
         rust_doc="$(rustc --print sysroot)/share/doc/rust"
-        test -f "$rust_doc/COPYRIGHT-library.html" && test -d "$rust_doc/licenses"
+        test -f "$rust_doc/COPYRIGHT-library.html"
+        test -d "$rust_doc/licenses"
         mkdir -p "$stage/rust-std-licenses"
         cp "$rust_doc/COPYRIGHT-library.html" "$stage/rust-std-licenses/"
         cp -R "$rust_doc/licenses" "$stage/rust-std-licenses/"

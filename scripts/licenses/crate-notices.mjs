@@ -1,12 +1,17 @@
 // Copyright notices that cargo-about's output lacks, as Markdown on stdout (#186).
 //
 // When cargo-about cannot match a crate's license file, it prints the generic SPDX
-// text, whose copyright line is a placeholder ("<year> <copyright holders>"). For
-// every crate under such a text (MIT, BSD and the like; Apache-2.0's own appendix
-// placeholders are part of its text), this prints the crate's own license, copying
-// and notice files, or, for a crate that ships none, its authors from Cargo.toml.
-// It also prints every NOTICE file of any listed crate (Apache-2.0 section 4(d)).
-// A crate with a generic text, no files and no authors fails with exit 1.
+// text, whose copyright line is a placeholder ("<year> <copyright holders>") or the
+// license author's own (ISC, Zlib, 0BSD). Apache-2.0's appendix placeholders are part
+// of its text and need no notice. For every crate under a generic text this prints:
+//   - the crate's own license, copying, copyright, notice and authors files;
+//   - the SPDX-FileCopyrightText lines of its source files (REUSE-style crates);
+//   - its reviewed entry in crate-copyrights.json, if any;
+//   - its Cargo.toml license, authors and source.
+// A crate under a generic text fails unless its own files have a real copyright
+// line, its sources have SPDX copyright lines, or it has a reviewed entry. An entry
+// that no crate uses fails too, so a version change forces a new review. Every
+// NOTICE file of any listed crate is printed as well (Apache-2.0 section 4(d)).
 //
 // Usage: node crate-notices.mjs CARGO_ABOUT_OUTPUT.md ENGINE_CARGO_TOML
 // Needs the crates fetched (cargo fetch --locked).
@@ -24,8 +29,11 @@ const metadata = JSON.parse(
   ),
 );
 const packages = new Map(metadata.packages.map((p) => [`${p.name} ${p.version}`, p]));
+const reviewed = JSON.parse(readFileSync(new URL("crate-copyrights.json", import.meta.url), "utf8"));
+delete reviewed._comment;
 
-const PLACEHOLDER = /<year>|<copyright holders?>|<owner>|<organization>/i;
+// Generic texts: SPDX placeholders, and the template authors of ISC, Zlib and 0BSD.
+const GENERIC = /<year>|<copyright holders?>|<owner>|<organization>|Internet Systems Consortium|Jean-loup Gailly|Rob Landley/i;
 const usedBy = (section) => {
   const line = section.match(/^Used by: (.*)$/m);
   return line ? [...line[1].matchAll(/\[`([^`]+)`\]/g)].map((m) => m[1]) : [];
@@ -38,7 +46,7 @@ for (const section of sections) {
   const crates = usedBy(section);
   crates.forEach((c) => all.add(c));
   const id = section.split("\n", 1)[0];
-  if (!/\(Apache-2\.0/.test(id) && PLACEHOLDER.test(section)) crates.forEach((c) => generic.add(c));
+  if (!/\(Apache-2\.0/.test(id) && GENERIC.test(section)) crates.forEach((c) => generic.add(c));
 }
 
 // files(dir, pattern): matching files in the crate's directory, sorted, with their texts;
@@ -58,6 +66,27 @@ const files = (dir, pattern) => {
   return out;
 };
 
+// spdxCopyrights(dir): the distinct SPDX-FileCopyrightText values in the crate's files.
+const spdxCopyrights = (dir) => {
+  const found = new Set();
+  const walk = (d) => {
+    for (const name of readdirSync(d).sort()) {
+      const path = join(d, name);
+      if (statSync(path).isDirectory()) walk(path);
+      else if (/\.(rs|toml|md|txt)$/.test(name)) {
+        for (const m of readFileSync(path, "utf8").matchAll(/SPDX-FileCopyrightText:\s*(.+?)\s*(\*\/)?$/gm)) {
+          found.add(m[1]);
+        }
+      }
+    }
+  };
+  walk(dir);
+  return [...found].sort();
+};
+
+const realCopyright = (text) =>
+  text.split("\n").some((l) => /copyright\s*(\(c\)|©)?\s*\d{4}/i.test(l) && !GENERIC.test(l));
+
 const problems = [];
 const lookup = (crate) => {
   const pkg = packages.get(crate);
@@ -68,25 +97,44 @@ const lookup = (crate) => {
 const out = ["## Copyright notices for generic license texts", ""];
 out.push(
   "cargo-about could not match the license files of these crates, so the texts above",
-  "are the generic ones with a placeholder copyright line. Each crate's own license",
-  "files follow; a crate that ships none is listed with the authors in its Cargo.toml.",
+  "are generic ones without the crate's copyright line. For each crate: its own license",
+  "files, the copyright lines in its source files, and a copyright notice reviewed from",
+  "its upstream repository (`scripts/licenses/crate-copyrights.json`) where its package",
+  "has none.",
   "",
 );
 for (const crate of [...generic].sort()) {
   const pkg = lookup(crate);
   if (!pkg) continue;
-  out.push(`### ${crate}`, "");
-  const own = files(dirname(pkg.manifest_path), /^(licen[cs]e|copying|copyright|notice|authors)/i);
-  if (own.length === 0 && pkg.authors.length === 0) {
-    problems.push(`${crate}: generic license text, no license file and no authors; add a notice by hand`);
+  const dir = dirname(pkg.manifest_path);
+  const own = files(dir, /^(licen[cs]e|copying|copyright|notice|authors)/i);
+  const spdx = spdxCopyrights(dir);
+  const entry = reviewed[crate];
+  if (!entry && spdx.length === 0 && !own.some((t) => realCopyright(t.text))) {
+    problems.push(
+      `${crate}: generic license text and no copyright notice in the package; add a reviewed entry to scripts/licenses/crate-copyrights.json`,
+    );
   }
+  out.push(`### ${crate}`, "");
   out.push(
     `License: ${pkg.license}. Authors in its Cargo.toml: ${pkg.authors.join("; ") || "none listed"}.`,
     `Source: ${pkg.repository ?? `https://crates.io/crates/${pkg.name}`}.`,
     "",
   );
+  if (entry) {
+    out.push("Copyright notice from its upstream repository:", "", "```text", ...entry.copyright, "```", "");
+    out.push(`(${entry.source})`, "");
+  }
+  if (spdx.length > 0) {
+    out.push("Copyright lines in its source files:", "", "```text", ...spdx, "```", "");
+  }
   if (own.length === 0) out.push("No license file in the package.", "");
   for (const t of own) out.push(`\`${t.file}\`:`, "", "```text", t.text, "```", "");
+}
+for (const key of Object.keys(reviewed)) {
+  if (!generic.has(key)) {
+    problems.push(`crate-copyrights.json: "${key}" is not a crate under a generic text; remove or update it`);
+  }
 }
 
 const notices = [];
