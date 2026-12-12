@@ -195,7 +195,7 @@ async fn main() -> Result<()> {
     let _ = shutdown.clone().recv().await;
 
     // Join on the Threads until they all end
-    let (worker, _, _, _, _) = join!(
+    let (worker, ipc, _, _, _) = join!(
         task,
         communications_handle,
         runtime,
@@ -203,10 +203,16 @@ async fn main() -> Result<()> {
         http_server.stop(false)
     );
 
-    // Mixyard: a worker that refused to start (its profile could not be read or kept) ends the
-    // daemon with an error instead of leaving it running without an audio engine.
-    if let Ok(Err(e)) = worker {
-        return Err(e);
+    // Mixyard: the exit status tells a clean shutdown from a failed one. A worker that refused
+    // to start (its profile could not be read or kept), an audio engine that did not stop
+    // cleanly, and a worker or IPC server that panicked end the daemon with an error.
+    match worker {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Err(e),
+        Err(e) => bail!("the primary worker failed: {}", e),
+    }
+    if let Err(e) = ipc {
+        bail!("the IPC server failed: {}", e);
     }
     Ok(())
 }

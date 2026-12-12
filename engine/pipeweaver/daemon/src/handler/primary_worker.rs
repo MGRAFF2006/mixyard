@@ -76,6 +76,9 @@ impl PrimaryWorker {
         // from the session's current profile in memory, so it keeps the session's choices and
         // cannot bring back an older state from disk, even when saving fails.
         let mut session_profile: Option<Profile> = None;
+        // Mixyard: set when the audio engine ends without acknowledging the stop (it panicked),
+        // so the daemon exits with an error instead of reporting a clean shutdown.
+        let mut engine_stop_failed = false;
 
         'main: loop {
             let _ = self.manager_alive.send(false);
@@ -223,7 +226,7 @@ impl PrimaryWorker {
                         let _ = command_sender.send(ManagerMessage::Quit).await;
 
                         // Wait for the Stop message
-                        let _ = stop_receiver.await;
+                        engine_stop_failed = stop_receiver.await.is_err();
                         break 'main;
                     }
                 }
@@ -232,6 +235,10 @@ impl PrimaryWorker {
 
         if let Some(status) = &self.last_status {
             let _ = self.save_profile(&profile_path, &status.audio.profile);
+        }
+        if engine_stop_failed {
+            error!("[PrimaryWorker] The audio engine ended without acknowledging the stop");
+            bail!("the audio engine did not stop cleanly");
         }
         info!("[PrimaryWorker] Stopped");
         Ok(())
