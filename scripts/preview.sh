@@ -47,8 +47,10 @@ for var in XDG_CONFIG_HOME XDG_DATA_HOME; do
     die "$var=$value is not an absolute path; set it to one or unset it"
 done
 INSTALL_DIR=$HOME/.local/bin
-CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}
-DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
+# Spelled the way systemd and Mixyard spell them: no duplicate or trailing slashes.
+CONFIG_HOME=$(realpath -ms -- "${XDG_CONFIG_HOME:-$HOME/.config}")
+DATA_HOME=$(realpath -ms -- "${XDG_DATA_HOME:-$HOME/.local/share}")
+STORE=$DATA_HOME/mixyard/profiles
 AUTOSTART_FILES=("$CONFIG_HOME/autostart/io.mixyard.daemon.desktop"
   "$CONFIG_HOME/autostart/io.mixyard.daemon.mixyard.desktop")
 
@@ -206,18 +208,10 @@ refuse_if_running() {
   fi
 }
 
-# The service unit goes to $CONFIG_HOME/systemd/user, which must be one of the
-# directories systemd's user manager reads units from (it is when XDG_CONFIG_HOME is
-# the same in this shell and the session, or unset in both).
+# The service unit goes to $CONFIG_HOME/systemd/user. Install checks that systemd's
+# user manager loads it from there (it does when XDG_CONFIG_HOME is the same in this
+# shell and the session, or unset in both).
 UNIT_FILE=$CONFIG_HOME/systemd/user/$UNIT_NAME
-check_unit_location() {
-  local paths
-  paths=$(systemctl --user show -p UnitPath --value) || die "cannot ask systemd where it reads units from"
-  case " $paths " in
-    *" $CONFIG_HOME/systemd/user "*) ;;
-    *) die "systemd's user manager does not read units from $CONFIG_HOME/systemd/user (is XDG_CONFIG_HOME different in your session?); use 'scripts/preview.sh run' instead" ;;
-  esac
-}
 
 # loaded_unit: the file systemd loads mixyard-daemon.service from (empty if none).
 loaded_unit() {
@@ -229,6 +223,27 @@ loaded_unit() {
 check_unit_ours() {
   [ ! -e "$1" ] || grep -qF "$UNIT_MARK" "$1" ||
     die "$1 was not written by this script; remove it yourself first"
+}
+
+# purge_store: delete the mixyard profile store. Like the mixyard command, which
+# refuses such a store, it leaves one alone that has a symbolic link in its path or
+# holds anything but its own regular files; it never deletes recursively.
+purge_store() {
+  [ -e "$STORE" ] || [ -L "$STORE" ] || return 0
+  local foreign
+  if symlink_in_path "$STORE"; then
+    say "Skipped $STORE: a symbolic link is in its path, so Mixyard does not use it"
+    return 0
+  fi
+  foreign=$(find "$STORE" -mindepth 1 -maxdepth 1 \
+    ! \( -type f \( -name profiles.json -o -name pending.json -o -name write.lock \) \) -print -quit)
+  if [ -n "$foreign" ] || [ ! -d "$STORE" ]; then
+    say "Skipped $STORE: it holds files that are not Mixyard's; delete it yourself"
+    return 0
+  fi
+  rm -f -- "$STORE/profiles.json" "$STORE/pending.json" "$STORE/write.lock"
+  rmdir -- "$STORE"
+  say "Deleted $STORE"
 }
 
 # symlink_in_path PATH: PATH or one of its ancestors is a symbolic link.
@@ -274,7 +289,6 @@ cmd_install() {
   if ! systemctl --user is-active --quiet "$UNIT_NAME"; then
     refuse_if_running
   fi
-  check_unit_location
   local unit=$UNIT_FILE loaded
   loaded=$(loaded_unit)
   if [ -n "$loaded" ] && [ "$loaded" != "$unit" ]; then
@@ -291,8 +305,6 @@ cmd_install() {
   for bin in "${BINARIES[@]}"; do
     install -m 0755 "$BUILD_DIR/$bin" "$INSTALL_DIR/$bin"
   done
-  # The service replaces the UI's "start on login" entry; both would race at login.
-  remove_autostart
   local tmp
   tmp=$(mktemp "$(dirname "$unit")/.$UNIT_NAME.XXXXXX")
   cat > "$tmp" << EOF
@@ -316,6 +328,14 @@ EOF
   chmod 0644 "$tmp"
   mv -f -- "$tmp" "$unit"
   systemctl --user daemon-reload
+  loaded=$(loaded_unit)
+  if [ "$loaded" != "$unit" ]; then
+    rm -f -- "$unit"
+    systemctl --user daemon-reload
+    die "systemd's user manager does not load units from $(dirname "$unit") (is XDG_CONFIG_HOME different in your session?); use 'scripts/preview.sh run' instead"
+  fi
+  # The service replaces the UI's "start on login" entry; both would race at login.
+  remove_autostart
   systemctl --user enable "$UNIT_NAME"
   # A reinstall replaces the binary the running service uses.
   systemctl --user restart "$UNIT_NAME"
@@ -395,21 +415,12 @@ cmd_uninstall() {
 
   # Mixyard's own directories only: the daemon's settings and profile, its logs, the
   # mixyard profile store and the runtime directory.
-  local dirs=("$CONFIG_HOME/mixyard-daemon" "$DATA_HOME/mixyard-daemon" "$DATA_HOME/mixyard/profiles")
+  local dirs=("$CONFIG_HOME/mixyard-daemon" "$DATA_HOME/mixyard-daemon" "$STORE")
   [[ ${XDG_RUNTIME_DIR:-} == /* ]] && dirs+=("$XDG_RUNTIME_DIR/mixyard-daemon")
   if [ $purge = 1 ]; then
     for path in "${dirs[@]}"; do
-      # Like the mixyard command, which refuses a profile store with a symbolic link
-      # in its path, purge leaves such a store alone.
-      if [ "$path" = "$DATA_HOME/mixyard/profiles" ] && symlink_in_path "$path"; then
-        say "Skipped $path: a symbolic link is in its path, so Mixyard does not use it"
-        continue
-      fi
-      # The store holds only these files (the mixyard command refuses any other);
-      # one with anything else in it is left alone.
-      if [ "$path" = "$DATA_HOME/mixyard/profiles" ] && [ -d "$path" ] &&
-        [ -n "$(find "$path" -mindepth 1 -maxdepth 1 ! -name profiles.json ! -name pending.json ! -name write.lock)" ]; then
-        say "Skipped $path: it holds files that are not Mixyard's; delete it yourself"
+      if [ "$path" = "$STORE" ]; then
+        purge_store
         continue
       fi
       if [ -e "$path" ] || [ -L "$path" ]; then
