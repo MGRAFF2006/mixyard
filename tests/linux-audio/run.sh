@@ -498,7 +498,16 @@ sys.exit(not any(x["description"]["name"] == "Mic" and x.get("attached_devices")
 }
 for _ in $(seq 40); do mic_saved 2> /dev/null && break; sleep 0.25; done
 check "the saved profile holds Mic's attachment" mic_saved
-for n in $(seq 0 99); do mkdir "$PROFILE_FILE.tmp-$DAEMON_PID-$n"; done
+# A save that is under way holds the next free name as a file for a moment;
+# wait until it is renamed away, then take the name.
+take_tmp_name() {
+  for _ in $(seq 100); do
+    mkdir "$1" 2> /dev/null && return 0
+    sleep 0.05
+  done
+  fail "could not take $1 from the daemon's saves"
+}
+for n in $(seq 0 99); do take_tmp_name "$PROFILE_FILE.tmp-$DAEMON_PID-$n"; done
 cli node edit Mic remove-physical-node 0
 sleep 0.5
 check "detaching Mic releases the microphone" pwh_ok mic-detached links --from ci_hw_source --expect-count 0
