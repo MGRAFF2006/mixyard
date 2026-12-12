@@ -1495,31 +1495,35 @@ def cmd_hammer(args):
         filt, _, values = item.partition("=")
         values = json.loads(values)
         bodies.append((filt, json.dumps({"Pipewire": {"SetFilterValues": [filt, values]}}), len(values)))
-    start = time.monotonic()
-    end = start + args.seconds
+    # One clock (CLOCK_MONOTONIC, ns) for the deadline, the buckets and the
+    # interval the edits covered.
+    start = now_ns()
+    end = start + int(args.seconds * 1e9)
     lock = threading.Lock()
     seconds = max(1, int(args.seconds))
     per_second = [0] * seconds
     # Replies per filter in each whole second.
     per_filter = {filt: [0] * seconds for filt, _, _ in bodies}
-    totals = {"requests": 0, "values": 0, "last_reply": start, "first_request_ns": None, "last_reply_ns": None}
+    totals = {"requests": 0, "values": 0, "first_request_ns": None, "last_reply_ns": None}
     errors = []
 
     def client():
         conn = http.client.HTTPConnection("127.0.0.1", args.port, timeout=args.seconds + 5)
-        while time.monotonic() < end and not errors:
+        while now_ns() < end and not errors:
             for filt, body, count in bodies:
-                if time.monotonic() >= end:
+                if now_ns() >= end:
                     return
-                sent_ns = now_ns()
                 try:
+                    # Connected first, so the send time leaves out the connection setup.
+                    if conn.sock is None:
+                        conn.connect()
+                    sent_ns = now_ns()
                     conn.request("POST", "/api/command", body=body,
                                  headers={"Content-Type": "application/json"})
                     resp = conn.getresponse()
                     status, text = resp.status, resp.read().decode(errors="replace")
                 except (OSError, http.client.HTTPException) as e:
                     status, text = 0, repr(e)
-                done = time.monotonic()
                 done_ns = now_ns()
                 with lock:
                     totals["requests"] += 1
@@ -1527,12 +1531,11 @@ def cmd_hammer(args):
                         errors.append({"status": status, "reply": text[:200]})
                         return
                     totals["values"] += count
-                    totals["last_reply"] = max(totals["last_reply"], done)
                     if totals["first_request_ns"] is None or sent_ns < totals["first_request_ns"]:
                         totals["first_request_ns"] = sent_ns
                     if totals["last_reply_ns"] is None or done_ns > totals["last_reply_ns"]:
                         totals["last_reply_ns"] = done_ns
-                    second = int(done - start)
+                    second = (done_ns - start) // 1_000_000_000
                     if second < seconds:
                         per_second[second] += count
                         per_filter[filt][second] += 1
@@ -1545,9 +1548,9 @@ def cmd_hammer(args):
     res = {"check": "hammer", "clients": args.clients, "requests": totals["requests"],
            "values": totals["values"], "errors": errors[:3],
            "rate_per_s": round(totals["values"] / args.seconds), "per_second": per_second,
-           "per_filter": per_filter, "overrun_s": round(max(0.0, totals["last_reply"] - end), 3),
            "first_request_ns": totals["first_request_ns"], "last_reply_ns": totals["last_reply_ns"]}
-    overrun = totals["last_reply"] - end
+    overrun = max(0, (totals["last_reply_ns"] or end) - end) / 1e9
+    res["per_filter"], res["overrun_s"] = per_filter, round(overrun, 3)
     slowest = min(per_filter.items(), key=lambda item: min(item[1])) if per_filter else None
     if errors:
         res["error"] = "a request failed"
