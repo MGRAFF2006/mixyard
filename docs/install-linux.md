@@ -384,10 +384,7 @@ attached later by itself: plug it in and run `mixyard apply --reviewed` again
 (without a file it re-applies your profile). `not-attached`: the device is
 not attached yet, as after every daemon start (see
 [After a restart](#after-a-restart)) or while its strip is missing (then
-`differences` lists the steps); `mixyard apply --reviewed` attaches it. Once in testing, a daemon that had just
-started listed a device that was plugged in as `missing` until it was
-restarted; if that happens, run `systemctl --user restart mixyard-daemon`
-(or stop and start it) and apply again.
+`differences` lists the steps); `mixyard apply --reviewed` attaches it.
 
 **You hear nothing.** Check `mixyard status`: devices must be `active` (grant
 consent, arm outputs), and the application must play into a Mixyard input
