@@ -1476,8 +1476,9 @@ def cmd_hammer(args):
     values applied must reach --min-rate in every whole second (a reply comes
     once the daemon applied the batch), with at least --min-filter-requests
     replies for every filter in every whole second, so one stalled filter
-    shows. No request starts after the deadline, and the last reply must come
-    within --max-overrun seconds of it, so the edits span the whole window."""
+    shows. No request starts after the deadline; with --max-overrun the last
+    reply must come within that many seconds of it. start_ns and
+    last_reply_ns (CLOCK_MONOTONIC) give the interval the edits covered."""
     import http.client
     import threading
     bodies = []  # (filter, body, values it applies)
@@ -1492,6 +1493,7 @@ def cmd_hammer(args):
         filt, _, values = item.partition("=")
         values = json.loads(values)
         bodies.append((filt, json.dumps({"Pipewire": {"SetFilterValues": [filt, values]}}), len(values)))
+    start_ns = now_ns()
     start = time.monotonic()
     end = start + args.seconds
     lock = threading.Lock()
@@ -1536,7 +1538,9 @@ def cmd_hammer(args):
     res = {"check": "hammer", "clients": args.clients, "requests": totals["requests"],
            "values": totals["values"], "errors": errors[:3],
            "rate_per_s": round(totals["values"] / args.seconds), "per_second": per_second,
-           "per_filter": per_filter, "overrun_s": round(max(0.0, totals["last_reply"] - end), 3)}
+           "per_filter": per_filter, "overrun_s": round(max(0.0, totals["last_reply"] - end), 3),
+           "start_ns": start_ns, "last_reply_ns": start_ns + int((totals["last_reply"] - start) * 1e9)}
+    overrun = totals["last_reply"] - end
     slowest = min(per_filter.items(), key=lambda item: min(item[1])) if per_filter else None
     if errors:
         res["error"] = "a request failed"
@@ -1545,8 +1549,8 @@ def cmd_hammer(args):
     elif min(per_second) < args.min_rate:
         # A second with too few edits leaves a lock the callback shares with them unexposed.
         res["error"] = f"a second with {min(per_second)} values applied, expected at least {args.min_rate:g}"
-    elif res["overrun_s"] > args.max_overrun:
-        res["error"] = f"the last reply came {res['overrun_s']} s after the deadline, at most {args.max_overrun:g}"
+    elif args.max_overrun is not None and overrun > args.max_overrun:
+        res["error"] = f"the last reply came {overrun:.3f} s after the deadline, at most {args.max_overrun:g}"
     elif slowest and min(slowest[1]) < args.min_filter_requests:
         res["error"] = (f"a second with {min(slowest[1])} replies for {slowest[0]}, "
                         f"expected at least {args.min_filter_requests}")
@@ -1967,8 +1971,8 @@ def main():
     p.add_argument("--min-rate", type=float, default=0, help="values applied in every whole second, at least")
     p.add_argument("--min-filter-requests", type=int, default=0,
                    help="replies for every filter in every whole second, at least")
-    p.add_argument("--max-overrun", type=float, default=0.5,
-                   help="seconds the last reply may come after the deadline")
+    p.add_argument("--max-overrun", type=float,
+                   help="seconds the last reply may come after the deadline (default: any)")
     p.set_defaults(fn=cmd_hammer)
 
     p = sub.add_parser("meter-ws", help="meter events for a node from the meter WebSocket")

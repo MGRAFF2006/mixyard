@@ -45,8 +45,9 @@ int main(void) {
     int tid;
     while (!(tid = atomic_load(&locking))) usleep(1000);
     // After `locking` the worker can only sleep in the mutex: wait (at most
-    // 5 s) until its state is S, so the lock is contended.
+    // 5 s) until its state is S, so the lock is contended. Unseen: a failure.
     char path[64], stat[512];
+    int asleep = 0;
     snprintf(path, sizeof path, "/proc/self/task/%d/stat", tid);
     for (int i = 0; i < 5000; i++) {
         FILE *f = fopen(path, "r");
@@ -54,9 +55,13 @@ int main(void) {
         if (f) fclose(f);
         stat[n] = 0;
         char *state = strrchr(stat, ')'); // the name may hold spaces
-        if (state && state[1] == ' ' && state[2] == 'S') break;
+        if (state && state[1] == ' ' && state[2] == 'S') {
+            asleep = 1;
+            break;
+        }
         usleep(1000);
     }
     pthread_mutex_unlock(&held);
-    return pthread_join(thread, NULL) != 0 || !named;
+    if (!asleep) fprintf(stderr, "rt-audit-selftest: the worker was not seen waiting for the mutex\n");
+    return pthread_join(thread, NULL) != 0 || !named || !asleep;
 }

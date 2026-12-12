@@ -20,7 +20,7 @@
 // own graph signalling uses them), and anything uncontended: a lock that is
 // free when taken costs an atomic operation and leaves no trace. A lock the
 // callback shares with the control side is therefore found by contention
-// (case 15 forces it), not by its mere use.
+// (case 17 forces it), not by its mere use.
 //
 // It does not know which code made the call: everything on the thread counts,
 // PipeWire's own work included. It is a test instrument for the headless

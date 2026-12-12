@@ -203,9 +203,11 @@ impl ManagedFilter {
         // invoke on it), so the callback is not running and will not run when
         // the process listener, with the processor, is freed.
         if let Err(e) = self.filter.disconnect() {
+            // The callback may still run, so these counts are not final.
             warn!(
-                "[{}] Filter disconnect failed, leaking its state: {e}",
-                self.id
+                "[{}] Filter disconnect failed, leaking its state (cycles so far {}): {e}",
+                self.id,
+                self.stats.cycles.load(Ordering::Relaxed),
             );
             std::mem::forget(self.process_listener.take());
             std::mem::forget(self.io_hook.take());

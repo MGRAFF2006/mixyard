@@ -2,7 +2,8 @@
 #
 # Expects from run.sh and lib.sh: BIN, CASE_OUT, RATE, AMP, SECONDS_PER_CAPTURE,
 # CAPTURE_FRAMES, DAEMON_PID, DAEMON_LOG, SOCK, M_TOL, M_FLOOR, check, fail, note,
-# pwh, pwh_ok, wait_node, json_get, play_into, record_start, record_stop, level_check.
+# pwh, pwh_ok, wait_node, json_get, play_into, record_start, record_stop, level_check;
+# DAEMON_MAPS; from rt.sh: rt_audit_check (the whole-run audit after `mixyard stop`).
 #
 # The oracle for `set` and `mute` is the audio: the tone of the source whose send
 # changed must be at AMP * 10^(dB/20) of the level the test asked for, the other
@@ -219,6 +220,7 @@ EOF
     sleep 0.05
   done
   check "status reports the engine down during a reset" test -n "$manager_down"
+  cp "/proc/$DAEMON_PID/maps" "$DAEMON_MAPS" 2> /dev/null || true # for rt_audit_check below
   my_ok stop stop
   check "mixyard stop reports the daemon stopped" my_expect stop wasRunning=true stopped=true
   local _ stop_rc=0
@@ -230,6 +232,9 @@ EOF
   note "ok: daemon exited with status 0 after mixyard stop"
   check "daemon removed its IPC socket after mixyard stop" test ! -e "$SOCK"
   check "daemon logged no panic (mixyard stop)" sh -c 'grep -q "panicked at" "$1"; [ "$?" -eq 1 ]' _ "$DAEMON_LOG"
+  # As daemon_stop does: the whole run of this daemon, the reset and the stop included.
+  check "no allocation, lock wait, wake or sleep on a PipeWire data thread (mixyard stop)" \
+    rt_audit_check mixyard-stop
   my_ok status-stopped status --store "$CLI_STORE"
   check "status without a daemon: not running, nothing applied, desired revision kept" \
     my_expect status-stopped daemon.running=false daemon.reason=not-running audioApplied=false \

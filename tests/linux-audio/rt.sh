@@ -89,14 +89,16 @@ rt_frames() {
     "$DAEMON_LOG" | tail -1
 }
 
-# rt_hammer NAME SECONDS: parameter edits on every effect, back to back.
+# rt_hammer NAME SECONDS [ARGS...]: parameter edits on every effect, back to back.
 # RNNoise's VAD threshold and Bleep's frequency keep their values. The gain
 # alternates between two batches of two properties, both unity in the audio:
 # on at 0 dB, and bypassed at +12 dB. Each batch is ordered so that a block
 # that saw only part of it plays at +12 dB, so FxOut stays exact only if every
 # batch reaches the callback whole.
 rt_hammer() {
-  pwh_ok "$1" hammer --port "$PORT" --seconds "$2" --batch "$RT_BATCH" --clients "$RT_CLIENTS" \
+  local name=$1 seconds=$2
+  shift 2
+  pwh_ok "$name" hammer --port "$PORT" --seconds "$seconds" --batch "$RT_BATCH" --clients "$RT_CLIENTS" "$@" \
     --min-rate "$RT_MIN_EDIT_RATE" --min-filter-requests 2 \
     --batch-body "$gain=[{\"id\": 0, \"value\": {\"Bool\": true}}, {\"id\": 1, \"value\": {\"Float32\": 0.0}}]" \
     --batch-body "$gain=[{\"id\": 1, \"value\": {\"Float32\": 12.0}}, {\"id\": 0, \"value\": {\"Bool\": false}}]" \
@@ -246,23 +248,38 @@ rt_cases() {
   # every cycle ran at 64 frames, and its cycle count that it ran throughout.
   pw-metadata -n settings 0 clock.force-quantum 64 > /dev/null
   sleep 1
+  local probe_from probe_until edit_from edit_until outside under
+  probe_from=$(pwh now)
   probe=$(rt_add_filter "$fx" Gain) || fail "could not add the probe filter to Fx"
   since=$(pwh now)
   check "the parameter edits at quantum 64 ran back to back, at least $RT_MIN_EDIT_RATE values/s every second" \
-    rt_hammer hammer-q64 "$RT_CONTENTION_SECONDS"
+    rt_hammer hammer-q64 "$RT_CONTENTION_SECONDS" --max-overrun 0.5
+  rt_command "{\"Pipewire\":{\"RemoveFilter\":\"$probe\"}}" || fail "could not remove the probe filter"
+  # The close line is logged after the disconnect: no cycle runs after it.
+  for i in $(seq 50); do
+    [ -n "$(rt_cycles "$probe")" ] && break
+    sleep 0.1
+  done
+  probe_until=$(pwh now)
   check "no lock wait, wake or allocation on the data thread under edits at a 64-frame quantum" \
     rt_audit_check contention --since "$since" --min-alive $((RT_CONTENTION_SECONDS / 2))
-  rt_command "{\"Pipewire\":{\"RemoveFilter\":\"$probe\"}}" || fail "could not remove the probe filter"
-  until=$(pwh now)
   pw-metadata -n settings 0 clock.force-quantum "${MIXYARD_PW_QUANTUM:-0}" > /dev/null
   sleep 0.5
   check "every cycle of the probe ran at a 64-frame quantum (frames $(rt_frames "$probe" | tr ' ' '-'))" \
     test "$(rt_frames "$probe")" = "64 64"
-  # At least 3/4 of the cycles a 64-frame quantum gives in that time.
-  min_cycles=$(((until - since) / 1000000 * RATE / 64 / 1000 * 3 / 4))
+  # The probe lived within [probe_from, probe_until], the edits ran within
+  # [edit_from, edit_until] (the hammer's first request to its last reply).
+  # At 64 frames a callback runs at most RATE/64 times a second, so at most
+  # `outside` of its cycles fell outside the edits; the rest, `under`, must be
+  # at least 3/4 of what a 64-frame quantum gives during the edits.
+  edit_from=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["start_ns"])' "$CASE_OUT/hammer-q64.json")
+  edit_until=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["last_reply_ns"])' "$CASE_OUT/hammer-q64.json")
   cycles=$(rt_cycles "$probe")
-  check "the callbacks ran at a 64-frame quantum through the window: the probe ran ${cycles:-no} cycles, at least $min_cycles" \
-    test "${cycles:-0}" -ge "$min_cycles"
+  outside=$((((probe_until - probe_from) - (edit_until - edit_from)) / 1000000 * RATE / 64 / 1000 + 1))
+  under=$((${cycles:-0} - outside))
+  min_cycles=$(((edit_until - edit_from) / 1000000 * RATE / 64 / 1000 * 3 / 4))
+  check "the callbacks ran at a 64-frame quantum through the edits: at least $under of the probe's ${cycles:-no} cycles fell in them, at least $min_cycles" \
+    test "$under" -ge "$min_cycles"
   kill "$play"; wait "$play" 2> /dev/null || true
   cli node edit FxOut remove
   cli node edit Fx remove
