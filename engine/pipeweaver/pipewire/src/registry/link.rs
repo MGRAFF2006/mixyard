@@ -1,7 +1,7 @@
 use crate::store::Store;
 use anyhow::anyhow;
 use pipewire::keys::{
-    LINK_INPUT_NODE, LINK_INPUT_PORT, LINK_OUTPUT_NODE, LINK_OUTPUT_PORT, OBJECT_SERIAL,
+    CLIENT_ID, LINK_INPUT_NODE, LINK_INPUT_PORT, LINK_OUTPUT_NODE, LINK_OUTPUT_PORT, OBJECT_SERIAL,
 };
 use pipewire::registry::GlobalObject;
 use pipewire::spa::utils::dict::DictRef;
@@ -17,6 +17,9 @@ pub fn handle_link(id: u32, global: &GlobalObject<&DictRef>, store: &mut Store) 
 #[derive(Debug, PartialEq)]
 pub(crate) struct RegistryLink {
     pub(crate) object_serial: u32,
+    /// Mixyard: the PipeWire client that created the link, which tells Mixyard's own links
+    /// from foreign ones (see `foreign.rs`).
+    pub(crate) client_id: Option<u32>,
 
     pub input_node: u32,
     pub input_port: u32,
@@ -32,6 +35,7 @@ impl TryFrom<&DictRef> for RegistryLink {
             .get(*OBJECT_SERIAL)
             .and_then(|s| s.parse::<u32>().ok())
             .ok_or_else(|| anyhow!("OBJECT_SERIAL"))?;
+        let client_id = value.get(*CLIENT_ID).and_then(|s| s.parse::<u32>().ok());
         let input_node = value
             .get(*LINK_INPUT_NODE)
             .and_then(|s| s.parse::<u32>().ok())
@@ -51,6 +55,7 @@ impl TryFrom<&DictRef> for RegistryLink {
 
         Ok(RegistryLink {
             object_serial,
+            client_id,
             input_node,
             input_port,
             output_node,

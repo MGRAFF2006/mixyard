@@ -488,12 +488,15 @@ def cmd_compare(args):
 
 
 def cmd_silence(args):
-    """Exact zeros for at least --min-frames frames (an empty file never passes)."""
+    """Exact zeros for at least --min-frames frames (an empty file never passes),
+    ignoring the frames before --from-frame."""
     _, ch, samp = read_wav(args.captured)
+    samp = samp[args.from_frame * ch:]
     frames = len(samp) // ch
     sound = first_sound(frames_of(samp, ch))
     nonzero = sum(1 for v in samp if v != 0.0)
-    res = {"check": "silence", "captured": args.captured, "frames": frames, "nonzero_samples": nonzero,
+    res = {"check": "silence", "captured": args.captured, "from_frame": args.from_frame,
+           "frames": frames, "nonzero_samples": nonzero,
            "first_sound_frame": sound, "non_finite": non_finite(samp)}
     return out(res, frames >= args.min_frames and nonzero == 0 and res["non_finite"] == 0)
 
@@ -1393,6 +1396,7 @@ def main():
     p = sub.add_parser("silence", help="exact zeros, at least --min-frames long")
     p.add_argument("--captured", required=True)
     p.add_argument("--min-frames", type=int, default=48000)
+    p.add_argument("--from-frame", type=int, default=0, help="ignore captured frames before this one")
     p.set_defaults(fn=cmd_silence)
 
     p = sub.add_parser("lag", help="channel 1 is an exact copy of channel 0 at lag 0")

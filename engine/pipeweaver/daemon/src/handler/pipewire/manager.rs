@@ -9,6 +9,7 @@ use crate::handler::pipewire::components::matrix::{MatrixManagement, MatrixState
 use crate::handler::pipewire::components::mute::MuteManager;
 pub(crate) use crate::handler::pipewire::components::mute::OwnedDeviceMutes;
 use crate::handler::pipewire::components::physical::PhysicalDevices;
+use crate::handler::pipewire::components::session::{Grants, SessionGrants};
 use crate::handler::pipewire::components::volume::VolumeManager;
 use crate::handler::pipewire::ipc::IPCHandler;
 use crate::handler::primary_worker::WorkerMessage::{ManagerStopped, TransientChange};
@@ -24,7 +25,7 @@ use pipeweaver_pipewire::{
     PipewireReceiver, PipewireRunner, PipewireStop,
 };
 use pipeweaver_profile::Profile;
-use pipeweaver_shared::{AppTarget, DeviceType, FilterConfig, PortDirection};
+use pipeweaver_shared::{AppTarget, DeviceType, FilterConfig, ForeignLinkReport, PortDirection};
 use std::collections::HashMap;
 use std::future::Future;
 use std::thread;
@@ -129,6 +130,11 @@ pub(crate) struct PipewireManager {
     // A list of application nodes
     pub(crate) application_nodes: HashMap<u32, ApplicationNode>,
     pub(crate) application_target_ignore: HashMap<u32, Option<NodeTarget>>,
+
+    /// Mixyard: microphone consent and output arming for this engine session (session.rs).
+    pub(crate) grants: Grants,
+    /// Mixyard: the foreign links the PipeWire thread last reported (`foreign.rs` there).
+    pub(crate) foreign_links: ForeignLinkReport,
 }
 
 impl PipewireManager {
@@ -174,6 +180,9 @@ impl PipewireManager {
 
             application_nodes: Default::default(),
             application_target_ignore: Default::default(),
+
+            grants: Grants::default(),
+            foreign_links: ForeignLinkReport::default(),
         }
     }
 
@@ -188,7 +197,16 @@ impl PipewireManager {
         AudioConfiguration {
             profile: self.profile.clone(),
             filter_config: self.filter_config.clone(),
-            devices: self.node_list.clone(),
+            devices: {
+                let mut devices = self.node_list.clone();
+                for device in devices.values_mut().flat_map(|list| list.iter_mut()) {
+                    device.consented = self.capture_allowed(device.node_id);
+                    device.armed = self.playback_allowed(device.node_id);
+                }
+                devices
+            },
+            attachments: self.attachment_states(),
+            foreign_links: self.foreign_links.clone(),
             defaults: enum_map! {
                 DeviceType::Source => match &self.default_source {
                     None => None,
@@ -474,6 +492,9 @@ impl PipewireManager {
                                 id: Ulid::generate(),
 
                                 node_id: node.node_id,
+                                serial: node.serial,
+                                consented: false,
+                                armed: false,
                                 name: node.name.clone(),
                                 description: node.description.clone(),
                                 is_usable: node.is_usable,
@@ -497,10 +518,15 @@ impl PipewireManager {
                                 MediaClass::Sink => (false, true),
                                 MediaClass::Duplex => (true, true),
                             };
+                            let is_usable = node.is_usable;
+
+                            // Add node to our definitive list before attaching, so the consent and
+                            // arming checks see this device rather than none.
+                            self.device_nodes.insert(node.node_id, node);
 
                             if is_source {
                                 self.node_list[DeviceType::Source].push(physical_node.clone());
-                                if node.is_usable {
+                                if is_usable {
                                     let sender = self.worker_sender.clone();
                                     let _ = guard!(
                                         &mut exit_rx,
@@ -511,7 +537,7 @@ impl PipewireManager {
                             }
                             if is_target {
                                 self.node_list[DeviceType::Target].push(physical_node.clone());
-                                if node.is_usable {
+                                if is_usable {
                                     let sender = self.worker_sender.clone();
                                     let _ = guard!(
                                         &mut exit_rx,
@@ -521,8 +547,6 @@ impl PipewireManager {
                                 }
                             }
 
-                            // Add node to our definitive list
-                            self.device_nodes.insert(node.node_id, node);
                             if self.worker_sender.capacity() > 0 {
                                 let _ = self.worker_sender.send(TransientChange).await;
                             }
@@ -565,7 +589,22 @@ impl PipewireManager {
                             // Mixyard: PipeWire may reuse the id for another device.
                             self.owned_device_mutes.remove(id);
                             self.sent_device_mutes.remove(&id);
+                            // Mixyard: PipeWire also reports a device whose ports changed as
+                            // removed, while its node and links stay. Unlink it as a revoke or
+                            // disarm would, before its grants go.
+                            if self.capture_allowed(id)
+                                && let Some(serial) = self.device_nodes.get(&id).map(|n| n.serial)
+                            {
+                                let _ = guard!(&mut exit_rx, self.set_mic_consent(id, serial, false), pipewire_exited);
+                            }
+                            if self.playback_allowed(id)
+                                && let Some(serial) = self.device_nodes.get(&id).map(|n| n.serial)
+                            {
+                                let _ = guard!(&mut exit_rx, self.set_output_armed(id, serial, false), pipewire_exited);
+                            }
                             if let Some(node) = self.device_nodes.remove(&id) {
+                                // Mixyard: consent and arming end with this appearance of the device.
+                                self.grants.forget(node.serial);
                                 match node.node_class {
                                     MediaClass::Source => {
                                         let _ = guard!(&mut exit_rx, self.source_device_removed(id), pipewire_exited);
@@ -607,6 +646,9 @@ impl PipewireManager {
                                     id: Ulid::generate(),
 
                                     node_id: id,
+                                    serial: dev.serial,
+                                    consented: false,
+                                    armed: false,
                                     name: dev.name.clone(),
                                     description: dev.description.clone(),
                                     is_usable: usable,
@@ -728,7 +770,11 @@ impl PipewireManager {
 
                             // The wiring may have moved on while we waited (a
                             // target switched mixes); don't bring an old route back.
-                            if !self.matrix_link_wanted(&source, &target) {
+                            // Mixyard: nor one to a real device the user detached,
+                            // revoked consent for or disarmed meanwhile (#153).
+                            if !self.matrix_link_wanted(&source, &target)
+                                || !self.device_link_wanted(&source, &target)
+                            {
                                 debug!("Dropped link is no longer wanted, not reestablishing");
                                 continue;
                             }
@@ -744,11 +790,23 @@ impl PipewireManager {
                                     pipewire_exited
                                 )
                             } else {
-                                guard!(
+                                // Mixyard: checked, so a link to a real device that cannot be
+                                // made again withdraws the device's grant instead of leaving
+                                // it reported active.
+                                let (from, to) = (source.clone(), target.clone());
+                                let result = guard!(
                                     &mut exit_rx,
-                                    self.link_create_type_to_type(source, target),
+                                    self.link_create_type_to_type_checked(source, target),
                                     pipewire_exited
-                                )
+                                );
+                                if result.is_err() {
+                                    guard!(&mut exit_rx, self.device_link_failed(&from, &to), pipewire_exited);
+                                    // The status shows the withdrawn grant.
+                                    if self.worker_sender.capacity() > 0 {
+                                        let _ = self.worker_sender.send(TransientChange).await;
+                                    }
+                                }
+                                result
                             };
                             if let Err(e) = result {
                                 error!("Unable to reestablish link: {}", e);
@@ -860,6 +918,12 @@ impl PipewireManager {
                             // Save the change in the profile
                             if self.worker_sender.capacity() > 0 {
                                 let _ = self.worker_sender.send(WorkerMessage::ProfileChanged).await;
+                            }
+                        }
+                        PipewireReceiver::ForeignLinks(report) => {
+                            self.foreign_links = report;
+                            if self.worker_sender.capacity() > 0 {
+                                let _ = self.worker_sender.send(TransientChange).await;
                             }
                         }
                         PipewireReceiver::Quit => {

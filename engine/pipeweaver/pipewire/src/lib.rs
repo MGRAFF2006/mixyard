@@ -1,5 +1,6 @@
 pub extern crate oneshot;
 mod default_device;
+mod foreign;
 mod manager;
 mod registry;
 mod store;
@@ -9,7 +10,7 @@ use anyhow::{Result, anyhow, bail};
 use enum_map::{Enum, EnumMap};
 use log::{info, trace, warn};
 use oneshot::TryRecvError;
-use pipeweaver_shared::{FilterProperty, FilterValue};
+use pipeweaver_shared::{FilterProperty, FilterValue, ForeignLinkReport};
 use std::fmt::Debug;
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -44,8 +45,10 @@ pub enum PipewireStop {
 pub enum PipewireMessage {
     CreateDeviceNode(NodeProperties),
     CreateFilterNode(FilterProperties),
-    /// The sender reports whether PipeWire created every port link.
-    CreateDeviceLink(LinkType, LinkType, oneshot::Sender<bool>),
+    /// The sender reports whether PipeWire created every port link. The list holds each real
+    /// device's node id with the `object.serial` the caller expects it to have: a link is
+    /// refused when PipeWire reused the id for another node meanwhile.
+    CreateDeviceLink(LinkType, LinkType, Vec<(u32, u32)>, oneshot::Sender<bool>),
 
     /// Create the matrix filter; its `ready_sender` fires once it has a node id.
     CreateMatrix(MatrixProperties),
@@ -94,6 +97,7 @@ pub enum PipewireInternalMessage {
     CreateDeviceLink(
         LinkType,
         LinkType,
+        Vec<(u32, u32)>,
         oneshot::Sender<bool>,
         oneshot::Sender<Result<()>>,
     ),
@@ -169,6 +173,9 @@ pub enum PipewireReceiver {
     NodeMuteChanged(Ulid, bool),
 
     ManagedLinkDropped(LinkType, LinkType),
+
+    /// Mixyard: the foreign links now, after removing those that closed a loop.
+    ForeignLinks(ForeignLinkReport),
 }
 
 pub struct NamingScheme {
@@ -244,8 +251,8 @@ impl PipewireRunner {
             PipewireMessage::CreateFilterNode(f) => {
                 PipewireInternalMessage::CreateFilterNode(f, tx)
             }
-            PipewireMessage::CreateDeviceLink(lt, lt2, cb) => {
-                PipewireInternalMessage::CreateDeviceLink(lt, lt2, cb, tx)
+            PipewireMessage::CreateDeviceLink(lt, lt2, serials, cb) => {
+                PipewireInternalMessage::CreateDeviceLink(lt, lt2, serials, cb, tx)
             }
             PipewireMessage::CreateMatrix(props) => {
                 PipewireInternalMessage::CreateMatrix(props, tx)
@@ -557,6 +564,9 @@ pub trait FilterHandler: Send + 'static {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeviceNode {
     pub node_id: u32,
+    /// Mixyard: the node's `object.serial`, which PipeWire never reuses while it runs, so a
+    /// device that went away and came back has a new one.
+    pub serial: u32,
     pub node_class: MediaClass,
 
     pub is_usable: bool,

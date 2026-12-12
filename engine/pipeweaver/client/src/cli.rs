@@ -43,6 +43,22 @@ pub enum Commands {
         #[command(subcommand)]
         command: AppCommands,
     },
+    /// Microphone consent: whether Mixyard may capture from a real input, until the audio
+    /// engine restarts
+    Consent {
+        #[command(subcommand)]
+        command: ConsentCommands,
+    },
+    /// Let Mixyard play into a real output, until the audio engine restarts
+    Arm {
+        /// The output's PipeWire node id or node.name
+        device: String,
+    },
+    /// Stop Mixyard playing into a real output
+    Disarm {
+        /// The output's PipeWire node id or node.name
+        device: String,
+    },
     /// Daemon/Device-related commands
     Daemon {
         #[command(subcommand)]
@@ -231,4 +247,19 @@ pub fn percent_value(s: &str) -> Result<u8, String> {
         return Err("Value must be lower than 100".to_string());
     }
     Ok(value)
+}
+
+#[derive(Subcommand, Debug)]
+#[command(arg_required_else_help = true)]
+pub enum ConsentCommands {
+    /// Allow Mixyard to capture from this input
+    Grant {
+        /// The input's PipeWire node id or node.name
+        device: String,
+    },
+    /// Stop capturing from this input
+    Revoke {
+        /// The input's PipeWire node id or node.name
+        device: String,
+    },
 }

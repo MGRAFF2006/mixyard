@@ -8,6 +8,8 @@
 #   --rate HZ      graph rate (default 48000)
 #   --matrix-only  only the mix matrix cases (3-8), e.g. at a second graph rate
 #
+# Order: 1, 2, 3-8 (matrix.sh), 12-14 (consent.sh), 9, 10, 11.
+#
 # Runs in a private PipeWire session with fake hardware (session.sh), never in
 # the caller's audio session. The oracles are independent of the daemon: tone
 # amplitudes measured in captured audio, exact zeros, pw-dump graph state, the
@@ -39,6 +41,7 @@ export MIXYARD_PW_RATE=$RATE
 source "$MIXYARD_HARNESS/session.sh"
 source "$MIXYARD_HARNESS/lib.sh"
 source "$MIXYARD_HARNESS/matrix.sh"
+source "$MIXYARD_HARNESS/consent.sh"
 
 PORT=6498
 API=http://127.0.0.1:$PORT
@@ -83,6 +86,18 @@ for side in ("sources", "targets"):
 pw_id() { pwh nodes --prop "node.name=$1" | json_get nodes.0.id; }
 # object.serial never repeats in a PipeWire session, so a new serial means a new node.
 pw_serial() { pwh nodes --prop "node.name=$1" 2> /dev/null | json_get nodes.0.serial 2> /dev/null; }
+# recreated: mixyard_alpha has a serial other than ALPHA_SERIAL, after an engine reset.
+# The daemon waits 2 s before restarting the engine; allow up to 15 s.
+recreated() {
+  local serial
+  for _ in $(seq 60); do
+    serial=$(pw_serial mixyard_alpha)
+    [ -n "$serial" ] && [ "$serial" != "$ALPHA_SERIAL" ] && return 0
+    sleep 0.25
+  done
+  echo "mixyard_alpha serial before $ALPHA_SERIAL, now ${serial:-none}" >&2
+  return 1
+}
 
 daemon_start() {
   DAEMON_LOG=$CASE_OUT/daemon-$1.log
@@ -269,11 +284,16 @@ done
 matrix_cases
 
 # ------------------------------------------------------------------------------
+consent_cases
+
+# ------------------------------------------------------------------------------
 note "== 9. real devices only on explicit attach; defaults never written"
 check "defaults unchanged and nothing linked to the fake hardware" hw_untouched before-attach
 cli node create physical-target Speakers
 cli node edit Speakers attach-physical-node "$(pw_id ci_hw_sink)"
 cli mix add-send Alpha Speakers -6
+# Real outputs play only while armed (case 13), real inputs only with consent (case 12).
+cli arm ci_hw_sink
 sleep 0.5
 # Both channels of a Mixyard node linked into ci_hw_sink (a probe error fails).
 hw_sink_linked() { pwh_ok hw-sink-linked-$1 links --to ci_hw_sink --from-owned --min-count 2; }
@@ -290,20 +310,13 @@ ALPHA_SERIAL=$(pw_serial mixyard_alpha)
 [ -n "$ALPHA_SERIAL" ] || fail "no object.serial for mixyard_alpha before the reset"
 curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio.json"
 check "engine reset accepted" grep -q '"Ok"' "$CASE_OUT/reset-audio.json"
-# The daemon waits 2 s before restarting the engine; allow up to 15 s.
-recreated() {
-  local serial
-  for _ in $(seq 60); do
-    serial=$(pw_serial mixyard_alpha)
-    [ -n "$serial" ] && [ "$serial" != "$ALPHA_SERIAL" ] && return 0
-    sleep 0.25
-  done
-  echo "mixyard_alpha serial before $ALPHA_SERIAL, now ${serial:-none}" >&2
-  return 1
-}
 check "engine reset recreates mixyard_alpha" recreated
 wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the reset"
 sleep 1
+check "the reset forgot the arming" pwh_ok reset-disarmed links --to ci_hw_sink --expect-count 0
+c_listed Target ci_hw_sink || fail "the daemon did not list ci_hw_sink"
+cli arm ci_hw_sink
+sleep 0.5
 check "attachment survives an engine reset" hw_sink_linked reset
 # A second device of the same model (same description, another node name) is
 # not linked under the first one's attachment.
@@ -311,6 +324,9 @@ pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=ci_
   node.description=\"CI Hardware Speakers\" media.class=Audio/Sink priority.session=0
   audio.position=[FL FR] object.linger=true }" > /dev/null
 wait_node ci_hw_sink_twin > /dev/null || fail "ci_hw_sink_twin did not appear"
+# Armed, so only the attachment decides.
+c_listed Target ci_hw_sink_twin || fail "the daemon did not list ci_hw_sink_twin"
+cli arm ci_hw_sink_twin
 sleep 1
 check "a same-model device is not attached in its twin's place" \
   pwh_ok twin-unlinked links --to ci_hw_sink_twin --expect-count 0
@@ -341,6 +357,7 @@ level_check "after the reset, Mon carries each source at its send level" m_captu
 # Deleting the only strip that uses it releases the microphone.
 cli node create physical-source MicTmp
 cli node edit MicTmp attach-physical-node "$(pw_id ci_hw_source)"
+cli consent grant ci_hw_source
 sleep 0.5
 check "the microphone is captured for MicTmp" pwh_ok mic-linked-tmp links --from ci_hw_source --min-count 2
 cli node edit MicTmp remove
@@ -380,6 +397,16 @@ curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudi
 check "engine reset with shared devices recreates mixyard_alpha" recreated
 wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the shared-device reset"
 sleep 1
+forgotten() {
+  pwh_ok "forgot-mic-$1" links --from ci_hw_source --expect-count 0 &&
+    pwh_ok "forgot-sink-$1" links --to ci_hw_sink --expect-count 0
+}
+check "the shared-device reset forgot consent and arming" forgotten shared
+c_listed Source ci_hw_source || fail "the daemon did not list ci_hw_source"
+cli consent grant ci_hw_source
+c_listed Target ci_hw_sink || fail "the daemon did not list ci_hw_sink"
+cli arm ci_hw_sink
+sleep 0.5
 check "after the reset the bridge feeds both microphone strips" \
   pwh_ok bridge-two-reset links --from mixyard.bridge-get.ci_hw_source --expect-count 4
 check "after the reset all four output strips are linked into ci_hw_sink" \
@@ -419,6 +446,12 @@ curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudi
 check "second engine reset recreates mixyard_alpha" recreated
 wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the second reset"
 sleep 1
+# With consent given again, only the detach keeps the microphone released.
+c_listed Source ci_hw_source || fail "the daemon did not list ci_hw_source"
+cli consent grant ci_hw_source
+c_listed Target ci_hw_sink || fail "the daemon did not list ci_hw_sink"
+cli arm ci_hw_sink
+sleep 0.5
 check "a reset while saving fails does not bring the detached microphone back" \
   pwh_ok mic-detached-after-reset links --from ci_hw_source --expect-count 0
 check "the daemon's saves failed meanwhile (the profile still holds Mic's attachment)" mic_saved
@@ -519,12 +552,17 @@ sys.exit(not any(x["description"]["name"] == "Speakers" and x["sync_with_devices
 cli node create physical-target Speakers2
 cli node edit Speakers attach-physical-node "$(pw_id ci_hw_sink)"
 cli node edit Speakers2 attach-physical-node "$(pw_id ci_hw_sink)"
+sleep 0.5
+check "the restart forgot the arming" pwh_ok restart-disarmed links --to ci_hw_sink --expect-count 0
 ALPHA_SERIAL=$(pw_serial mixyard_alpha)
 [ -n "$ALPHA_SERIAL" ] || fail "no object.serial for mixyard_alpha before the sync reset"
 curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio-sync.json"
 check "engine reset with a synced strip recreates mixyard_alpha" recreated
 wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the sync reset"
 sleep 1
+c_listed Target ci_hw_sink || fail "the daemon did not list ci_hw_sink"
+cli arm ci_hw_sink
+sleep 0.5
 check "after the reset Speakers and Speakers2 are linked into ci_hw_sink" \
   pwh_ok hw-sink-sync-reset links --to ci_hw_sink --from-owned --expect-count 4
 # Positive control: while attached, the synced strip sets the device's controls.

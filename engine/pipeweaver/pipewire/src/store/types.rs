@@ -127,6 +127,10 @@ pub struct ManagedLink {
     pub(crate) links: EnumMap<PortLocation, Option<ManagedLinkMap>>,
 
     pub(crate) ready_sender: Option<Sender<bool>>,
+
+    /// Mixyard: each real device's node id with the `object.serial` the caller expects (see
+    /// [`crate::PipewireMessage::CreateDeviceLink`]).
+    pub(crate) expected_serials: Vec<(u32, u32)>,
 }
 
 impl ManagedLink {

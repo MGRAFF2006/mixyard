@@ -316,3 +316,49 @@ pub enum FilterState {
     #[default]
     Stopped,
 }
+
+/// Mixyard: why a link that another program made to one of Mixyard's nodes is reported (see
+/// `docs/ROADMAP.md`, foreign links). Only `Loop` links are removed; the others stay.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum ForeignLinkKind {
+    /// The link closes a feedback loop through Mixyard: Mixyard removed it.
+    Loop,
+    /// A Mixyard input or output plays into a sink that is not Mixyard's, outside output arming.
+    IntoSink,
+    /// A source that is not Mixyard's feeds a Mixyard node, outside microphone consent.
+    FromSource,
+    /// The link touches one of Mixyard's filters, capture bridges or its matrix.
+    Internal,
+    /// Any other link to or from a Mixyard node.
+    Other,
+}
+
+/// Mixyard: a link that another program made to one of Mixyard's nodes.
+#[derive(Debug, Clone, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct ForeignLink {
+    /// The PipeWire id of the link (of the removed link, for `Loop`).
+    pub link_id: u32,
+    pub kind: ForeignLinkKind,
+    /// PipeWire ids and `node.name`s of the two ends, output side first.
+    pub from_node: u32,
+    pub from_name: Option<String>,
+    pub to_node: u32,
+    pub to_name: Option<String>,
+}
+
+/// Mixyard: the foreign links the engine sees now, and the ones it removed.
+#[derive(Debug, Default, Clone, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct ForeignLinkReport {
+    /// Foreign links that stay, with why each is reported.
+    pub links: Vec<ForeignLink>,
+    /// The most recent removed loop links, oldest first (at most `FOREIGN_LINKS_REMEMBERED`).
+    pub removed: Vec<ForeignLink>,
+    /// Loop links removed since the audio engine started.
+    pub removed_total: u32,
+}
+
+/// How many removed loop links a [`ForeignLinkReport`] lists.
+pub const FOREIGN_LINKS_REMEMBERED: usize = 16;

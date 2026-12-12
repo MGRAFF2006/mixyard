@@ -22,7 +22,7 @@ use pipewire::core::CoreRc;
 
 use pipewire::registry::{Listener, RegistryRc};
 
-use pipewire::keys::{MEDIA_CLASS, OBJECT_SERIAL};
+use pipewire::keys::{CLIENT_ID, MEDIA_CLASS, NODE_NAME, OBJECT_SERIAL};
 use pipewire::types::ObjectType;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -70,6 +70,8 @@ impl PipewireRegistry {
                 };
 
                 let mut store = local_store.borrow_mut();
+                // Mixyard: any new object may change what the foreign-link rules see.
+                store.foreign_links_dirty();
                 match global.type_ {
                     ObjectType::Device => {
                         let reg = registry.clone();
@@ -79,6 +81,14 @@ impl PipewireRegistry {
 
                     ObjectType::Node => {
                         if let Some(props) = global.props {
+                            // Mixyard: every node, ours included, for the foreign-link rules.
+                            store.graph_node_add(
+                                id,
+                                props.get(*CLIENT_ID).and_then(|s| s.parse::<u32>().ok()),
+                                props.get(*MEDIA_CLASS).map(String::from),
+                                props.get(*NODE_NAME).map(String::from),
+                            );
+
                             // If we're receiving properties for a managed node, we just need to update
                             // the internal serial number if it's present.
                             if store.is_managed_node(id) {

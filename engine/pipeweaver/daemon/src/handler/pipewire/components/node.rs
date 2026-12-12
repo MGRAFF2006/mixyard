@@ -257,7 +257,11 @@ impl NodeManagement for PipewireManager {
 
         // node_create wired the node back into the matrix.
         self.refresh_applications(id).await?;
-        if node_type == NodeType::PhysicalSource || node_type == NodeType::PhysicalTarget {
+        // Mixyard: a virtual target's real outputs come back too (upstream left them unlinked).
+        if matches!(
+            node_type,
+            NodeType::PhysicalSource | NodeType::PhysicalTarget | NodeType::VirtualTarget
+        ) {
             self.connect_for_node(id).await?;
         }
 
