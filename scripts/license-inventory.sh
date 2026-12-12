@@ -52,32 +52,37 @@ version=$("$CARGO_ABOUT" --version 2> /dev/null | awk '{print $2}') ||
 # table of THIRD_PARTY_NOTICES.md:
 #   - every file or symlink in the web UI's public/ (tracked or not: Vite copies them
 #     all, following links);
-#   - every other file under engine/pipeweaver/web (outside node_modules) that is not
-#     code, configuration or documentation, wherever index.html or the sources may
-#     reference it from;
+#   - every other file under engine/pipeweaver/web (outside node_modules and Vite's
+#     dist/ output), wherever index.html or the sources may reference it from (Vite
+#     also imports any file as text with ?raw), except source code (.vue, .js, .mjs,
+#     .cjs, .ts, .css, .scss) and the project's own configuration and documentation
+#     (WEB_PROJECT_FILES);
 #   - every file that Rust code outside tests/ includes with include_bytes!, or with
 #     include_str! unless it is code or JSON or TOML configuration, with any of the
 #     macro delimiters.
 # An include macro whose argument is not a plain string literal fails: its file cannot
-# be checked. Lines that are only a // comment (doc examples) are skipped; a macro
-# anywhere else counts, so a false match fails rather than hides a file. include_dir!
-# is allowed only for the Vite output (WEB_CONTENT below), which the npm inventory
-# covers. Paths are relative to engine/pipeweaver, or to the repository for files
+# be checked. Lines that are only a // comment (doc examples) are skipped; anywhere
+# else a macro counts, also with comments between its name, "!" and the delimiter, so
+# a false match fails rather than hides a file. include_dir! is allowed only for the
+# Vite output (WEB_CONTENT below), which the npm inventory covers. Paths are relative to engine/pipeweaver, or to the repository for files
 # outside it.
 WEB_CONTENT="engine/pipeweaver/daemon/src/servers/http_server.rs ./daemon/web-content/"
+WEB_PROJECT_FILES='^engine/pipeweaver/web/(\.editorconfig|\.gitattributes|\.gitignore|\.vscode/extensions\.json|README\.md|index\.html|jsconfig\.json|package\.json|package-lock\.json)$'
 shipped_assets() {
   local public
   public=$(cd "$ROOT" && find engine/pipeweaver/web/public ! -type d | LC_ALL=C sort)
   [ -n "$public" ] || die "found no files in engine/pipeweaver/web/public; the asset scan is broken"
   printf '%s\n' "$public"
   (cd "$ROOT" && find engine/pipeweaver/web \( -path engine/pipeweaver/web/node_modules \
-    -o -path engine/pipeweaver/web/public \) -prune -o ! -type d -print) |
-    { grep -Ev '\.(vue|js|mjs|cjs|ts|css|scss|json|html|md)$|^engine/pipeweaver/web/\.(editorconfig|gitattributes|gitignore)$' || true; }
+    -o -path engine/pipeweaver/web/public -o -path engine/pipeweaver/web/dist \) -prune \
+    -o ! -type d -print) |
+    { grep -Ev '\.(vue|js|mjs|cjs|ts|css|scss)$' || true; } | { grep -Ev "$WEB_PROJECT_FILES" || true; }
   # shellcheck disable=SC2016 # Perl code, not shell.
   (cd "$ROOT" && find src engine/pipeweaver -name '*.rs' -not -path '*/target/*' \
     -not -path '*/node_modules/*' -not -path '*/tests/*' -print0 |
     xargs -0 perl -0777 -ne 's{^[ \t]*//.*$}{}mg;
-    while (/include_(bytes|str|dir)\s*!\s*[\(\[\{]\s*("([^"\\]+)")?/g) {
+    my $gap = qr{(?:\s|/\*.*?\*/|//[^\n]*\n)*}s;
+    while (/include_(bytes|str|dir)$gap!$gap[\(\[\{]\s*("([^"\\]+)")?/g) {
       my ($m, $t) = ($1, $3);
       if (!defined $t) { print "UNSUPPORTED $ARGV\n"; next; }
       if ($m eq "dir") { print "DIR $ARGV $t\n"; next; }

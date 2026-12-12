@@ -158,7 +158,7 @@ DEALINGS IN THE SOFTWARE.
 
 `mixyard-daemon` embeds its web UI (`engine/pipeweaver/web`, built by Vite)
 and a tray icon. Every file in `web/public/`, every other file under `web/`
-that is not code, configuration or documentation, and every file the Rust
+apart from source code and the project's own configuration and README, and every file the Rust
 code includes with `include_bytes!` (or `include_str!`, apart from code and
 configuration) is listed here with its origin; `scripts/license-inventory.sh
 --check` fails on one that is not, and on an `include_dir!` other than the
