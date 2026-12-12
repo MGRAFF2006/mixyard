@@ -57,9 +57,10 @@ What differs from upstream at runtime:
   the web UI's channel menu has the same switches). Grants are per device and
   per audio-engine session: an engine start of any kind forgets them, and so
   does the device's node going away. `consent revoke` and `disarm` unlink as
-  soon as the daemon handles them (one command at a time; a link request or
-  new capture bridge PipeWire never completes holds the next command for at
-  most 5 s). A link to the device that fails withdraws its grant again. The
+  soon as the daemon handles them (one command at a time: a grant or arm
+  that PipeWire leaves hanging delays them by up to 5 s for a new capture
+  bridge plus 5 s per link). A link to the device that fails withdraws its
+  grant again. The
   status lists `consented`, `armed` and `serial` per device and, in
   `attachments`, why each attached device is or is not linked (`Active`,
   `NeedsConsent`, `Disarmed`, `Missing`, `Unusable`). Links that other

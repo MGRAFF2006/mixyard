@@ -249,6 +249,8 @@ impl Store {
 
     pub fn managed_link_add(&mut self, id: Ulid, group: ManagedLink) {
         self.managed_links.insert(id, group);
+        // Mixyard: the foreign-link rules see Mixyard's links from the store, not the registry.
+        self.foreign_links_dirty();
     }
 
     pub fn add_pending_link(&mut self, parent_id: Ulid, group: ManagedLink) {
@@ -380,6 +382,7 @@ impl Store {
             pending.bound_ids.insert(link_id, pw_id);
             // Mixyard: announced before it was bound, it was taken for someone else's link.
             self.unmanaged_links.remove(&pw_id);
+            self.foreign_links_dirty();
             return;
         }
 
@@ -443,6 +446,10 @@ impl Store {
     /// tick; each group fails once per drain, however many of its links
     /// reported.
     pub fn drain_failed_links(&mut self) {
+        // Mixyard: link groups to a device that is no longer the one the caller expected.
+        for id in std::mem::take(&mut self.mismatched_links) {
+            self.managed_links.remove(&id);
+        }
         let mut seen = HashSet::new();
         for (parent, link) in std::mem::take(&mut self.failed_links) {
             if seen.insert(parent) {
@@ -498,15 +505,17 @@ impl Store {
         // Mixyard: PipeWire may have given a reused port id to another device between the
         // check in create_link and the server handling the request. The server announced any
         // such replacement before it confirmed these links, so the store knows of it by now:
-        // a mismatch drops the group (destroying its links) and reports failure.
+        // a mismatch reports failure, and the next drain drops the group, destroying its links
+        // (not here: this may run in the group's own link listener).
         let serials = (self.managed_links.get(&id)).map(|link| link.expected_serials.clone());
         if let Some((node, serial)) = serials.and_then(|s| self.unexpected_serial(&s)) {
-            warn!("Removing link group {id}: node {node} no longer has serial {serial}");
-            if let Some(mut link) = self.managed_links.remove(&id)
+            warn!("Dropping link group {id}: node {node} no longer has serial {serial}");
+            if let Some(link) = self.managed_links.get_mut(&id)
                 && let Some(sender) = link.ready_sender.take()
             {
                 let _ = sender.send(false);
             }
+            self.mismatched_links.push(id);
             return;
         }
 

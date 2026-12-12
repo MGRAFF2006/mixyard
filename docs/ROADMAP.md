@@ -60,17 +60,20 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       crash, PipeWire restart) or the device's node goes away (a device that
       comes back has a new `object.serial`; a device whose ports change is
       unlinked and listed again without its grant). Every link to a real device
-      carries the serial its grant was checked against, so a node id PipeWire
-      reuses for another device is not linked: checked when the link is
-      requested and again when PipeWire confirms it (by then PipeWire has
-      announced any replacement), and a mismatch destroys the link. A
-      link to a real device that fails, also when a dropped one is made again,
-      withdraws the device's grant, so the status never calls an unlinked
-      device active. Revoking or disarming unlinks as
-      soon as the daemon handles the command; it handles one command at a time,
-      and a link request or new capture bridge PipeWire never completes holds
-      the next one for at most 5 s. A dropped link to a real device is recovered only while the device
-      holds its grant and its strip still lists it, which closes the detach
+      carries the serial its grant was checked against, checked when the link
+      is requested and again when PipeWire confirms it (by then PipeWire has
+      announced any device that took over a reused id), and a mismatch drops
+      the link. PipeWire 1.0 resolves a link request by global port id, so a
+      port id another device takes over within that one request can still
+      reach it, and a dropped link may carry a few milliseconds of audio first
+      (#163). A link to a real device that fails, also when a dropped one is
+      made again, withdraws the device's grant, so the status never calls an
+      unlinked device active. Revoking or disarming unlinks as soon as the
+      daemon handles the command. It handles one command at a time, so a
+      grant or arm that PipeWire leaves hanging delays it by up to 5 s for a
+      new capture bridge plus 5 s per link (#160, #164). A dropped link to a
+      real device is recovered only while the device holds its grant and its
+      strip still lists it, which closes the detach
       race in [#153](https://github.com/MGRAFF2006/mixyard/issues/153); renaming
       a virtual output relinks its devices (#153, item 2). Consent and arming
       govern the links Mixyard makes; a link another program makes to a real

@@ -105,14 +105,29 @@ impl Store {
                 foreign: !link.client_id.is_some_and(|client| own.contains(&client)),
             })
             .collect();
-        // Links Mixyard made. Groups still being created are left out: a link PipeWire may yet
-        // refuse must not make a foreign link look like a loop. Their links that PipeWire has
-        // announced are among the unmanaged links above, as Mixyard's own.
+        // Links Mixyard made. Of a group still being created only the port links PipeWire has
+        // made count: one it may yet refuse must not make a foreign link look like a loop, but
+        // one already carrying audio closes a loop as much as a finished group does.
         for group in self.managed_links.values() {
             for port in PortLocation::iter() {
                 if let Some(link) = &group.links[port] {
                     links.push(GraphLink {
                         id: link.pw_id.unwrap_or(u32::MAX),
+                        serial: 0,
+                        from: link.source_port.0,
+                        to: link.destination_port.0,
+                        foreign: false,
+                    });
+                }
+            }
+        }
+        for pending in &self.pending_link_syncs {
+            for port in PortLocation::iter() {
+                if let Some(link) = &pending.group.links[port]
+                    && let Some(&pw_id) = pending.bound_ids.get(&link.internal_id)
+                {
+                    links.push(GraphLink {
+                        id: pw_id,
                         serial: 0,
                         from: link.source_port.0,
                         to: link.destination_port.0,

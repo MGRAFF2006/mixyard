@@ -97,6 +97,8 @@ pub(crate) struct Store {
     /// Mixyard: confirmed links (parent, link) that later entered the error
     /// state, handled on the next tick rather than inside their own listener.
     pub(crate) failed_links: Vec<(Ulid, Ulid)>,
+    // Mixyard: confirmed link groups whose device's serial changed (see managed_link_ready_check).
+    pub(crate) mismatched_links: Vec<Ulid>,
 
     callback_tx: mpsc::Sender<PipewireReceiver>,
 }
@@ -133,6 +135,7 @@ impl Store {
             pending_device_syncs: HashMap::new(),
             pending_unmutes: HashMap::new(),
             failed_links: vec![],
+            mismatched_links: vec![],
 
             usable_client_nodes: vec![],
 
