@@ -1,6 +1,5 @@
 [package]
 name = "mixyard"
-default-run = "mixyard"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
@@ -15,13 +14,10 @@ publish = false
 
 [features]
 default = ["desktop"]
+# The local profile store (used by the `mixyard` CLI in engine/pipeweaver/cli).
+profiles = ["dep:getrandom"]
 # Desktop IPC/services and local stores are opt-in for mobile core consumers.
-desktop = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:tokio", "dep:getrandom", "dep:sha2", "dep:libc", "dep:windows-sys"]
-
-[[bin]]
-name = "mixyard"
-path = "src/main.rs"
-required-features = ["desktop"]
+desktop = ["profiles", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:tokio", "dep:getrandom", "dep:sha2", "dep:libc", "dep:windows-sys"]
 
 [[bin]]
 name = "mixyard-runtime"

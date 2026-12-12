@@ -167,7 +167,6 @@ jobs:
       run: |
         set -euo pipefail
         cd "dist/mixyard-$VERSION-$TARGET"
-        "./mixyard$EXE" validate ../../examples/config.json
         "./mixyard-web$EXE" --assets web --port 18384 --store "$RUNNER_TEMP/smoke-store" \
           > "$RUNNER_TEMP/mixyard-web.log" 2>&1 &
         server=$!
@@ -244,7 +243,6 @@ jobs:
         Mixyard $VERSION is an early headless preview.
 
         **Included**
-        - \`mixyard\`: configuration validation, routing plans and explanations, local profiles and drafts.
         - \`mixyard-web\`: loopback-only web console for editing routing drafts, profiles and offline DSP previews. Run it from the extracted folder with \`./mixyard-web --assets web\` and open the printed URL.
         - \`mixyard-runtime\`: headless lifecycle runtime and read-only device discovery.
 

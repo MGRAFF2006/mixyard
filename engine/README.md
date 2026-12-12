@@ -14,7 +14,8 @@ separate commit on top. Why we forked and what we accepted:
 | Crate (path) | Package | Notes |
 | --- | --- | --- |
 | `daemon/` | `mixyard-daemon` | PipeWire graph, filters, control API and the embedded web UI (`web/`, built by `build.rs` with `npm ci`) |
-| `client/` | `mixyard-client` | CLI over the local socket, or `--use-http` |
+| `cli/` | `mixyard-cli` | The product command `mixyard` ([guide](../docs/cli.md)): the root crate's offline commands, plus `apply`, `status`, `set`, `mute`, `consent`, `arm` and `stop` against the daemon. Not from upstream |
+| `client/` | `mixyard-client` | Low-level engine tool over the local socket, or `--use-http`: every daemon command, outside any profile |
 | `ipc/`, `pipewire/`, `profile/`, `shared/` | `mixyard-engine-*` | Libraries. Dependents alias them to the upstream crate names, so the source keeps `use pipeweaver_*` |
 | `matrix/` | `mixyard-engine-matrix` | Mixyard's mix matrix: the real-time renderer and its lock-free control, wrapping the root crate's audio core (path dependency). Not from upstream |
 | `app/` | not built | Upstream's Qt WebEngine wrapper; not a workspace member |
@@ -52,8 +53,8 @@ What differs from upstream at runtime:
   devices last for one daemon session (an engine reset keeps them, a daemon
   restart drops them); the daemon never changes the default sink or source.
 - **Consent and arming:** an attached microphone is captured only after
-  `mixyard-client consent grant <device>`, and an attached output plays only
-  after `mixyard-client arm <device>` (`<device>` is a node id or `node.name`;
+  `mixyard consent grant <device>`, and an attached output plays only
+  after `mixyard arm <device>` (`<device>` is a node id or `node.name`;
   the web UI's channel menu has the same switches). Grants are per device and
   per audio-engine session: an engine start of any kind forgets them, and so
   does the device's node going away. `consent revoke` and `disarm` unlink as
@@ -88,11 +89,13 @@ Needs a recent stable Rust (CI uses 1.97.1; older versions are not tested),
 cd engine/pipeweaver
 cargo build --locked --release
 ./target/release/mixyard-daemon            # opens http://127.0.0.1:6498
-./target/release/mixyard-client --help
+./target/release/mixyard --help
 ```
 
 `--background` starts the daemon without opening the browser. Stopping it
-(Ctrl-C or SIGTERM) removes all of its PipeWire nodes and links. The audio
+(Ctrl-C, SIGTERM or `mixyard stop`) removes all of its PipeWire nodes and
+links. `mixyard stop` is accepted on the local socket only; the HTTP API and
+WebSocket refuse it. The audio
 checks are in [tests/linux-audio](../tests/linux-audio/README.md).
 
 ## Upstream changes

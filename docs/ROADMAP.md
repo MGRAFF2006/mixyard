@@ -115,6 +115,15 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       visible in sound settings.
 - [ ] Access token for the control API, so other local users cannot use it.
 - [ ] Newest PipeWire release added to the audio suite.
+- [x] One product command: `mixyard` ([CLI guide](cli.md)). `apply` brings
+      the engine to a Mixyard profile (sources, mixes, sends and outputs map
+      to strips, mixes, sends and targets), `set`, `mute` and `unmute` change
+      it live, `status` reports applied against desired with typed reasons
+      (not running, needs consent, disarmed, missing device, peak above full
+      scale), and `consent`, `arm` and `stop` reach the daemon over its local
+      socket. The profile store's draft is the one desired state; changes
+      made in the web UI show as differences until the next `apply`. Suite
+      case 16 checks that `mixyard set` changes the measured level.
 - [ ] Retire the old Linux adapter (`adapters/linux`), the engine C ABI
       (`adapters/engine`), the duplicate web service (`mixyard-web` and
       `apps/web`), and the leftover Windows/macOS inventory code in the runtime

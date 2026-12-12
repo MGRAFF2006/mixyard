@@ -45,9 +45,9 @@ pub mod audio;
 pub mod diagnostics;
 pub mod dsp;
 pub mod latency;
-#[cfg(feature = "desktop")]
+#[cfg(feature = "profiles")]
 pub mod profiles;
-#[cfg(feature = "desktop")]
+#[cfg(feature = "profiles")]
 mod store_fs;
 
 use serde::{Deserialize, Serialize};

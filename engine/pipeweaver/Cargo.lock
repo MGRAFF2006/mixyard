@@ -2019,8 +2019,24 @@ dependencies = [
 name = "mixyard"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.2",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "mixyard-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "mixyard",
+ "mixyard-engine-ipc",
+ "mixyard-engine-profile",
+ "mixyard-engine-shared",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ulid",
 ]
 
 [[package]]

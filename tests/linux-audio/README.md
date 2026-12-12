@@ -26,6 +26,7 @@ graph:
 | 13. Output arming | An attached output that is not armed gets no link and exact zeros; armed, it plays its mix at the send level; a disarm unlinks it within 1 s with exact zeros from 1 s after the command; a drop and a disarm handled before the queued recovery leave it unlinked and silent; an output that comes back is disarmed; an engine reset forgets consent and arming | `pw-dump`, monitor capture (`levels`, `silence`), daemon status |
 | 14. Foreign links | A foreign link from Mon's monitor into Alpha (a loop through the matrix) is removed within 1 s and reported as removed; a foreign link from the microphone into Bravo stays and is reported; application streams are not reported; a removed foreign link is no longer reported | `pw-dump`, daemon status |
 | 15. Link endpoints | (Test-only hook, see Run it.) Arming a sink makes Mixyard's link land on another sink that was never armed, as PipeWire 1.0 does when the armed sink's port id passed to another device before it handled the request (#163): for a physical and a virtual output, the daemon logs that it destroyed the link that joined the other sink, the other sink has no link within 1 s and hears at most 50 ms of sound (exact zeros afterwards), and the armed sink ends disarmed and unlinked | daemon log, `pw-dump`, monitor capture (`pwh.py sound-frames`, `silence`), daemon status |
+| 16. Product CLI | (Runs last, against the daemon of cases 10 and 11.) `mixyard status` without a profile claims nothing applied; `mixyard apply` of a profile with recording inputs is refused without `--reviewed` and saves no draft or engine change, and `--dry-run` lists steps and changes nothing; with it, the engine holds exactly the profile (the earlier strips are gone) and `status` agrees; the profile's sends play at their levels; `mixyard set` moves one send to a new level and leaves the other, and saves it in the desired draft; `mute` silences that send, `unmute` restores it; a send changed with `mixyard-client` shows as the only difference in `status`, `set` on another send is then refused (exit 6) and saves nothing, and `apply` restores it with one step; a stop sent to the HTTP API is refused and the daemon keeps running; `mixyard stop`, sent while an engine reset has the PipeWire manager down, ends the daemon with status 0, removes its socket and every Mixyard node, and logs no panic; afterwards `status` reports `not-running`, a second `stop` succeeds, and `set` exits 4 without changing the draft | `levels` on the output's capture, the profile store, `pw-dump`, exit status |
 
 Expected levels come from the dB values the test sets, not from the daemon.
 Cases 3–8 also run on their own at 44.1 kHz (`--rate 44100 --matrix-only`).
@@ -80,7 +81,7 @@ your own audio. In a throwaway container or VM:
 
 ```sh
 cargo build --locked --release --manifest-path engine/pipeweaver/Cargo.toml \
-  --features mixyard-daemon/fault-injection
+  --features mixyard-daemon/fault-injection   # mixyard-daemon, mixyard-client, mixyard
 tests/linux-audio/install-deps.sh
 tests/linux-audio/run.sh --bin engine/pipeweaver/target/release --out linux-audio-out
 ```
@@ -108,5 +109,6 @@ machine. Logs, captures, `pw-dump` snapshots and each check's JSON land in
 - `matrix.sh`: the mix matrix cases (3–8).
 - `consent.sh`: microphone consent, output arming, foreign links and link
   endpoints (12–15), run after case 8.
+- `cli.sh`: the product CLI `mixyard` against the daemon (16), run last.
 - `run.sh`: the cases above; `--rate HZ` sets the graph rate and
   `--matrix-only` runs cases 3–8 alone.

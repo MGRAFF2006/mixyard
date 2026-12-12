@@ -1,5 +1,5 @@
 //! Black-box CLI tests always pass --store inside disposable temporary directories.
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     env, fs,
     path::PathBuf,
@@ -23,8 +23,12 @@ impl Fixture {
         fs::create_dir(&root).unwrap();
         let config = root.join("config.json");
         let inventory = root.join("inventory.json");
-        fs::write(&config, include_str!("../examples/config.json")).unwrap();
-        fs::write(&inventory, include_str!("../examples/inventory.json")).unwrap();
+        fs::write(&config, include_str!("../../../../examples/config.json")).unwrap();
+        fs::write(
+            &inventory,
+            include_str!("../../../../examples/inventory.json"),
+        )
+        .unwrap();
         Self {
             store: root.join("store"),
             root,
@@ -117,7 +121,7 @@ fn cli_save_rename_preview_load_undo_and_preserve_stored_policy() {
     draft["revision"] = stored_config["revision"].clone();
     assert_eq!(draft, stored_config);
     let mut candidate: Value =
-        serde_json::from_str(include_str!("../examples/config.json")).unwrap();
+        serde_json::from_str(include_str!("../../../../examples/config.json")).unwrap();
     candidate["mixes"][0]["master"] = json!({"gain":0.5,"mute":false});
     candidate["sends"][0]["gain"] = json!(0.25);
     candidate["outputs"][0]["mute"] = json!(true);
@@ -158,10 +162,12 @@ fn cli_save_rename_preview_load_undo_and_preserve_stored_policy() {
         preview["result"]["unavailableIdentities"]["sources"][0]["selector"]["deviceUid"],
         "unavailable:new-mic"
     );
-    assert!(!preview["result"]["affectedSensitivePathsAfter"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert!(
+        !preview["result"]["affectedSensitivePathsAfter"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(fixture.bytes(), before);
     assert_eq!(fs::read(&fixture.config).unwrap(), input_before);
     let changed = fixture.ok(&["draft", "3", config]);
@@ -182,9 +188,11 @@ fn cli_save_rename_preview_load_undo_and_preserve_stored_policy() {
         .map(|e| e.unwrap().file_name())
         .collect();
     assert_eq!(entries, vec!["profiles.json"]);
-    assert!(!String::from_utf8(fixture.bytes())
-        .unwrap()
-        .contains("resumeHistory"));
+    assert!(
+        !String::from_utf8(fixture.bytes())
+            .unwrap()
+            .contains("resumeHistory")
+    );
 }
 
 #[test]
@@ -193,7 +201,7 @@ fn cli_preview_missing_devices_and_errors_never_create_or_overwrite_stores() {
     let config = fixture.config_path();
     let inventory = fixture.inventory_path();
     let mut missing: Value =
-        serde_json::from_str(include_str!("../examples/inventory.json")).unwrap();
+        serde_json::from_str(include_str!("../../../../examples/inventory.json")).unwrap();
     missing["sources"] = json!([]);
     missing["outputs"] = json!([]);
     fs::write(&fixture.inventory, missing.to_string()).unwrap();
@@ -211,14 +219,19 @@ fn cli_preview_missing_devices_and_errors_never_create_or_overwrite_stores() {
     fixture.error(&["undo", "0"], 3, "no-undo");
     fixture.error(&["load", "0", "missing-id"], 3, "profile-not-found");
     assert!(!fixture.store.exists());
-    let mut invalid: Value = serde_json::from_str(include_str!("../examples/config.json")).unwrap();
+    let mut invalid: Value =
+        serde_json::from_str(include_str!("../../../../examples/config.json")).unwrap();
     invalid["outputs"][2]["allowMicMonitor"] = json!(false);
     fs::write(&fixture.config, invalid.to_string()).unwrap();
     fixture.error(&["save", "0", "bad policy", config], 3, "invalid-policy");
     assert!(!fixture.store.exists());
     fs::write(&fixture.config, "{").unwrap();
     fixture.error(&["save", "0", "bad json", config], 3, "invalid-json");
-    fs::write(&fixture.config, include_str!("../examples/config.json")).unwrap();
+    fs::write(
+        &fixture.config,
+        include_str!("../../../../examples/config.json"),
+    )
+    .unwrap();
     fixture.ok(&["save", "0", "prior", config]);
     let before = fixture.bytes();
     fixture.error(&["save", "0", "stale", config], 5, "store-conflict");

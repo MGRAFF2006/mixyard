@@ -35,10 +35,6 @@ jobs:
       run: cargo test --locked
     - name: Portable core compiles without desktop services
       run: cargo check --locked --no-default-features --lib
-    - name: Independent policy oracles against the built CLI
-      run: |
-        python3 -B tests/oracles/policy_check.py target/debug/mixyard
-        python3 -B tests/oracles/policy_selfcheck.py target/debug/mixyard
     - name: PCM analyzer self-check
       run: python3 -B tests/oracles/selfcheck.py
     - name: Linux adapter model tests (no PipeWire routing)

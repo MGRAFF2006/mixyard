@@ -23,10 +23,10 @@ repository only, never to Pipeweaver.
 | Area | Today | Not yet |
 | --- | --- | --- |
 | Linux audio engine | Virtual inputs and outputs on your PipeWire session, a mix matrix (up to 32 mixes, each source sent into each mix at −90 to +12 dB with mute, mix-minus by leaving a send out), volume and mute per source, a mix and a mute per output, Mixyard links real microphones and outputs only with consent and arming per session, feedback loops through Mixyard broken, a web UI on `127.0.0.1` and a CLI | Mix management in the web UI, an access token for the local API |
-| Routing setups | Define sources, mixes, sends and outputs in JSON; validate them and plan them against a device inventory; explain why each route was or wasn't planned | Applying such a plan to the engine |
+| Routing setups | Define sources, mixes, sends and outputs in JSON; validate them, plan them against a device inventory and explain each route; apply them to the engine with `mixyard apply`, change sends live with `mixyard set` and `mute`, and see with `mixyard status` what is applied and why not | Moving applications into Mixyard devices from Mixyard (choose the output in your sound settings) |
 | Web console | Edit and save routing drafts, manage named profiles, inspect plans in the browser on your own machine | Controlling live audio (use the engine's UI for that); access from other machines |
 | Audio processing | Gain, EQ (biquads), delay, compressor, expander, FIR and channel matrices, previewed offline with real meters and latency measurement | Processing live audio |
-| Runtime | A background service with private local IPC and read-only device discovery on Linux (PipeWire) | Driving the engine |
+| Runtime | A background service with private local IPC and read-only device discovery on Linux (PipeWire); superseded by the engine and retired next | — |
 | Desktop app | Tauri prototype that connects read-only to a running runtime | A packaged, finished desktop app and tray controls |
 
 The [roadmap](docs/ROADMAP.md) explains what comes next and in which order;
@@ -78,32 +78,49 @@ empty: import a config or load the labelled simulated example. Options such as
 
 ### Command line
 
-The `mixyard` CLI works on JSON files and needs no running service:
+`mixyard` is the product command. It is built with the engine:
+
+```sh
+cd engine/pipeweaver
+cargo build --locked --release
+export PATH="$PWD/target/release:$PATH"
+```
+
+Offline commands work on JSON files and need no daemon:
 
 ```sh
 # Check a routing setup
-cargo run --locked --bin mixyard -- validate examples/config.json
+mixyard validate ../../examples/config.json
 
 # Plan it against a (simulated) device inventory and explain each decision
-cargo run --locked --bin mixyard -- plan examples/config.json examples/inventory.json
-cargo run --locked --bin mixyard -- explain examples/config.json examples/inventory.json
+mixyard plan ../../examples/config.json ../../examples/inventory.json
+mixyard explain ../../examples/config.json ../../examples/inventory.json
+```
 
-# Compare it with the current draft in a local profile store (writes nothing)
-cargo run --locked --bin mixyard -- profiles --store ./build/demo-store preview examples/config.json examples/inventory.json
+Engine commands drive the running `mixyard-daemon`:
+
+```sh
+mixyard apply --dry-run ../../examples/config.json   # what apply would change
+mixyard apply --reviewed ../../examples/config.json  # make it the desired state
+mixyard status                                       # applied vs desired, and why not
+mixyard set spotify monitor -12                      # one send, in dB
+mixyard mute mic call
+mixyard stop
 ```
 
 [examples/config.json](examples/config.json) shows the configuration format: a
 microphone, two media players and a call feeding separate call, recording,
-monitor and per-room mixes. Run `cargo run --locked --bin mixyard -- --help` for all
-commands, and see [diagnostics](docs/diagnostics.md), [profiles](docs/profiles.md)
-and [runtime](docs/runtime.md) for details.
+monitor and per-room mixes. See the [CLI guide](docs/cli.md) for every
+command, how a profile maps to the engine and what `status` reports, and
+[diagnostics](docs/diagnostics.md) and [profiles](docs/profiles.md) for the
+offline commands.
 
 ## How it is built
 
 | Path | What it is |
 | --- | --- |
-| [`engine/pipeweaver/`](engine/README.md) | Linux audio engine, a fork of Pipeweaver: `mixyard-daemon` (PipeWire graph, control API and web UI) and `mixyard-client` (CLI) |
-| [`src/`](src) | Rust core crate `mixyard`: routing policy and planner, PCM and Float64 DSP engine, profiles, runtime, and the local web service. Binaries: `mixyard` (CLI), `mixyard-runtime`, `mixyard-web` |
+| [`engine/pipeweaver/`](engine/README.md) | Linux audio engine, a fork of Pipeweaver: `mixyard-daemon` (PipeWire graph, control API and web UI), the `mixyard` [CLI](docs/cli.md) and `mixyard-client` (low-level engine tool) |
+| [`src/`](src) | Rust core crate `mixyard`: routing policy and planner, PCM and Float64 DSP engine, profiles, runtime, and the local web service. Binaries: `mixyard-runtime`, `mixyard-web` |
 | [`apps/web/`](apps/web) | Vue web console served by `mixyard-web` on loopback |
 | [`apps/desktop/`](apps/desktop) | Tauri desktop prototype |
 | [`adapters/`](adapters) | The earlier [Linux](adapters/linux/README.md) (PipeWire) adapter and native [engine](adapters/engine) C ABI, to be retired (see the [roadmap](docs/ROADMAP.md)) |
