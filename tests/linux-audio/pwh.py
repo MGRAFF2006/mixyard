@@ -210,8 +210,10 @@ def cmd_levels(args):
         # one that stops mid-capture.
         for freq in args.fit:
             tones.setdefault(float(freq), 0.0)
-        res["blocks"] = block_analysis(samp, ch, rate, start, seconds, tones, audible,
-                                       args.residual_tol)
+        # --no-blocks: an effect that reshapes the tone (a denoiser) leaves no
+        # clean tone to fit, so only the per-second levels and gaps are checked.
+        res["blocks"] = None if args.no_blocks else block_analysis(samp, ch, rate, start, seconds,
+                                                                   tones, audible)
         if res["blocks"] is not None:
             # A block that is silent throughout fits "no tone" exactly; count
             # the blocks a silent gap covers as glitched, not as level errors.
@@ -268,7 +270,7 @@ RESIDUAL_TOL = 0.01
 PHASE_TOL = 0.01
 
 
-def block_analysis(samp, ch, rate, start, seconds, tones, audible, residual_tol=RESIDUAL_TOL):
+def block_analysis(samp, ch, rate, start, seconds, tones, audible):
     """Per channel, per 10 ms block: each tone's (amplitude, phase) and whether
     the block is glitched. None if a tone has no whole cycles per block (then
     continuity is not checked)."""
@@ -277,7 +279,7 @@ def block_analysis(samp, ch, rate, start, seconds, tones, audible, residual_tol=
         return None
     tables = {freq: ([math.cos(2 * math.pi * freq * k / rate) for k in range(n)],
                      [math.sin(2 * math.pi * freq * k / rate) for k in range(n)]) for freq in tones}
-    limit = residual_tol * sum(audible.values())
+    limit = RESIDUAL_TOL * sum(audible.values())
     per_channel = []
     for c in range(ch):
         blocks = []
@@ -1675,9 +1677,9 @@ def main():
     p.add_argument("--min-seconds", type=int, default=1)
     p.add_argument("--fit", action="append", default=[],
                    help="FREQ fitted in the 10 ms blocks but not checked (repeatable)")
-    p.add_argument("--residual-tol", type=float, default=RESIDUAL_TOL,
-                   help="a block is glitched when a sample is off the fitted tones by more than this "
-                        "times the expected signal (an effect that reshapes the tone needs more)")
+    p.add_argument("--no-blocks", action="store_true",
+                   help="skip the 10 ms block checks (for an effect that reshapes the tone); "
+                        "per-second levels and silent gaps are still checked")
     p.add_argument("--allow-glitches", type=int, default=0,
                    help="glitched 10 ms blocks accepted, such as where a --fit tone stops")
     p.add_argument("--glitch-span", type=int, default=0,

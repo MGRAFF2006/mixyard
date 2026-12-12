@@ -130,12 +130,12 @@ rt_cases() {
   # by default) would close. With the threshold at 1, nothing counts as speech
   # and the gate takes the tone at least 20 dB further down than the gain's
   # -6 dB. The bleep, when on, replaces the signal with its own tone.
-  # The denoiser reshapes the tone slightly (about 1.6 % of it at 44.1 kHz,
-  # where it also resamples to 48 kHz and back), so a block counts as glitched
-  # only at 10 %; a dropout or click is about 100 %, and the phase check still
-  # catches a skipped or repeated buffer.
+  # The denoiser reshapes the tone (its pitch filter shifts the phase from
+  # frame to frame, and at 44.1 kHz it resamples to 48 kHz and back), so this
+  # check skips the 10 ms block checks; per-second levels and silent gaps
+  # still count. Case 16's 0 dB window checks every block with RNNoise off.
   level_check "RNNoise's voice detector runs and takes the tone for speech: FxOut keeps it at -6 dB" \
-    capture_level mixyard_fxout fx-rnnoise-speech --rel-tol 0.05 --floor "$M_FLOOR" --residual-tol 0.1 \
+    capture_level mixyard_fxout fx-rnnoise-speech --rel-tol 0.05 --floor "$M_FLOOR" --no-blocks \
     --expect "$RT_FREQ=$(db_gain -6)"
   rt_set "$rnnoise" 2 '{"Float32":1.0}' || fail "could not set RNNoise's VAD threshold"
   sleep 1 # past the VAD grace period and the gate's release
