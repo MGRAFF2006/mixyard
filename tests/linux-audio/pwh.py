@@ -210,7 +210,8 @@ def cmd_levels(args):
         # one that stops mid-capture.
         for freq in args.fit:
             tones.setdefault(float(freq), 0.0)
-        res["blocks"] = block_analysis(samp, ch, rate, start, seconds, tones, audible)
+        res["blocks"] = block_analysis(samp, ch, rate, start, seconds, tones, audible,
+                                       args.residual_tol)
         if res["blocks"] is not None:
             # A block that is silent throughout fits "no tone" exactly; count
             # the blocks a silent gap covers as glitched, not as level errors.
@@ -267,7 +268,7 @@ RESIDUAL_TOL = 0.01
 PHASE_TOL = 0.01
 
 
-def block_analysis(samp, ch, rate, start, seconds, tones, audible):
+def block_analysis(samp, ch, rate, start, seconds, tones, audible, residual_tol=RESIDUAL_TOL):
     """Per channel, per 10 ms block: each tone's (amplitude, phase) and whether
     the block is glitched. None if a tone has no whole cycles per block (then
     continuity is not checked)."""
@@ -276,7 +277,7 @@ def block_analysis(samp, ch, rate, start, seconds, tones, audible):
         return None
     tables = {freq: ([math.cos(2 * math.pi * freq * k / rate) for k in range(n)],
                      [math.sin(2 * math.pi * freq * k / rate) for k in range(n)]) for freq in tones}
-    limit = RESIDUAL_TOL * sum(audible.values())
+    limit = residual_tol * sum(audible.values())
     per_channel = []
     for c in range(ch):
         blocks = []
@@ -1437,6 +1438,14 @@ def cmd_rt_audit(args):
             res["first"] = "no backtrace: the thread's first 200 events came before this window"
     if args.pid is not None and ready != [args.pid]:
         res["error"] = f"the log holds processes {ready}, expected only {args.pid}"
+    elif args.expect:
+        # A positive control: each KIND[=MIN] must be there.
+        for item in args.expect:
+            kind, _, least = item.partition("=")
+            if counts.get(kind, 0) < int(least or 1):
+                res["error"] = f"{counts.get(kind, 0)} {kind} event(s), expected at least {least or 1}"
+                break
+        return out(res, threads > 0 and "error" not in res)
     elif overflow:
         res["error"] = f"{overflow} data thread(s) not audited: more alive at once than rt-audit.c tracks"
     elif threads == 0:
@@ -1460,29 +1469,35 @@ def cmd_hammer(args):
     """Parameter edits back to back for --seconds while audio plays, from
     --clients connections at once: each round sends, per --set
     FILTER:ID=VALUE, one SetFilterValues batch of --batch copies and one
-    SetFilterValue. Every reply must be 200 without an error."""
+    SetFilterValue, and each --batch-body FILTER=JSON_LIST as one
+    SetFilterValues batch. Every reply must be 200 without an error, and the
+    values applied must reach --min-rate in every whole second (a reply comes
+    once the daemon applied the batch)."""
     import http.client
     import threading
-    sets = []
+    bodies = []  # (body, values it applies)
     for item in args.set:
         target, _, value = item.partition("=")
         filt, _, pid = target.partition(":")
-        sets.append((filt, int(pid), json.loads(value)))
-    bodies = []
-    for filt, pid, value in sets:
+        pid, value = int(pid), json.loads(value)
         batch = [{"id": pid, "value": value}] * args.batch
-        bodies.append(json.dumps({"Pipewire": {"SetFilterValues": [filt, batch]}}))
-        bodies.append(json.dumps({"Pipewire": {"SetFilterValue": [filt, pid, value]}}))
-    end = time.monotonic() + args.seconds
+        bodies.append((json.dumps({"Pipewire": {"SetFilterValues": [filt, batch]}}), args.batch))
+        bodies.append((json.dumps({"Pipewire": {"SetFilterValue": [filt, pid, value]}}), 1))
+    for item in args.batch_body:
+        filt, _, values = item.partition("=")
+        values = json.loads(values)
+        bodies.append((json.dumps({"Pipewire": {"SetFilterValues": [filt, values]}}), len(values)))
+    start = time.monotonic()
+    end = start + args.seconds
     lock = threading.Lock()
+    per_second = [0] * max(1, int(args.seconds))
     totals = {"requests": 0, "values": 0}
     errors = []
 
     def client():
         conn = http.client.HTTPConnection("127.0.0.1", args.port, timeout=30)
-        requests = values = 0
         while time.monotonic() < end and not errors:
-            for body in bodies:
+            for body, count in bodies:
                 try:
                     conn.request("POST", "/api/command", body=body,
                                  headers={"Content-Type": "application/json"})
@@ -1490,30 +1505,33 @@ def cmd_hammer(args):
                     status, text = resp.status, resp.read().decode(errors="replace")
                 except (OSError, http.client.HTTPException) as e:
                     status, text = 0, repr(e)
-                requests += 1
-                if status != 200 or '"Err' in text:
-                    with lock:
+                done = time.monotonic()
+                with lock:
+                    totals["requests"] += 1
+                    if status != 200 or '"Err' in text:
                         errors.append({"status": status, "reply": text[:200]})
-                    break
-            values += len(sets) * (args.batch + 1)
-        with lock:
-            totals["requests"] += requests
-            totals["values"] += values
+                        return
+                    totals["values"] += count
+                    second = int(done - start)
+                    if second < len(per_second):
+                        per_second[second] += count
 
     threads = [threading.Thread(target=client) for _ in range(args.clients)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    rate = totals["values"] / args.seconds
     res = {"check": "hammer", "clients": args.clients, "requests": totals["requests"],
-           "values": totals["values"], "errors": errors[:3], "rate_per_s": round(rate)}
+           "values": totals["values"], "errors": errors[:3],
+           "rate_per_s": round(totals["values"] / args.seconds), "per_second": per_second}
     if errors:
         res["error"] = "a request failed"
-    elif rate < args.min_rate:
-        # Too few edits to expose a lock the callback shares with them.
-        res["error"] = f"{round(rate)} values/s applied, expected at least {args.min_rate:g}"
-    return out(res, "error" not in res and totals["requests"] > 0)
+    elif totals["requests"] == 0:
+        res["error"] = "no request sent"
+    elif min(per_second) < args.min_rate:
+        # A second with too few edits leaves a lock the callback shares with them unexposed.
+        res["error"] = f"a second with {min(per_second)} values applied, expected at least {args.min_rate:g}"
+    return out(res, "error" not in res)
 
 
 def ws_frames(sock, until):
@@ -1565,9 +1583,9 @@ def ws_frames(sock, until):
 
 def cmd_meter_ws(args):
     """Meter events from the daemon's meter WebSocket for --seconds: the node --id
-    must report at least --min-percent in every whole second of the window, at
-    least --min-rate events per second overall, and the socket must stay open
-    to the end."""
+    must report at least --min-percent in every whole second of the window and
+    no reading above --max-percent, at least --min-rate events per second
+    overall, and the socket must stay open to the end."""
     import base64
     import socket
     sock = socket.create_connection(("127.0.0.1", args.port), timeout=args.seconds + 5)
@@ -1586,7 +1604,7 @@ def cmd_meter_ws(args):
     start = time.monotonic()
     end = start + args.seconds
     sock.settimeout(1)
-    events, closed = 0, False
+    events, closed, highest = 0, False, 0
     # The highest reading in each whole second of the window.
     per_second = [0] * max(1, int(args.seconds))
     frames = ws_frames(sock, end)
@@ -1597,19 +1615,26 @@ def cmd_meter_ws(args):
             # The generator ends at the deadline too; before it, the daemon closed the socket.
             closed = time.monotonic() < end
             break
+        now = time.monotonic()
+        if now >= end:
+            break
         event = json.loads(text)
         if event.get("id") == args.id:
             events += 1
-            second = min(int(time.monotonic() - start), len(per_second) - 1)
-            per_second[second] = max(per_second[second], event.get("percent", 0))
+            percent = event.get("percent", 0)
+            second = min(int(now - start), len(per_second) - 1)
+            per_second[second] = max(per_second[second], percent)
+            highest = max(highest, percent)
     sock.close()
     rate = events / args.seconds
     res = {"check": "meter-ws", "id": args.id, "events": events, "rate_per_s": round(rate, 1),
-           "per_second": per_second}
+           "per_second": per_second, "highest": highest}
     if closed:
         res["error"] = "the daemon closed the meter socket during the window"
     elif min(per_second) < args.min_percent:
         res["error"] = f"a second without a reading of at least {args.min_percent} %"
+    elif highest > args.max_percent:
+        res["error"] = f"a reading of {highest} %, expected at most {args.max_percent} %"
     elif rate < args.min_rate:
         res["error"] = f"{rate:.1f} events/s, expected at least {args.min_rate:g}"
     return out(res, "error" not in res)
@@ -1650,6 +1675,9 @@ def main():
     p.add_argument("--min-seconds", type=int, default=1)
     p.add_argument("--fit", action="append", default=[],
                    help="FREQ fitted in the 10 ms blocks but not checked (repeatable)")
+    p.add_argument("--residual-tol", type=float, default=RESIDUAL_TOL,
+                   help="a block is glitched when a sample is off the fitted tones by more than this "
+                        "times the expected signal (an effect that reshapes the tone needs more)")
     p.add_argument("--allow-glitches", type=int, default=0,
                    help="glitched 10 ms blocks accepted, such as where a --fit tone stops")
     p.add_argument("--glitch-span", type=int, default=0,
@@ -1851,6 +1879,8 @@ def main():
                    help="data-thread reports (one per second per thread) required inside the window")
     p.add_argument("--maps", help="/proc/PID/maps of the audited process, to name the code in a backtrace")
     p.add_argument("--pid", type=int, help="the audited process: the only one the log may come from")
+    p.add_argument("--expect", action="append", default=[],
+                   help="KIND[=MIN]: a positive control; these events must be there (and pass the check)")
     p.set_defaults(fn=cmd_rt_audit)
 
     p = sub.add_parser("ulid", help="print a new ULID")
@@ -1861,9 +1891,11 @@ def main():
     p.add_argument("--seconds", type=float, required=True)
     p.add_argument("--batch", type=int, default=1000, help="values per SetFilterValues request")
     p.add_argument("--clients", type=int, default=1, help="connections sending at the same time")
-    p.add_argument("--set", action="append", required=True,
+    p.add_argument("--set", action="append", default=[],
                    help='FILTER_ULID:PROPERTY_ID=VALUE_JSON, e.g. 01J...:1={"Float32": -6.0}')
-    p.add_argument("--min-rate", type=float, default=0, help="values applied per second, at least")
+    p.add_argument("--batch-body", action="append", default=[],
+                   help='FILTER_ULID=JSON list of {"id", "value"}: one SetFilterValues batch per round')
+    p.add_argument("--min-rate", type=float, default=0, help="values applied in every whole second, at least")
     p.set_defaults(fn=cmd_hammer)
 
     p = sub.add_parser("meter-ws", help="meter events for a node from the meter WebSocket")
@@ -1871,6 +1903,7 @@ def main():
     p.add_argument("--seconds", type=float, default=3)
     p.add_argument("--id", required=True, help="the node's ULID")
     p.add_argument("--min-percent", type=int, default=1)
+    p.add_argument("--max-percent", type=int, default=255)
     p.add_argument("--min-rate", type=float, default=5, help="events per second (the daemon sends 10)")
     p.set_defaults(fn=cmd_meter_ws)
 

@@ -254,6 +254,15 @@ mod tests {
     }
 
     #[test]
+    fn playback_gets_unlinked_outputs_as_empty_slices() {
+        // The filter callback passes an unlinked output as an empty slice only when asked;
+        // the restart below depends on it. (Capture has no outputs.)
+        let (_, consumers) = rings();
+        let (_, playback) = BridgePlaybackFilter::new(consumers, BridgeCycle::default());
+        assert!(playback.unlinked_outputs_empty());
+    }
+
+    #[test]
     fn relinking_after_an_unlink_restarts_from_the_reserve() {
         let (producers, consumers) = rings();
         let cycle = BridgeCycle::default();

@@ -160,6 +160,8 @@ hw_untouched() {
 
 session_start "$CASE_OUT" || fail "PipeWire session did not start"
 rt_audit_build "$SESSION_DIR" || fail "could not build rt-audit.so (needs a C compiler)"
+check "negative control detected: rt-audit sees an allocation, a futex wake and wait, and a contended pthread mutex on a data thread" \
+  rt_audit_selftest
 # The daemon's IPC socket (session_start set XDG_RUNTIME_DIR); daemon_stop checks it is gone.
 SOCK=$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket
 fake_hw_start || fail "fake hardware did not start"

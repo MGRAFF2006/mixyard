@@ -17,6 +17,20 @@ rt_audit_build() {
   cc -O2 -Wall -Werror -shared -fPIC -o "$RT_AUDIT_SO" "$MIXYARD_HARNESS/rt-audit.c" -ldl -lpthread
 }
 
+# rt_audit_selftest: the audit's positive control. rt-audit-selftest makes an
+# allocation, a futex wake and wait, and a contended pthread mutex lock on a
+# thread named like a data thread; the audit must report every one.
+rt_audit_selftest() {
+  local bin=$SESSION_DIR/rt-audit-selftest log=$CASE_OUT/rt-audit-selftest.log pid
+  cc -O2 -Wall -Werror -o "$bin" "$MIXYARD_HARNESS/rt-audit-selftest.c" -lpthread || return 1
+  rm -f "$log"
+  LD_PRELOAD=$RT_AUDIT_SO MIXYARD_RT_AUDIT_LOG=$log "$bin" &
+  pid=$!
+  wait "$pid" || return 1
+  pwh_ok rt-audit-selftest rt-audit "$log" --pid "$pid" --min-alive 0 \
+    --expect alloc=2 --expect wake --expect wait=2
+}
+
 # rt_audit_check LABEL [ARGS...]: no forbidden call on a data thread in the
 # daemon's audit log (ARGS narrow the window, see pwh rt-audit).
 rt_audit_check() {
@@ -69,16 +83,28 @@ rt_cycles() {
 }
 
 # rt_hammer NAME SECONDS: parameter edits on every effect, back to back.
-# They keep every value (Gain -6 dB, RNNoise's VAD threshold, Bleep's frequency).
+# RNNoise's VAD threshold and Bleep's frequency keep their values. The gain
+# alternates between two batches of two properties, both unity in the audio:
+# on at 0 dB, and bypassed at +12 dB. Each batch is ordered so that a block
+# that saw only part of it plays at +12 dB, so FxOut stays exact only if every
+# batch reaches the callback whole.
 rt_hammer() {
   pwh_ok "$1" hammer --port "$PORT" --seconds "$2" --batch "$RT_BATCH" --clients "$RT_CLIENTS" \
-    --min-rate "$RT_MIN_EDIT_RATE" --set "$gain:1={\"Float32\": -6.0}" \
+    --min-rate "$RT_MIN_EDIT_RATE" \
+    --batch-body "$gain=[{\"id\": 0, \"value\": {\"Bool\": true}}, {\"id\": 1, \"value\": {\"Float32\": 0.0}}]" \
+    --batch-body "$gain=[{\"id\": 1, \"value\": {\"Float32\": 12.0}}, {\"id\": 0, \"value\": {\"Bool\": false}}]" \
     --set "$rnnoise:2={\"Float32\": 0.6}" --set "$bleep:1={\"Float32\": $RT_BLEEP_FREQ}"
+}
+
+# rt_meter NAME MIN MAX: every second of a 2 s window has a Fx meter reading
+# of at least MIN %, and none is above MAX %.
+rt_meter() {
+  pwh_ok "meter-ws-$1" meter-ws --port "$PORT" --id "$fx" --seconds 2 --min-percent "$2" --max-percent "$3"
 }
 
 rt_cases() {
   note "== 16. real-time safety: every filter type, parameters hammered while audio plays"
-  local fx gain rnnoise bleep since play meter hammer rc=0 i id cycles min_cycles
+  local fx gain rnnoise bleep probe since until play meter hammer rc=0 i id cycles min_cycles
   cli node create virtual-source Fx
   cli node create virtual-target FxOut
   for n in mixyard_fx mixyard_fxout; do wait_node "$n" > /dev/null || fail "$n did not appear"; done
@@ -104,8 +130,12 @@ rt_cases() {
   # by default) would close. With the threshold at 1, nothing counts as speech
   # and the gate takes the tone at least 20 dB further down than the gain's
   # -6 dB. The bleep, when on, replaces the signal with its own tone.
+  # The denoiser reshapes the tone slightly (about 1.6 % of it at 44.1 kHz,
+  # where it also resamples to 48 kHz and back), so a block counts as glitched
+  # only at 10 %; a dropout or click is about 100 %, and the phase check still
+  # catches a skipped or repeated buffer.
   level_check "RNNoise's voice detector runs and takes the tone for speech: FxOut keeps it at -6 dB" \
-    capture_level mixyard_fxout fx-rnnoise-speech --rel-tol 0.05 --floor "$M_FLOOR" \
+    capture_level mixyard_fxout fx-rnnoise-speech --rel-tol 0.05 --floor "$M_FLOOR" --residual-tol 0.1 \
     --expect "$RT_FREQ=$(db_gain -6)"
   rt_set "$rnnoise" 2 '{"Float32":1.0}' || fail "could not set RNNoise's VAD threshold"
   sleep 1 # past the VAD grace period and the gate's release
@@ -118,6 +148,25 @@ rt_cases() {
     capture_level mixyard_fxout fx-bleep --rel-tol 0.01 --floor "$(db_gain -40)" \
     --expect "$RT_BLEEP_FREQ=$RT_BLEEP_AMP" --expect "$RT_FREQ=0"
   rt_set "$bleep" 0 '{"Bool":false}' || fail "could not disable the Bleep filter"
+
+  # The meter (after the effects) follows the signal: the tone at -6 and -26 dB,
+  # then silence. Readings are 100 * peak^(1/3.8) %, the peak taken from every
+  # 16th sample, so a 1 kHz tone at 48 kHz may read up to 4 % low. RNNoise is
+  # off for this (dry, delayed), so the levels are exact.
+  rt_set "$rnnoise" 0 '{"Bool":false}' || fail "could not disable RNNoise"
+  sleep 1
+  check "the Fx meter reads the tone at -6 dB (about 45 %)" rt_meter tone-6 40 48
+  rt_set "$gain" 1 '{"Float32":-26.0}' || fail "could not set the gain to -26 dB"
+  sleep 0.5
+  check "the Fx meter follows the tone down to -26 dB (about 24 %)" rt_meter tone-26 20 27
+  kill "$play"; wait "$play" 2> /dev/null || true
+  sleep 0.5
+  check "the Fx meter reads silence once the tone stops (0 %)" rt_meter silence 0 0
+  play_into mixyard_fx "$CASE_OUT/tone-fx.wav"
+  play=$PLAY_PID
+  rt_set "$gain" 1 '{"Float32":-6.0}' && rt_set "$rnnoise" 0 '{"Bool":true}' ||
+    fail "could not restore the gain and RNNoise"
+  sleep 1
 
   # Every effect running, its parameters changing: RNNoise denoises, the bleep
   # switches on and off, the gain moves. The audit judges this phase, and the
@@ -141,17 +190,19 @@ rt_cases() {
     rt_audit_check effects --since "$since" --min-alive 3
 
   # Contention: edits back to back while the tone plays through the chain.
-  # They keep every value, so the audio must stay exactly at -6 dB: any
-  # dropout, or a cycle the callback waited out, shows in the capture.
-  rt_set "$rnnoise" 0 '{"Bool":false}' || fail "could not disable RNNoise"
+  # Every batch leaves the audio at unity (see rt_hammer), so it must stay
+  # exactly at 0 dB: a dropout, a cycle the callback waited out, or a block
+  # that saw half a batch shows in the capture.
+  rt_set "$rnnoise" 0 '{"Bool":false}' && rt_set "$gain" 1 '{"Float32":0.0}' ||
+    fail "could not disable RNNoise and set the gain to 0 dB"
   sleep 1 # RNNoise fades out and stays dry (delayed) from here on
   since=$(pwh now)
   rt_hammer hammer $((SECONDS_PER_CAPTURE + 3)) &
   hammer=$!
   sleep 1
-  level_check "FxOut stays at -6 dB in every block while parameter edits run back to back" \
+  level_check "FxOut stays at 0 dB in every block while two-property gain batches alternate back to back" \
     capture_level mixyard_fxout fx-hammer --rel-tol "$M_TOL" --floor "$M_FLOOR" \
-    --expect "$RT_FREQ=$(db_gain -6)"
+    --expect "$RT_FREQ=$(db_gain 0)"
   rc=0
   wait "$hammer" || rc=$?
   check "the parameter edits ran back to back, at least $RT_MIN_EDIT_RATE values/s" test "$rc" -eq 0
@@ -163,25 +214,34 @@ rt_cases() {
   # so the callback must take it often to run into it. At CI's quantum (2048)
   # it rarely does; at 64 it does many times a second. The audit judges this
   # window alone, since a non-real-time runner may drop audio at 64 frames.
-  # The filters' cycle counts, checked when they are removed below, show the
-  # quantum took effect.
+  # A probe filter (a unity gain) lives exactly as long as the window: the
+  # cycles it logs when removed show the quantum the callbacks really ran at.
   pw-metadata -n settings 0 clock.force-quantum 64 > /dev/null
   sleep 1
+  probe=$(rt_add_filter "$fx" Gain) || fail "could not add the probe filter to Fx"
   since=$(pwh now)
-  check "the parameter edits at quantum 64 ran back to back, at least $RT_MIN_EDIT_RATE values/s" \
+  check "the parameter edits at quantum 64 ran back to back, at least $RT_MIN_EDIT_RATE values/s every second" \
     rt_hammer hammer-q64 "$RT_CONTENTION_SECONDS"
   check "no lock wait, wake or allocation on the data thread under edits at a 64-frame quantum" \
     rt_audit_check contention --since "$since" --min-alive $((RT_CONTENTION_SECONDS / 2))
+  rt_command "{\"Pipewire\":{\"RemoveFilter\":\"$probe\"}}" || fail "could not remove the probe filter"
+  until=$(pwh now)
   pw-metadata -n settings 0 clock.force-quantum "${MIXYARD_PW_QUANTUM:-0}" > /dev/null
+  sleep 0.5
+  # At least 3/4 of the cycles a 64-frame quantum gives in that time; 128
+  # frames would give half.
+  min_cycles=$(((until - since) / 1000000 * RATE / 64 / 1000 * 3 / 4))
+  cycles=$(rt_cycles "$probe")
+  check "the callbacks ran at a 64-frame quantum through the window: the probe ran ${cycles:-no} cycles, at least $min_cycles" \
+    test "${cycles:-0}" -ge "$min_cycles"
   kill "$play"; wait "$play" 2> /dev/null || true
   cli node edit FxOut remove
   cli node edit Fx remove
   sleep 1
 
-  # Every effect's own callback ran through the windows above, and more than
-  # half of the 64-frame window's cycles happened: without the forced quantum
-  # the whole case runs only a fraction of that.
-  min_cycles=$((RT_CONTENTION_SECONDS * RATE / 64 / 2))
+  # Every effect's own callback ran through the windows above, the 64-frame
+  # one included.
+  min_cycles=$((RT_CONTENTION_SECONDS * RATE / 64 * 3 / 4))
   for id in "gain:$gain" "rnnoise:$rnnoise" "bleep:$bleep"; do
     cycles=$(rt_cycles "${id#*:}")
     check "the ${id%%:*} filter's callback ran at least $min_cycles cycles (${cycles:-no count logged})" \

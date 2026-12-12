@@ -238,6 +238,11 @@ void *memalign(size_t align, size_t size) {
     return __libc_memalign(align, size);
 }
 
+// Forwards six arguments whatever the call passed, as glibc's own syscall()
+// does: on the x86-64 and aarch64 ABIs the extra ones are unused register or
+// stack values, which the kernel ignores for a call that takes fewer. (C
+// leaves reading absent variadic arguments undefined; this is a test shim
+// for those two ABIs.)
 long syscall(long number, ...) {
     va_list ap;
     va_start(ap, number);
@@ -397,11 +402,24 @@ __attribute__((constructor)) static void rt_audit_init(void) {
     real_usleep = dlsym(RTLD_NEXT, "usleep");
     real_setname = dlsym(RTLD_NEXT, "pthread_setname_np");
     real_epoll_wait = dlsym(RTLD_NEXT, "epoll_wait");
+    // The pthread hooks also look theirs up on first use (a hook may run
+    // before this constructor); resolving them here means no data thread,
+    // which starts later, does it.
+    REAL(real_mutex_lock, "pthread_mutex_lock");
+    REAL(real_mutex_trylock, "pthread_mutex_trylock");
+    REAL(real_rdlock, "pthread_rwlock_rdlock");
+    REAL(real_tryrdlock, "pthread_rwlock_tryrdlock");
+    REAL(real_wrlock, "pthread_rwlock_wrlock");
+    REAL(real_trywrlock, "pthread_rwlock_trywrlock");
+    REAL(real_cond_wait, "pthread_cond_wait");
+    REAL(real_cond_timedwait, "pthread_cond_timedwait");
+    REAL(real_sem_wait, "sem_wait");
+    REAL(real_sem_trywait, "sem_trywait");
     // backtrace() loads libgcc_s on first use, which allocates: do it now.
     void *frames[4];
     backtrace(frames, 4);
     const char *path = getenv("MIXYARD_RT_AUDIT_LOG");
-    if (path) log_fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    if (path) log_fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
     char line[64];
     char *p = put_str(line, "ready ");
     p = put_u64(p, (uint64_t)getpid());
