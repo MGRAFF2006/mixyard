@@ -64,6 +64,11 @@ jobs:
         cargo clippy --locked -p mixyard-engine-pipewire --features fault-injection --all-targets -- -D warnings
     - name: Unit tests
       run: cargo test --locked
+    # The mixyard CLI (cli/) was built by the tests above.
+    - name: Independent policy oracles against the built mixyard CLI
+      run: |
+        python3 -B ../../tests/oracles/policy_check.py target/debug/mixyard
+        python3 -B ../../tests/oracles/policy_selfcheck.py target/debug/mixyard
     - name: LV2 host and Qt wrapper are not built
       run: |
         # Each probe must succeed and show the daemon before its absence checks count.
@@ -118,7 +123,7 @@ jobs:
         workspaces: engine/pipeweaver
         key: release
     - &build
-      name: Build daemon and client
+      name: Build daemon, client and mixyard CLI
       working-directory: engine/pipeweaver
       # With the harness's fault hooks (case 15); they act only under MIXYARD_FAULT_* variables,
       # which only run.sh sets. Release builds leave the feature out.

@@ -1,38 +1,25 @@
-use mixyard::{
-    plan, plan_media,
-    profiles::{self, Edit, Store},
-    Config, Inventory, MediaRequest,
-};
-use serde::de::DeserializeOwned;
-use serde::Serialize;
-use std::{
-    env,
-    ffi::OsString,
-    fs::File,
-    io::{self, BufReader, Write},
-    path::Path,
-    process::ExitCode,
-};
+//! The offline commands: validate, plan, inspect/explain, plan-media and the
+//! local profile store. They read JSON files and never contact the engine.
 
-// Exit 0 means completed validation/planning, including a plan with disconnected
-// sources. It never attests to native audio. Errors are one JSON object on stderr;
-// offline results are one JSON object on stdout. Inspection also writes its
-// report on preflight rejection (exit 3). Help is plain text.
-// 2: usage/unsupported command, 3: invalid JSON/policy, 4: input/output failure,
-// 5: profile store conflict/busy/recovery.
-const USAGE: &str = "Usage: mixyard validate CONFIG.json\n       mixyard plan CONFIG.json INVENTORY.json\n       mixyard inspect CONFIG.json INVENTORY.json\n       mixyard explain CONFIG.json INVENTORY.json\n       mixyard plan-media CONFIG.json INVENTORY.json REQUEST.json\n       mixyard status|events|shutdown [--instance NAME]\n       mixyard profiles [--store DIRECTORY] COMMAND ...\nLocal profiles/drafts: list, show, save REV NAME CONFIG [ID], rename REV ID NAME, draft REV CONFIG, load REV ID, undo REV, preview CONFIG INVENTORY, preview-profile ID INVENTORY, preview-undo INVENTORY.\nOffline planning needs no daemon. Lifecycle clients connect only to an explicitly started mixyard-runtime serve. No OS audio changes or media dispatch.\nExit codes: 0 completed (including degraded/unavailable plans), 2 usage/unsupported command, 3 invalid input/policy, 4 I/O failure, 5 store conflict/busy/recovery.";
+use mixyard::{
+    Config, Inventory, MediaRequest, plan, plan_media,
+    profiles::{self, Edit, Store},
+};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::{ffi::OsString, fs::File, io::BufReader, io::Write, path::Path};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct CliError {
+pub struct CliError {
     schema_version: u8,
-    code: &'static str,
-    message: String,
-    exit_code: u8,
+    pub code: &'static str,
+    pub message: String,
+    pub exit_code: u8,
 }
 
 impl CliError {
-    fn new(code: &'static str, message: impl Into<String>, exit_code: u8) -> Self {
+    pub fn new(code: &'static str, message: impl Into<String>, exit_code: u8) -> Self {
         Self {
             schema_version: 2,
             code,
@@ -41,7 +28,7 @@ impl CliError {
         }
     }
 
-    fn io(error: impl std::fmt::Display) -> Self {
+    pub fn io(error: impl std::fmt::Display) -> Self {
         Self::new("io-error", error.to_string(), 4)
     }
 }
@@ -57,7 +44,7 @@ struct Validation {
     output_count: usize,
 }
 
-fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, CliError> {
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, CliError> {
     let file =
         File::open(path).map_err(|error| CliError::io(format!("{}: {error}", path.display())))?;
     serde_json::from_reader(BufReader::new(file)).map_err(|error| {
@@ -70,52 +57,30 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, CliError> {
     })
 }
 
-fn write_json(output: &mut impl Write, value: &impl Serialize) -> Result<(), CliError> {
+pub fn write_json(output: &mut impl Write, value: &impl Serialize) -> Result<(), CliError> {
     serde_json::to_writer_pretty(&mut *output, value).map_err(CliError::io)?;
     writeln!(output).map_err(CliError::io)
 }
 
-fn run(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
-    let Some(command) = args.first() else {
-        return Err(CliError::new("usage", USAGE, 2));
-    };
-    if command == "--help" || command == "-h" {
-        if args.len() != 1 {
-            return Err(CliError::new("usage", USAGE, 2));
-        }
-        return writeln!(output, "{USAGE}").map_err(CliError::io);
-    }
-    if command == "status" || command == "events" || command == "shutdown" {
-        let instance = match args {
-            [_] => "default",
-            [_, flag, name] if flag == "--instance" => name
-                .to_str()
-                .ok_or_else(|| CliError::new("usage", USAGE, 2))?,
-            _ => return Err(CliError::new("usage", USAGE, 2)),
-        };
-        return mixyard::runtime::client(instance, command.to_str().unwrap(), output)
-            .map_err(CliError::io);
-    }
+/// Commands this module runs besides `profiles`.
+pub const COMMANDS: [&str; 5] = ["validate", "plan", "inspect", "explain", "plan-media"];
+
+/// `args` starts with the command name; the caller has matched it to one of
+/// [`COMMANDS`] or `profiles`.
+pub fn run(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
+    let command = &args[0];
     if command == "profiles" {
         return run_profiles(&args[1..], output);
     }
     let expected = if command == "validate" {
         2
-    } else if command == "plan" || command == "inspect" || command == "explain" {
-        3
     } else if command == "plan-media" {
         4
-    } else if matches!(command.to_str(), Some("apply" | "mute" | "native-action")) {
-        return Err(CliError::new("unsupported-command", "Command unavailable; apply, mute and native action dispatch remain unavailable. No mutation or media dispatch was attempted.", 2));
     } else {
-        return Err(CliError::new(
-            "usage",
-            format!("Unknown command {:?}.\n{USAGE}", command.to_string_lossy()),
-            2,
-        ));
+        3
     };
     if args.len() != expected {
-        return Err(CliError::new("usage", USAGE, 2));
+        return Err(CliError::new("usage", crate::USAGE, 2));
     }
     let config: Config = read_json(Path::new(&args[1]))?;
     if command == "validate" {
@@ -141,7 +106,11 @@ fn run(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         return if inspection.plan_available {
             Ok(())
         } else {
-            Err(CliError::new("inspection-preflight-failed", "Inspection written to stdout; authoritative planner rejected input. No routing attempted.", 3))
+            Err(CliError::new(
+                "inspection-preflight-failed",
+                "Inspection written to stdout; authoritative planner rejected input. No routing attempted.",
+                3,
+            ))
         };
     }
     if command == "plan-media" {
@@ -164,7 +133,7 @@ impl From<profiles::Error> for CliError {
 fn run_profiles(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     let (store_path, args) = if args.first().is_some_and(|a| a == "--store") {
         if args.len() < 3 {
-            return Err(CliError::new("usage", USAGE, 2));
+            return Err(CliError::new("usage", crate::USAGE, 2));
         }
         (Some(Path::new(&args[1]).to_owned()), &args[2..])
     } else {
@@ -180,7 +149,7 @@ fn run_profiles(args: &[OsString], output: &mut impl Write) -> Result<(), CliErr
         _ => false,
     };
     if !valid_arity {
-        return Err(CliError::new("usage", USAGE, 2));
+        return Err(CliError::new("usage", crate::USAGE, 2));
     }
     let text = |i: usize| -> Result<String, CliError> {
         args[i].to_str().map(str::to_owned).ok_or_else(|| {
@@ -289,98 +258,4 @@ fn run_profiles(args: &[OsString], output: &mut impl Write) -> Result<(), CliErr
             "sensitivePaths": sensitive,
         }),
     )
-}
-
-fn main() -> ExitCode {
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    match run(&args, &mut io::stdout().lock()) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            if args
-                .first()
-                .is_some_and(|c| c == "status" || c == "events" || c == "shutdown")
-            {
-                let failure = serde_json::json!({"ipcVersion":1,"requestId":null,"error":{"code":error.code,"message":error.message},"exitCode":error.exit_code});
-                if write_json(&mut io::stderr().lock(), &failure).is_err() {
-                    return ExitCode::from(4);
-                }
-                return ExitCode::from(error.exit_code);
-            }
-            // If stderr itself fails there is no further channel to report it;
-            // still preserve the classified failure exit code.
-            if write_json(&mut io::stderr().lock(), &error).is_err() {
-                return ExitCode::from(4);
-            }
-            ExitCode::from(error.exit_code)
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unsupported_runtime_commands_fail_without_output() {
-        for command in ["apply", "mute", "native-action"] {
-            let mut output = Vec::new();
-            let error = run(&[command.into()], &mut output).unwrap_err();
-            assert_eq!(error.code, "unsupported-command");
-            assert_eq!(error.exit_code, 2);
-            assert!(output.is_empty());
-            let json = serde_json::to_value(&error).unwrap();
-            assert_eq!(json["schemaVersion"], 2);
-            assert_eq!(json["exitCode"], 2);
-        }
-    }
-
-    #[test]
-    fn unknown_commands_are_usage_errors_naming_the_command() {
-        let mut output = Vec::new();
-        let error = run(&["frobnicate".into()], &mut output).unwrap_err();
-        assert_eq!(error.code, "usage");
-        assert_eq!(error.exit_code, 2);
-        assert!(error
-            .message
-            .starts_with("Unknown command \"frobnicate\".\nUsage:"));
-        assert!(output.is_empty());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn status_without_a_runtime_says_none_is_running() {
-        let instance = format!("absent-{}", std::process::id());
-        let mut output = Vec::new();
-        let error = run(
-            &[
-                "status".into(),
-                "--instance".into(),
-                instance.clone().into(),
-            ],
-            &mut output,
-        )
-        .unwrap_err();
-        assert!(
-            error.message.contains(&format!(
-                "No Mixyard runtime is running for instance {instance:?}"
-            )) && error.message.contains("mixyard-runtime serve"),
-            "{}",
-            error.message
-        );
-    }
-
-    #[test]
-    fn argument_errors_precede_file_access() {
-        for args in [
-            vec![],
-            vec!["validate".into()],
-            vec!["plan".into(), "absent.json".into()],
-        ] {
-            let mut output = Vec::new();
-            let error = run(&args, &mut output).unwrap_err();
-            assert_eq!(error.code, "usage");
-            assert_eq!(error.exit_code, 2);
-            assert!(output.is_empty());
-        }
-    }
 }

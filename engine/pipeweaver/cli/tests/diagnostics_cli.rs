@@ -1,5 +1,5 @@
 //! Public CLI contract checks with independent synthetic identities and expectations.
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     fs,
     process::Command,
@@ -429,17 +429,21 @@ fn orphan_references_remain_visible_and_never_become_an_applicable_plan() {
     config["outputs"][0]["mix"] = json!("nonexistent-mix");
     let report = run("inspect", &config, &inventory, 3);
     rejected(&report);
-    assert!(report["sends"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|s| s["source"] == "nonexistent"));
+    assert!(
+        report["sends"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["source"] == "nonexistent")
+    );
     assert!(reason(output(&report, "o:a"), "unknown-mix-reference"));
-    assert!(report["findings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|f| f["code"] == "unknown-source-reference"));
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "unknown-source-reference")
+    );
 }
 
 #[test]
@@ -452,9 +456,11 @@ fn excluded_send_without_exports_still_has_typed_failure() {
         .push(json!({"source":"return","mix":"m:α","gain":0,"mute":true}));
     let report = run("inspect", &config, &inventory, 3);
     rejected(&report);
-    assert!(report["findings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|f| f["code"] == "excluded-call-return" && f["subject"] == "send:return->m:α"));
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "excluded-call-return" && f["subject"] == "send:return->m:α")
+    );
 }

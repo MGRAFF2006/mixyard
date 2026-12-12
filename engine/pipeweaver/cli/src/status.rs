@@ -1,0 +1,533 @@
+//! `mixyard status`: what the engine actually holds, compared with the desired
+//! state in the profile store, with a typed reason for everything that keeps
+//! the desired audio from playing. Pure: it reads a daemon status.
+
+use crate::mapping::{Desired, Note, db_to_gain};
+use crate::reconcile::{self, Blocked, Step, Waiting, strips};
+use pipeweaver_ipc::commands::{AttachmentState, DaemonStatus};
+use pipeweaver_shared::{DeviceType, NodeType};
+use serde::Serialize;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    pub schema_version: u8,
+    pub mode: &'static str,
+    pub daemon: Daemon,
+    /// Config revision of the desired draft; null without one.
+    pub desired_revision: Option<u64>,
+    /// The engine holds the desired strips, mixes, sends, output mixes, volumes,
+    /// mutes and devices. Null without a running daemon or a desired draft.
+    pub matches_desired: Option<bool>,
+    /// The daemon runs and matches the desired state. Devices waiting for
+    /// consent or arming are silent by the user's choice and do not count.
+    pub audio_applied: bool,
+    /// What `mixyard apply` would change.
+    pub differences: Vec<Step>,
+    /// What differs but waits for an earlier step (the engine has no room for a mix yet,
+    /// say); `mixyard apply` gets there in later passes.
+    pub waiting: Vec<Waiting>,
+    /// Desired devices no command can attach.
+    pub blocked: Vec<Blocked>,
+    /// Every real device attached to a strip, and every desired one.
+    pub devices: Vec<DeviceReport>,
+    pub warnings: Vec<Warning>,
+    /// What the engine does not do as the profile says.
+    pub notes: Vec<Note>,
+    pub foreign_links: Option<ForeignLinks>,
+    /// Why the desired draft cannot be mapped to the engine (`code`, `message`);
+    /// `matchesDesired` is null then.
+    pub desired_error: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Daemon {
+    pub running: bool,
+    /// Why it is not reachable: `not-running` or `unreachable`.
+    pub reason: Option<&'static str>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeviceState {
+    /// Linked: audio flows.
+    Active,
+    /// A microphone without consent in this engine session (`mixyard consent grant`).
+    NeedsConsent,
+    /// An output that is not armed in this engine session (`mixyard arm`).
+    Disarmed,
+    /// No device with this node name is present.
+    Missing,
+    /// Present, but PipeWire cannot use it.
+    Unusable,
+    /// Present and wanted, but not attached to its strip (`mixyard apply`).
+    NotAttached,
+    /// Attached, but the daemon reported no state for it.
+    Unknown,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceReport {
+    pub strip: String,
+    pub device: String,
+    pub state: DeviceState,
+    /// Present in the desired state.
+    pub desired: bool,
+    /// For `mixyard consent` and `mixyard arm`: the device's PipeWire node id, if present.
+    pub node_id: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Warning {
+    pub code: &'static str,
+    pub subject: String,
+    pub message: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForeignLinks {
+    /// Links other programs made to Mixyard nodes that stay.
+    pub present: usize,
+    /// Feedback-loop links removed since the audio engine started.
+    pub removed_total: u32,
+}
+
+impl Report {
+    /// The daemon could not be reached.
+    pub fn unreachable(reason: &'static str, message: String, desired: Option<&Desired>) -> Self {
+        Self {
+            schema_version: 1,
+            mode: "engine-status",
+            daemon: Daemon {
+                running: false,
+                reason: Some(reason),
+                message: Some(message),
+            },
+            desired_revision: desired.map(|d| d.revision),
+            matches_desired: None,
+            audio_applied: false,
+            differences: vec![],
+            waiting: vec![],
+            blocked: vec![],
+            devices: vec![],
+            warnings: vec![],
+            notes: desired.map(|d| d.notes.clone()).unwrap_or_default(),
+            foreign_links: None,
+            desired_error: None,
+        }
+    }
+}
+
+fn attachment_state(state: AttachmentState) -> DeviceState {
+    match state {
+        AttachmentState::Active => DeviceState::Active,
+        AttachmentState::NeedsConsent => DeviceState::NeedsConsent,
+        AttachmentState::Disarmed => DeviceState::Disarmed,
+        AttachmentState::Missing => DeviceState::Missing,
+        AttachmentState::Unusable => DeviceState::Unusable,
+    }
+}
+
+/// The report for a running daemon.
+pub fn report(desired: Option<&Desired>, status: &DaemonStatus) -> Report {
+    let plan = desired.map(|d| reconcile::plan(d, status));
+    let (differences, waiting, mut blocked) = match plan {
+        Some(p) => (p.steps, p.waiting, p.blocked),
+        None => (vec![], vec![], vec![]),
+    };
+
+    // Devices: what is attached, then what is wanted and not attached.
+    let audio = &status.audio;
+    let node_id = |kind: NodeType, name: &str| {
+        let side = if matches!(kind, NodeType::PhysicalSource) {
+            DeviceType::Source
+        } else {
+            DeviceType::Target
+        };
+        audio.devices[side]
+            .iter()
+            .find(|d| d.name.as_deref() == Some(name))
+            .map(|d| d.node_id)
+    };
+    let wanted_device = |strip: &str| -> Option<&str> {
+        let d = desired?;
+        d.sources
+            .iter()
+            .find(|s| s.name == strip)
+            .and_then(|s| s.device.as_deref())
+            .or_else(|| {
+                d.targets
+                    .iter()
+                    .find(|t| t.name == strip)
+                    .and_then(|t| t.device.as_deref())
+            })
+    };
+    let mut devices = Vec::new();
+    for strip in strips(status) {
+        let states = audio.attachments.get(&strip.id);
+        for (index, attached) in strip.attached.iter().enumerate() {
+            let name = attached.name.clone().unwrap_or_default();
+            devices.push(DeviceReport {
+                desired: wanted_device(&strip.name) == Some(name.as_str()),
+                node_id: node_id(strip.kind, &name),
+                strip: strip.name.clone(),
+                device: name,
+                state: states
+                    .and_then(|s| s.get(index))
+                    .map(|&s| attachment_state(s))
+                    .unwrap_or(DeviceState::Unknown),
+            });
+        }
+    }
+    if let Some(d) = desired {
+        let wanted = d
+            .sources
+            .iter()
+            .filter_map(|s| {
+                s.device
+                    .as_ref()
+                    .map(|dev| (NodeType::PhysicalSource, &s.name, dev))
+            })
+            .chain(d.targets.iter().filter_map(|t| {
+                t.device
+                    .as_ref()
+                    .map(|dev| (NodeType::PhysicalTarget, &t.name, dev))
+            }));
+        for (kind, strip, device) in wanted {
+            if devices
+                .iter()
+                .any(|r| r.strip == *strip && r.device == *device)
+            {
+                continue;
+            }
+            let reason = blocked
+                .iter()
+                .find(|b| b.strip == *strip && b.device == *device)
+                .map(|b| b.reason);
+            devices.push(DeviceReport {
+                strip: strip.clone(),
+                device: device.clone(),
+                state: match reason {
+                    Some("missing-device") => DeviceState::Missing,
+                    Some(_) => DeviceState::Unusable,
+                    None => DeviceState::NotAttached,
+                },
+                desired: true,
+                node_id: node_id(kind, device),
+            });
+        }
+    }
+
+    // A desired device that was attached and then went away keeps its attachment (it
+    // comes back on its own), so no step fixes it either: it is blocked too.
+    for d in &devices {
+        let reason = match d.state {
+            DeviceState::Missing => "missing-device",
+            DeviceState::Unusable => "unusable-device",
+            _ => continue,
+        };
+        if d.desired
+            && !blocked
+                .iter()
+                .any(|b| b.strip == d.strip && b.device == d.device)
+        {
+            blocked.push(Blocked {
+                reason,
+                strip: d.strip.clone(),
+                device: d.device.clone(),
+            });
+        }
+    }
+    let matches =
+        desired.map(|_| differences.is_empty() && waiting.is_empty() && blocked.is_empty());
+
+    Report {
+        schema_version: 1,
+        mode: "engine-status",
+        daemon: Daemon {
+            running: true,
+            reason: None,
+            message: None,
+        },
+        desired_revision: desired.map(|d| d.revision),
+        matches_desired: matches,
+        // Consent and arming are the user's choice and do not count; a desired device
+        // in an unknown state does.
+        audio_applied: matches == Some(true)
+            && !devices
+                .iter()
+                .any(|d| d.desired && d.state == DeviceState::Unknown),
+        differences,
+        waiting,
+        blocked,
+        devices,
+        warnings: warnings(status),
+        notes: desired.map(|d| d.notes.clone()).unwrap_or_default(),
+        foreign_links: Some(ForeignLinks {
+            present: audio.foreign_links.links.len(),
+            removed_total: audio.foreign_links.removed_total,
+        }),
+        desired_error: None,
+    }
+}
+
+/// What silences or distorts the applied audio although no send says so.
+fn warnings(status: &DaemonStatus) -> Vec<Warning> {
+    let profile = &status.audio.profile;
+    let mut out = Vec::new();
+    // The conservative peak of each mix: every unmuted send at full scale, summed.
+    for mix in &profile.mixes {
+        let peak: f64 = profile
+            .sends
+            .iter()
+            .filter(|s| s.mix == mix.id && !s.muted)
+            .map(|s| db_to_gain(s.gain_db))
+            .sum();
+        if peak > 1.0 + 1e-9 {
+            out.push(Warning {
+                code: "peak-above-full-scale",
+                subject: mix.name.clone(),
+                message: format!(
+                    "its sends can sum to {:+.1} dB above full scale; nothing limits it",
+                    20.0 * peak.log10()
+                ),
+            });
+        }
+    }
+    let name = |id| {
+        profile
+            .mixes
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| id.to_string())
+    };
+    let sources = &profile.devices.sources;
+    let buttons = sources
+        .physical_devices
+        .iter()
+        .map(|d| (&d.description.name, &d.mute_states))
+        .chain(
+            sources
+                .virtual_devices
+                .iter()
+                .map(|d| (&d.description.name, &d.mute_states)),
+        );
+    for (source, states) in buttons {
+        for button in &states.mute_state {
+            let mixes = &states.mute_targets[*button];
+            let scope = if mixes.is_empty() {
+                "every mix".to_string()
+            } else {
+                let mut names: Vec<_> = mixes.iter().map(|&m| name(m)).collect();
+                names.sort();
+                names.join(", ")
+            };
+            out.push(Warning {
+                code: "mute-button-pressed",
+                subject: source.clone(),
+                message: format!("its mute button {button:?} silences it in {scope}"),
+            });
+        }
+    }
+    for source in &sources.virtual_devices {
+        if source.muted {
+            out.push(Warning {
+                code: "source-muted-from-desktop",
+                subject: source.description.name.clone(),
+                message: "its device is muted in the system's sound settings".into(),
+            });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mapping::{DesiredSend, DesiredSource, DesiredTarget};
+    use pipeweaver_ipc::commands::PhysicalDevice;
+    use pipeweaver_profile::{
+        DeviceDescription, Mix, MixSend, PhysicalDeviceDescriptor, PhysicalSourceDevice,
+        VirtualTargetDevice,
+    };
+    use pipeweaver_shared::MuteTarget;
+    use ulid::Ulid;
+
+    fn desired() -> Desired {
+        Desired {
+            revision: 9,
+            sources: vec![DesiredSource {
+                name: "voice".into(),
+                device: Some("mic.node".into()),
+            }],
+            mixes: vec!["stream".into()],
+            sends: vec![DesiredSend {
+                source: "voice".into(),
+                mix: "stream".into(),
+                gain_db: 0.0,
+                muted: false,
+            }],
+            targets: vec![DesiredTarget {
+                name: "stream-in".into(),
+                device: None,
+                mix: "stream".into(),
+                volume: 100,
+                muted: false,
+            }],
+            notes: vec![],
+        }
+    }
+
+    /// The engine as `desired()` wants it, the microphone attached in `state`.
+    fn engine(state: AttachmentState) -> DaemonStatus {
+        let mut status = DaemonStatus::default();
+        let mix = Mix {
+            id: Ulid::generate(),
+            name: "stream".into(),
+        };
+        let voice = DeviceDescription {
+            id: Ulid::generate(),
+            name: "voice".into(),
+            colour: Default::default(),
+        };
+        let profile = &mut status.audio.profile;
+        profile
+            .devices
+            .sources
+            .physical_devices
+            .push(PhysicalSourceDevice {
+                description: voice.clone(),
+                attached_devices: vec![PhysicalDeviceDescriptor {
+                    name: Some("mic.node".into()),
+                    description: None,
+                }],
+                ..Default::default()
+            });
+        profile
+            .devices
+            .targets
+            .virtual_devices
+            .push(VirtualTargetDevice {
+                description: DeviceDescription {
+                    id: Ulid::generate(),
+                    name: "stream-in".into(),
+                    colour: Default::default(),
+                },
+                mix: mix.id,
+                ..Default::default()
+            });
+        profile.sends.push(MixSend {
+            source: voice.id,
+            mix: mix.id,
+            gain_db: 0.0,
+            muted: false,
+        });
+        profile.mixes.push(mix);
+        status.audio.attachments.insert(voice.id, vec![state]);
+        status.audio.devices[DeviceType::Source].push(PhysicalDevice {
+            node_id: 31,
+            name: Some("mic.node".into()),
+            is_usable: true,
+            ..Default::default()
+        });
+        status
+    }
+
+    #[test]
+    fn a_matching_engine_is_applied_even_while_the_microphone_waits_for_consent() {
+        let report = report(Some(&desired()), &engine(AttachmentState::NeedsConsent));
+        assert_eq!(report.matches_desired, Some(true));
+        assert!(report.audio_applied);
+        assert_eq!(report.desired_revision, Some(9));
+        assert_eq!(report.devices.len(), 1);
+        assert_eq!(report.devices[0].state, DeviceState::NeedsConsent);
+        assert_eq!(report.devices[0].node_id, Some(31));
+        assert!(report.devices[0].desired);
+    }
+
+    #[test]
+    fn a_changed_send_is_a_difference_and_not_applied() {
+        let mut status = engine(AttachmentState::Active);
+        status.audio.profile.sends[0].gain_db = -20.0;
+        let report = report(Some(&desired()), &status);
+        assert_eq!(report.matches_desired, Some(false));
+        assert!(!report.audio_applied);
+        assert_eq!(report.differences.len(), 1);
+        assert_eq!(report.differences[0].action, "set-send");
+    }
+
+    #[test]
+    fn a_missing_microphone_is_reported_with_its_reason() {
+        let mut status = engine(AttachmentState::Active);
+        status.audio.profile.devices.sources.physical_devices[0]
+            .attached_devices
+            .clear();
+        status.audio.devices[DeviceType::Source].clear();
+        let report = report(Some(&desired()), &status);
+        assert!(!report.audio_applied);
+        assert_eq!(report.devices[0].state, DeviceState::Missing);
+        assert_eq!(report.blocked[0].reason, "missing-device");
+    }
+
+    fn report_for(state: AttachmentState) -> Report {
+        report(Some(&desired()), &engine(state))
+    }
+
+    #[test]
+    fn a_microphone_unplugged_after_it_was_attached_is_not_applied() {
+        // The descriptor stays for reconnecting, so the structure still matches.
+        let report = report(Some(&desired()), &engine(AttachmentState::Missing));
+        assert!(report.differences.is_empty());
+        assert_eq!(report.matches_desired, Some(false));
+        assert!(!report.audio_applied);
+        assert_eq!(report.devices[0].state, DeviceState::Missing);
+        assert_eq!(report.blocked[0].reason, "missing-device");
+        let unusable = report_for(AttachmentState::Unusable);
+        assert_eq!(unusable.blocked[0].reason, "unusable-device");
+        assert!(!unusable.audio_applied);
+    }
+
+    #[test]
+    fn without_a_desired_draft_nothing_is_claimed_applied() {
+        let report = report(None, &engine(AttachmentState::Active));
+        assert_eq!(report.matches_desired, None);
+        assert!(!report.audio_applied);
+        assert_eq!(report.devices[0].state, DeviceState::Active);
+        assert!(!report.devices[0].desired);
+    }
+
+    #[test]
+    fn sends_that_can_sum_above_full_scale_warn() {
+        let mut status = engine(AttachmentState::Active);
+        // Two unmuted sends at 0 dB: up to +6 dB.
+        let mix = status.audio.profile.mixes[0].id;
+        status.audio.profile.sends.push(MixSend {
+            source: Ulid::generate(),
+            mix,
+            gain_db: 0.0,
+            muted: false,
+        });
+        let report = report(None, &status);
+        let warning = &report.warnings[0];
+        assert_eq!(warning.code, "peak-above-full-scale");
+        assert!(warning.message.contains("+6.0 dB"), "{}", warning.message);
+        // Muted, the second send does not count.
+        status.audio.profile.sends[1].muted = true;
+        assert!(super::report(None, &status).warnings.is_empty());
+    }
+
+    #[test]
+    fn a_pressed_mute_button_is_named_with_its_mixes() {
+        let mut status = engine(AttachmentState::Active);
+        let states = &mut status.audio.profile.devices.sources.physical_devices[0].mute_states;
+        states.mute_state.insert(MuteTarget::TargetA);
+        let report = report(None, &status);
+        assert_eq!(report.warnings[0].code, "mute-button-pressed");
+        assert!(report.warnings[0].message.contains("every mix"));
+    }
+}

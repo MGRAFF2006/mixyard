@@ -1,0 +1,136 @@
+//! `mixyard`: Mixyard's command line. Offline commands check, plan and explain
+//! routing setups and keep the local profile store; engine commands bring the
+//! running `mixyard-daemon` to the desired profile and change it live.
+//!
+//! Results are one JSON object on stdout; errors one JSON object on stderr.
+//! Help is plain text.
+
+mod daemon;
+mod engine;
+mod mapping;
+mod offline;
+mod reconcile;
+mod status;
+
+use offline::{CliError, write_json};
+use std::{
+    env,
+    ffi::OsString,
+    io::{self, Write},
+    process::ExitCode,
+};
+
+pub const USAGE: &str = "\
+Usage:
+  mixyard validate CONFIG.json
+  mixyard plan|inspect|explain CONFIG.json INVENTORY.json
+  mixyard plan-media CONFIG.json INVENTORY.json REQUEST.json
+  mixyard profiles [--store DIRECTORY] COMMAND ...
+  mixyard apply [--store DIRECTORY] [--dry-run] [--reviewed] [CONFIG.json]
+  mixyard status [--store DIRECTORY]
+  mixyard set [--store DIRECTORY] SOURCE MIX DB
+  mixyard mute|unmute [--store DIRECTORY] SOURCE MIX
+  mixyard mute|unmute [--store DIRECTORY] OUTPUT
+  mixyard consent grant|revoke DEVICE
+  mixyard arm|disarm DEVICE
+  mixyard stop
+
+Offline commands read JSON files and need no daemon. Profiles: list, show,
+save REV NAME CONFIG [ID], rename REV ID NAME, draft REV CONFIG, load REV ID,
+undo REV, preview CONFIG INVENTORY, preview-profile ID INVENTORY,
+preview-undo INVENTORY.
+
+Engine commands talk to the running mixyard-daemon over its private local
+socket. The profile store's draft is the desired state: `apply CONFIG.json`
+makes the config the draft and the engine's state (`apply` alone re-applies
+the draft); `set` (send level in dB), `mute` and `unmute` change the draft and
+the engine together; `status` compares the engine with the draft. `apply`
+needs --reviewed when the profile routes a microphone or feeds a recording
+input. DEVICE is a PipeWire node id or node.name. Consent and arming last
+until the audio engine restarts.
+
+Exit codes: 0 done (a status or plan may still report problems), 2 usage,
+3 invalid input or policy, 4 I/O or no daemon, 5 profile store conflict,
+6 the engine refused a change or differs from the desired draft.";
+
+fn run(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
+    let Some(command) = args.first() else {
+        return Err(CliError::new("usage", USAGE, 2));
+    };
+    if command == "--help" || command == "-h" {
+        if args.len() != 1 {
+            return Err(CliError::new("usage", USAGE, 2));
+        }
+        return writeln!(output, "{USAGE}").map_err(CliError::io);
+    }
+    let name = command.to_str().unwrap_or("");
+    if name == "profiles" || offline::COMMANDS.contains(&name) {
+        return offline::run(args, output);
+    }
+    if engine::COMMANDS.contains(&name) {
+        return engine::run(args, output);
+    }
+    Err(CliError::new(
+        "usage",
+        format!("Unknown command {:?}.\n{USAGE}", command.to_string_lossy()),
+        2,
+    ))
+}
+
+fn main() -> ExitCode {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    match run(&args, &mut io::stdout().lock()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            // If stderr itself fails there is no further channel to report it;
+            // still keep the classified exit code.
+            if write_json(&mut io::stderr().lock(), &error).is_err() {
+                return ExitCode::from(4);
+            }
+            ExitCode::from(error.exit_code)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_commands_are_usage_errors_naming_the_command() {
+        let mut output = Vec::new();
+        let error = run(&["frobnicate".into()], &mut output).unwrap_err();
+        assert_eq!(error.code, "usage");
+        assert_eq!(error.exit_code, 2);
+        assert!(
+            error
+                .message
+                .starts_with("Unknown command \"frobnicate\".\nUsage:")
+        );
+        assert!(output.is_empty());
+    }
+
+    #[test]
+    fn argument_errors_precede_file_and_daemon_access() {
+        for args in [
+            vec![],
+            vec!["validate"],
+            vec!["plan", "absent.json"],
+            vec!["set", "voice", "stream"],
+            vec!["set", "voice", "stream", "loud"],
+            vec!["set", "voice", "stream", "13"],
+            vec!["mute"],
+            vec!["consent", "allow", "mic"],
+            vec!["arm"],
+            vec!["stop", "now"],
+            vec!["apply", "a.json", "b.json"],
+        ] {
+            let args: Vec<OsString> = args.into_iter().map(OsString::from).collect();
+            let mut output = Vec::new();
+            let error = run(&args, &mut output).unwrap_err();
+            assert_eq!(error.code, "usage", "{args:?}: {}", error.message);
+            assert_eq!(error.exit_code, 2);
+            assert!(output.is_empty());
+        }
+    }
+}

@@ -3,9 +3,9 @@
 Python 3.10+ standard library only. None of these import Mixyard code or open devices.
 
 ```sh
-cargo build --locked --bin mixyard
-python3 -B tests/oracles/policy_check.py target/debug/mixyard
-python3 -B tests/oracles/policy_selfcheck.py target/debug/mixyard
+cargo build --locked --manifest-path engine/pipeweaver/Cargo.toml -p mixyard-cli
+python3 -B tests/oracles/policy_check.py engine/pipeweaver/target/debug/mixyard
+python3 -B tests/oracles/policy_selfcheck.py engine/pipeweaver/target/debug/mixyard
 python3 -B tests/oracles/selfcheck.py
 ```
 
