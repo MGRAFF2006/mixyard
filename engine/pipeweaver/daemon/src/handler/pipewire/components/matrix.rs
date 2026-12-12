@@ -67,6 +67,11 @@ impl MatrixState {
         }
     }
 
+    /// Whether a target's output link from the matrix is in place.
+    pub(crate) fn target_wired(&self, id: Ulid) -> bool {
+        self.target_links.contains_key(&id)
+    }
+
     /// Free a source slot: its sends go, and the slot waits for a sync.
     fn free_source(&mut self, id: Ulid) {
         if let Some(slot) = self.sources.remove(&id) {

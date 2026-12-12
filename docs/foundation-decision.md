@@ -154,7 +154,12 @@ two buffers, so this can happen; the effect is one channel of a mix a quantum
 behind the other. The matrix records each output port's io area and skips a
 port whose last buffer is still unconsumed: that port loses the cycle's
 quantum once instead of falling a quantum behind for good. The debug log
-counts these skips ("held outputs").
+counts these skips ("held outputs"). This is a plausible cause of the one
+capture on PipeWire 1.4 whose right channel stayed a quantum behind its left,
+not a proven one: the guard never fired in the runs since, and Pipeweaver's
+own filters (the effects and pass-throughs of a target's chain) still
+queue an output buffer every cycle, so the same lag can arise there. Those
+filters are part of Pipeweaver's real-time work, outside this change.
 
 ## Alternatives rejected
 
@@ -207,7 +212,12 @@ counts these skips ("held outputs").
   microphone attached to a silent source is treated as Mixyard's and unmuted
   when the source becomes audible. A live microphone newly attached to a
   silent synced source is muted at once. One no synced source uses any more
-  keeps the mute it has.
+  keeps the mute it has. After the fade, the mute is sent only if PipeWire
+  still reports the microphone unmuted, so a desktop mute during the fade
+  stays the desktop's. PipeWire's reports carry no sender: for 2 s after a
+  change Mixyard reads a report of its own last value as its echo, so a
+  desktop change of that same value in that window, or one that crosses a
+  Mixyard mute in flight, can still be taken for Mixyard's.
 - **Mix management in the UI is minimal.** The first matrix UI shows sends and
   lets each target choose its mix. Creating, renaming and deleting mixes from
   the UI, and sends on faders, follow in a separate PR; the CLI and the API

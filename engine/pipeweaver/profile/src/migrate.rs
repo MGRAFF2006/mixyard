@@ -98,11 +98,20 @@ struct Hears {
     covered_by: Vec<(String, String)>,
 }
 
+/// An id as migration compares it: version 1 read ids as ULIDs, which take
+/// either case, so the same id may be spelled in upper case in one place and
+/// lower case in another. Anything that is not a ULID is kept as it is.
+fn canonical_id(id: &str) -> String {
+    id.parse::<Ulid>()
+        .map(|id| id.to_string())
+        .unwrap_or_else(|_| id.to_string())
+}
+
 fn id_of(device: &Value) -> Result<String, MigrateError> {
     device
         .pointer("/description/id")
         .and_then(Value::as_str)
-        .map(str::to_string)
+        .map(canonical_id)
         .ok_or_else(|| malformed("device without description.id"))
 }
 
@@ -138,10 +147,13 @@ fn read_routes(profile: &Value) -> Result<HashMap<String, HashSet<String>>, Migr
             .as_array()
             .ok_or_else(|| malformed("a route's targets are not a list"))?
             .iter()
-            .map(|target| target.as_str().map(str::to_string))
+            .map(|target| target.as_str().map(canonical_id))
             .collect::<Option<HashSet<_>>>()
             .ok_or_else(|| malformed("a route target is not an id"))?;
-        result.insert(source.clone(), targets);
+        result
+            .entry(canonical_id(source))
+            .or_insert_with(HashSet::new)
+            .extend(targets);
     }
     Ok(result)
 }
@@ -163,7 +175,7 @@ fn read_sources(profile: &Value) -> Result<Vec<Source>, MigrateError> {
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
-                .map(str::to_string)
+                .map(canonical_id)
                 .collect();
             if !list.is_empty() {
                 mute_targets.insert(button.to_string(), list);
@@ -368,7 +380,7 @@ fn migrate_mute_lists(source: &mut Map<String, Value>, mix_of_target: &HashMap<S
             let mixes: BTreeSet<String> = targets
                 .iter()
                 .filter_map(Value::as_str)
-                .filter_map(|t| mix_of_target.get(t).cloned())
+                .filter_map(|t| mix_of_target.get(&canonical_id(t)).cloned())
                 .collect();
             if mixes.is_empty() {
                 released.push(button.clone());
@@ -497,6 +509,48 @@ mod tests {
                 "{profile}"
             );
         }
+    }
+
+    /// Version 1 read ids as ULIDs, in either case: a route or mute list that
+    /// spells an id in lower case still names that device.
+    #[test]
+    fn ids_match_in_either_case() {
+        let mut next = 0u128;
+        let mut ids = || {
+            next += 1;
+            Ulid(next)
+        };
+        let source = "01H00000000000000000000AAA";
+        let target = "01H00000000000000000000BBB";
+        let profile = json!({
+            "version": 1,
+            "devices": {
+                "sources": { "virtual_devices": [{
+                    "description": { "id": source, "name": "Mic" },
+                    "mute_states": {
+                        "mute_state": ["TargetA"],
+                        "mute_targets": { "TargetA": [target.to_lowercase()], "TargetB": [] }
+                    }
+                }] },
+                "targets": { "virtual_devices": [{
+                    "description": { "id": target, "name": "Stream" },
+                    "mix": "A"
+                }] },
+            },
+            "routes": { source.to_lowercase(): [target.to_lowercase()] },
+        });
+        let (v2, changed) = migrate_to_current(profile, &mut ids).unwrap();
+        assert!(changed);
+        let mix = v2.pointer("/mixes/0/id").and_then(Value::as_str).unwrap();
+        assert_eq!(
+            v2["sends"],
+            json!([{ "source": source, "mix": mix, "gain_db": 0.0, "muted": false }])
+        );
+        let states = v2
+            .pointer("/devices/sources/virtual_devices/0/mute_states")
+            .unwrap();
+        assert_eq!(states["mute_targets"]["TargetA"], json!([mix]));
+        assert_eq!(states["mute_state"], json!(["TargetA"]));
     }
 
     #[test]

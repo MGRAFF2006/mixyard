@@ -354,6 +354,8 @@ impl Store {
             .find(|p| p.parent_id == id)
         {
             pending.bound_ids.insert(link_id, pw_id);
+            // Mixyard: announced before it was bound, it was taken for someone else's link.
+            self.unmanaged_links.remove(&pw_id);
             return;
         }
 

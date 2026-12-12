@@ -51,7 +51,12 @@ trait IPCHandlerLocal {
 impl IPCHandlerLocal for PipewireManager {
     async fn set_target_mix(&mut self, target: Ulid, mix: Ulid) -> Result<(), Error> {
         if self.profile.target_mix(target) == Some(mix) {
-            bail!("Target already plays this mix");
+            if self.matrix.target_wired(target) {
+                bail!("Target already plays this mix");
+            }
+            // A switch whose rollback also failed left the target unwired on
+            // this mix: asking for the mix again wires it.
+            return self.matrix_attach_target(target).await;
         }
         if !self.profile.is_target(target) {
             bail!("Target not found");
@@ -73,6 +78,9 @@ impl IPCHandlerLocal for PipewireManager {
                 .map_err(profile_err)?;
             if let Err(restore) = self.matrix_attach_target(target).await {
                 warn!("Could not restore target {target} to its mix: {restore}");
+                return Err(e.context(format!(
+                    "the target is not connected; set its mix to {previous} again to retry"
+                )));
             }
             return Err(e);
         }

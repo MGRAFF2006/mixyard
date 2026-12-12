@@ -114,8 +114,10 @@ def cmd_tone(args):
 
     Negative controls for `click`: --cut-frame ends the tone in zeros, after a
     fade of --fade-ms (0 = an unramped cut), linear or, with --fade-power P,
-    shaped as ((cut - i) / fade) ** P; --cut-zero moves the cut to the next
-    sign change, where an unramped cut makes no large step."""
+    shaped as ((cut - i) / fade) ** P; --dip DEPTH:START_MS:LENGTH_MS lowers
+    that fade by up to DEPTH (a half sine) for LENGTH_MS from START_MS into it;
+    --cut-zero moves the cut to the next sign change, where an unramped cut
+    makes no large step."""
     tones = [(float(f), float(a)) for f, a in (t.split("=") for t in args.tone)]
     n = int(args.seconds * args.rate)
 
@@ -135,6 +137,11 @@ def cmd_tone(args):
             v = 0.0
         elif cut is not None and fade and i >= cut - fade:
             v *= ((cut - i) / fade) ** args.fade_power
+            if args.dip:
+                depth, start_ms, length_ms = (float(x) for x in args.dip.split(":"))
+                t = (i - (cut - fade)) / args.rate * 1000 - start_ms
+                if 0 <= t <= length_ms:
+                    v *= 1 - depth * math.sin(math.pi * t / length_ms)
         data.extend((v,) * args.channels)
     write_wav(args.out, data, args.rate, args.channels)
     return out({"check": "tone", "path": args.out, "tones": tones, "frames": n}, True)
@@ -588,8 +595,12 @@ def cmd_click(args):
     [1 - q / 4 - h - 0.03, 1 - q / 4 + 0.03] x A, where h is half a period over
     the ramp (|sin| peaks within the first half period of a quarter), so the
     tone did fade (an unramped cut at a zero crossing passes the step bound,
-    not this) and did not fade too early, too late or in another shape. All
-    channels end within a frame of each other, and there are --channels of them.
+    not this) and did not fade too early, too late or in another shape. Then
+    sample by sample: every fade sample is within --shape-tol x A of the same
+    sample a whole number of periods earlier (still at full level) times the
+    linear gain, allowing the fade to sit up to two frames off, so a dip
+    between the quarter peaks fails too. All channels end within a frame of
+    each other, and there are --channels of them.
 
     With --command-bytes (the capture file's size just before the command was
     sent), the fade starts no earlier than that frame less --command-slack-ms:
@@ -618,6 +629,15 @@ def cmd_click(args):
     half = rate / (2 * args.freq)
     if ramp // 4 < half:
         return out({**res, "error": f"a quarter of the ramp is shorter than half a period of {args.freq} Hz"}, False)
+    # The shortest whole number of periods that is a whole number of frames
+    # and reaches back before the fade (plus the two frames of slack).
+    shift = next((round(m * rate / args.freq) for m in range(1, 10001)
+                  if abs(m * rate / args.freq - round(m * rate / args.freq)) < 1e-6
+                  and round(m * rate / args.freq) >= ramp + 2), None)
+    if shift is None:
+        return out({**res, "error": f"no whole number of {args.freq} Hz periods is a whole number of frames"},
+                   False)
+    res["shape_shift_frames"] = shift
     for c in range(ch):
         x = samp[c::ch]
         last = next((i for i in range(len(x) - 1, -1, -1) if x[i] != 0.0), None)
@@ -635,9 +655,16 @@ def cmd_click(args):
         for q in range(4):
             lo, hi = fade_start + q * ramp // 4, fade_start + (q + 1) * ramp // 4
             quarters.append(max((abs(v) for v in x[max(0, lo):max(0, hi)]), default=0.0))
+        shape = None
+        if fade_start - 2 - shift >= 0:
+            shape = min(
+                max(abs(x[i] - min(1.0, max(0.0, (last + 1 + off - i) / ramp)) * x[i - shift])
+                    for i in range(fade_start - 2, last + 1))
+                for off in range(-2, 3)) / args.amplitude
         info = {"channel": c, "last_sounding_frame": last, "zero_tail_frames": len(x) - last - 1,
                 "max_step": step, "ratio": step / bound,
-                "level_before_fade": min(before, default=0.0), "quarter_peaks": quarters}
+                "level_before_fade": min(before, default=0.0), "quarter_peaks": quarters,
+                "shape_error": shape}
         channels.append(info)
         if earliest is not None and fade_start < earliest:
             errors.append(f"channel {c}: the fade starts at frame {fade_start}, before the command "
@@ -653,6 +680,11 @@ def cmd_click(args):
             errors.append(f"channel {c}: level {info['level_before_fade']:.4g} in a period of the "
                           f"{args.min_full_ms} ms before the fade, below 0.9 x {args.amplitude}: the fade "
                           f"is longer than {args.ramp_ms} ms or came too early")
+        if shape is None:
+            errors.append(f"channel {c}: the fade starts too early in the capture to check its shape")
+        elif shape > args.shape_tol:
+            errors.append(f"channel {c}: the fade differs from a linear {args.ramp_ms} ms fade of the tone "
+                          f"by {shape:.3g} x {args.amplitude}, more than {args.shape_tol}")
         for q, peak in enumerate(quarters):
             lo, hi = (1 - q / 4 - half / ramp - 0.03) * args.amplitude, (1 - q / 4 + 0.03) * args.amplitude
             if not lo <= peak <= hi:
@@ -1313,6 +1345,7 @@ def main():
     p.add_argument("--cut-zero", action="store_true", help="move the cut to the next sign change")
     p.add_argument("--fade-ms", type=float, default=0.0, help="linear fade ending at the cut")
     p.add_argument("--fade-power", type=float, default=1.0, help="fade shape exponent (1 = linear)")
+    p.add_argument("--dip", help="DEPTH:START_MS:LENGTH_MS, a dip in the fade")
     p.add_argument("--channels", type=int, default=2)
     p.set_defaults(fn=cmd_tone)
 
@@ -1365,6 +1398,8 @@ def main():
     p.add_argument("--amplitude", type=float, required=True, help="tone amplitude before the mute")
     p.add_argument("--ramp-ms", type=float, default=10)
     p.add_argument("--max-ratio", type=float, default=2)
+    p.add_argument("--shape-tol", type=float, default=0.05,
+                   help="largest sample deviation from a linear fade of the tone, in amplitudes")
     p.add_argument("--min-zero-frames", type=int, default=24000)
     p.add_argument("--min-full-ms", type=float, default=500,
                    help="the tone is at full level this long before the fade")

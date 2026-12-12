@@ -341,6 +341,11 @@ matrix_cases() {
   expect_fail "click detects a 10 ms fade of the wrong shape" \
     pwh_quiet negative-click-curved click --captured "$CASE_OUT/curved-fade.wav" --freq "$M_FREQ_alpha" \
     --amplitude "$AMP" --min-zero-frames "$RATE"
+  pwh tone "$CASE_OUT/dip-fade.wav" --tone "$M_FREQ_alpha=$AMP" --seconds 3 --rate "$RATE" \
+    --cut-frame $((RATE * 13 / 10)) --fade-ms 10 --dip 0.55:1.0:1.2 > /dev/null
+  expect_fail "click detects a dip inside a 10 ms fade" \
+    pwh_quiet negative-click-dip click --captured "$CASE_OUT/dip-fade.wav" --freq "$M_FREQ_alpha" \
+    --amplitude "$AMP" --min-zero-frames "$RATE"
   pwh tone "$CASE_OUT/early-fade.wav" --tone "$M_FREQ_alpha=$AMP" --seconds 3 --rate "$RATE" \
     --cut-frame $((RATE * 7 / 10)) --fade-ms 10 > /dev/null
   expect_fail "click detects a fade 300 ms before the mute command" \

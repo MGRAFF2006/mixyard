@@ -91,6 +91,8 @@ pub(crate) struct PipewireManager {
     pub(crate) owned_device_mutes: HashSet<u32>,
     // Device mute reconciliations held back while a batch runs.
     pub(crate) device_mute_batch: Option<HashMap<u32, Option<bool>>>,
+    // How many batches are open; the outermost one's end reconciles.
+    pub(crate) device_mute_batch_depth: u32,
     // The mute Mixyard last sent each device, and when, until PipeWire
     // reports it back (see MuteManager::device_mute_observed).
     pub(crate) sent_device_mutes: HashMap<u32, (bool, Instant)>,
@@ -150,6 +152,7 @@ impl PipewireManager {
 
             owned_device_mutes: HashSet::default(),
             device_mute_batch: None,
+            device_mute_batch_depth: 0,
             sent_device_mutes: HashMap::default(),
             pending_volume_syncs: HashMap::default(),
 

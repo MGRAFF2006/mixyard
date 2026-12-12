@@ -169,8 +169,14 @@ impl PrimaryWorker {
                 error!("[PrimaryWorker] Pipewire Manager failed to start: {}", e);
                 failed_starts = failed_starts.saturating_add(1);
                 // The manager has finished by now, so its stop result follows at once.
-                if !engine_stopped_cleanly(stop_receiver).await {
-                    engine_stop_failed = true;
+                match engine_stop(stop_receiver).await {
+                    EngineStop::Clean => {}
+                    EngineStop::Unclean => engine_stop_failed = true,
+                    // Mixyard: never start a second engine beside one that may still run.
+                    EngineStop::Stuck => {
+                        engine_stop_failed = true;
+                        break 'main;
+                    }
                 }
                 continue 'main;
             }
@@ -230,14 +236,19 @@ impl PrimaryWorker {
                                 // Mixyard: the manager sends its stop result right after this
                                 // message; keep it, so a panic here still fails the daemon's exit
                                 // (also when a shutdown arrives during the restart delay).
-                                if !engine_stopped_cleanly(stop_receiver).await {
+                                let stop = engine_stop(stop_receiver).await;
+                                if stop != EngineStop::Clean {
                                     engine_stop_failed = true;
                                 }
 
                                 // Mixyard: restart from the session's current state, and save it.
+                                // Never beside an engine that may still run: stop instead.
                                 if let Some(status) = &self.last_status {
                                     session_profile = Some(status.audio.profile.clone());
                                     let _ = self.save_profile(&profile_path, &status.audio.profile);
+                                }
+                                if stop == EngineStop::Stuck {
+                                    break 'main;
                                 }
                                 continue 'main;
                             }
@@ -475,18 +486,32 @@ impl PrimaryWorker {
 /// never hangs on it.
 const ENGINE_STOP_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Mixyard: waits for the audio engine's stop result. Only `true` counts as a clean stop; a
-/// `false` (one of its threads panicked), a dropped sender (the manager panicked) or no result
-/// within [`ENGINE_STOP_TIMEOUT`] does not.
-async fn engine_stopped_cleanly(stop_receiver: oneshot::Receiver<bool>) -> bool {
-    let clean = matches!(
-        time::timeout(ENGINE_STOP_TIMEOUT, stop_receiver).await,
-        Ok(Ok(true))
-    );
-    if !clean {
-        error!("[PrimaryWorker] The audio engine did not report a clean stop");
+/// Mixyard: how the audio engine stopped.
+#[derive(Debug, PartialEq)]
+enum EngineStop {
+    Clean,
+    /// One of its threads panicked (`false`), or the manager did (a dropped sender).
+    Unclean,
+    /// No result within [`ENGINE_STOP_TIMEOUT`]: it may still hold the PipeWire graph.
+    Stuck,
+}
+
+/// Mixyard: waits for the audio engine's stop result.
+async fn engine_stop(stop_receiver: oneshot::Receiver<bool>) -> EngineStop {
+    let stop = match time::timeout(ENGINE_STOP_TIMEOUT, stop_receiver).await {
+        Ok(Ok(true)) => EngineStop::Clean,
+        Ok(_) => EngineStop::Unclean,
+        Err(_) => EngineStop::Stuck,
+    };
+    if stop != EngineStop::Clean {
+        error!("[PrimaryWorker] The audio engine did not report a clean stop: {stop:?}");
     }
-    clean
+    stop
+}
+
+/// Mixyard: only a clean stop counts as one (see [`engine_stop`]).
+async fn engine_stopped_cleanly(stop_receiver: oneshot::Receiver<bool>) -> bool {
+    engine_stop(stop_receiver).await == EngineStop::Clean
 }
 
 async fn set_autostart(enabled: bool) -> Result<()> {

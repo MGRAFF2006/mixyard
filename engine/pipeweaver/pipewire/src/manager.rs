@@ -327,6 +327,9 @@ impl PipewireManager {
     fn set_device_muted(&mut self, id: u32, muted: bool) -> Result<()> {
         self.store.borrow_mut().unmanaged_node_set_mute(id, muted)
     }
+    fn mute_device_if_unmuted(&mut self, id: u32) -> Result<bool> {
+        self.store.borrow_mut().unmanaged_node_mute_if_unmuted(id)
+    }
 
     fn set_default_device(&mut self, class: MediaClass, node: NodeTarget) -> Result<()> {
         if !ALLOW_DEFAULT_DEVICE_WRITES {
@@ -506,6 +509,9 @@ pub fn run_pw_main_loop(
             }
             PipewireInternalMessage::SetDeviceMute(id, muted, result) => {
                 let _ = result.send(manager.borrow_mut().set_device_muted(id, muted));
+            }
+            PipewireInternalMessage::MuteDeviceIfUnmuted(id, sent) => {
+                let _ = sent.send(manager.borrow_mut().mute_device_if_unmuted(id));
             }
 
             PipewireInternalMessage::SetDefaultDevice(class, node, result) => {
