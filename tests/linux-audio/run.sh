@@ -480,8 +480,16 @@ check "default metadata unchanged after the restart" pwh_ok metadata-restart met
 note "== 11. no other output: the desktop's fallback ends when a real one returns"
 # WirePlumber makes the highest-priority sink the default. Mixyard's sinks have
 # the lowest priority, so with no other sink it may pick one of them (as when
-# the only headphones are unplugged). Mixyard writes nothing: once a real sink
-# is back it is the default again, and no configured default names Mixyard.
+# the only headphones are unplugged). This case checks what can be observed:
+# the default does not move while another output exists, no default entry is
+# removed or configured, and the real sink wins back when it reappears.
+# It does NOT attribute the writer: PipeWire metadata records none, so a
+# fallback to a Mixyard sink during the no-sink window is accepted whoever
+# wrote it. That Mixyard writes no default is enforced by its compiled-in gates
+# (ALLOW_DEFAULT_DEVICE_WRITES in pipewire/src/manager.rs,
+# ALLOW_DEFAULT_DEVICE_CHANGES in components/defaults.rs) and checked by the
+# refusal and metadata-unchanged checks in cases 1, 9 and 10; a protocol-level
+# check is follow-up #154.
 # Every change to the default metadata from here until the real sink is back.
 stdbuf -oL pw-metadata -n default -m > "$CASE_OUT/metadata-monitor.log" 2>&1 &
 METADATA_MONITOR=$!
@@ -524,15 +532,18 @@ wait_node ci_hw_sink > /dev/null || fail "ci_hw_sink did not come back"
 wait_node harness.app.sink > /dev/null || fail "harness.app.sink did not come back"
 for _ in $(seq 50); do hw_untouched sink-back > /dev/null 2>&1 && break; sleep 0.2; done
 check "the real sink is the default again" hw_untouched sink-back
-# The monitor may print the change a little after the graph shows it; wait for
-# its last default sink to be ci_hw_sink (the check below fails otherwise).
+# The monitor may print the change a little after the graph shows it; give it
+# time to log the restore. Its log is not required to show it (one 1.0.5 run
+# logged the fallback but not the restore that the fresh reads above and below
+# showed): the restore is asserted by those reads.
 monitor_restored() {
   grep "key:'default.audio.sink'" "$CASE_OUT/metadata-monitor.log" | tail -1 | grep -q '"ci_hw_sink"'
 }
 for _ in $(seq 50); do monitor_restored && break; sleep 0.1; done
 sleep 0.5
+check "the metadata monitor ran until the real sink was back" kill -0 "$METADATA_MONITOR"
 kill "$METADATA_MONITOR"; wait "$METADATA_MONITOR" 2> /dev/null || true
-check "the default sink only fell back to a live Mixyard sink while no other sink existed, then returned; nothing else was written or removed" \
+check "default metadata: no change while another output existed, at most a fallback to a live Mixyard sink while none did (writer not attributed), nothing configured or removed" \
   pwh_ok metadata-changes metadata-changes "$CASE_OUT/metadata-monitor.log" --baseline "$CASE_OUT/default-metadata-before.json" \
   --window-dump "$CASE_OUT/no-other-sink.pw-dump.json" --window-start "$WINDOW_START" --window-end "$WINDOW_END"
 check "default metadata as before" pwh_ok metadata-sink-back metadata --expect "$CASE_OUT/default-metadata-before.json"

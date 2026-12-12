@@ -972,11 +972,18 @@ def cmd_metadata_changes(args):
     - in the window, the effective default sink may only fall back to a
       Mixyard sink present in the window dump;
     - after it, every entry must be one in the --baseline snapshot (no second
-      fallback), and the last default sink must be the baseline one again;
+      fallback);
     - any other entry, and any removal, fails; the log must show the fallback
       (evidence it covers the transition).
-    So nothing wrote another sink, the default source, a configured default or
-    a stream target at any point. When Mixyard sinks are no longer picked as
+    Whether the log shows the restore is reported ("restored") but not
+    required: a monitor on PipeWire 1.0.5 has once logged the fallback but not
+    the restore that fresh reads showed, so the harness asserts the restore
+    with fresh reads instead. A missed entry can only hide a change, never
+    invent one.
+    So no client wrote another sink, the default source, a configured default
+    or a stream target at any point. The writer is not attributed: metadata
+    records none, so a fallback in the window is accepted whoever wrote it
+    (Mixyard's own writes are ruled out by its compiled-in gates; see #154). When Mixyard sinks are no longer picked as
     the fallback (ROADMAP), the evidence check needs another transition to look
     for. Not seen: a rewrite of an entry to its baseline value."""
     with open(args.log, "rb") as f:
@@ -1012,10 +1019,11 @@ def cmd_metadata_changes(args):
     sinks_after = [e for (e, _), a in zip(entries, after_window) if a and e[:2] == [0, "default.audio.sink"]]
     restored = bool(sinks_after) and sinks_after[-1] in before
     res = {"check": "metadata-changes", "entries": len(entries),
+           "writer_attributed": False,
            "window": [args.window_start, args.window_end],
            "other_sinks_in_window": other_sinks, "fallbacks": fallbacks,
            "unexpected": unexpected, "removals": removals, "restored": restored}
-    return out(res, bool(fallbacks) and restored and not other_sinks and not unexpected and not removals)
+    return out(res, bool(fallbacks) and not other_sinks and not unexpected and not removals)
 
 
 def cmd_metadata(args):
