@@ -1,11 +1,11 @@
 use crate::registry::PipewireRegistry;
 use crate::store::{Store, create_port_link};
+use crate::{DeviceRoute, MediaClass, PWReceiver, PipewireStop};
 use crate::{
     FilterHandler, FilterProperties, FilterProperty, FilterValue, LinkType, MatrixProperties,
     MatrixSpec, MatrixSyncRequest, NodeProperties, NodeTarget, PipewireInternalMessage,
     PipewireReceiver,
 };
-use crate::{MediaClass, PWReceiver, PipewireStop};
 use anyhow::Result;
 use anyhow::{anyhow, bail};
 use log::{debug, error, info, warn};
@@ -361,8 +361,13 @@ impl PipewireManager {
     fn set_device_muted(&mut self, id: u32, muted: bool) -> Result<()> {
         self.store.borrow_mut().unmanaged_node_set_mute(id, muted)
     }
-    fn mute_device_if_unmuted(&mut self, id: u32) -> Result<bool> {
+    fn mute_device_if_unmuted(&mut self, id: u32) -> Result<Option<DeviceRoute>> {
         self.store.borrow_mut().unmanaged_node_mute_if_unmuted(id)
+    }
+    fn release_device_mute(&mut self, id: u32, route: DeviceRoute) -> Result<()> {
+        self.store
+            .borrow_mut()
+            .unmanaged_node_release_mute(id, route)
     }
 
     fn set_default_device(&mut self, class: MediaClass, node: NodeTarget) -> Result<()> {
@@ -554,6 +559,9 @@ pub fn run_pw_main_loop(
             }
             PipewireInternalMessage::MuteDeviceIfUnmuted(id, sent) => {
                 let _ = sent.send(manager.borrow_mut().mute_device_if_unmuted(id));
+            }
+            PipewireInternalMessage::ReleaseDeviceMute(id, route, result) => {
+                let _ = result.send(manager.borrow_mut().release_device_mute(id, route));
             }
 
             PipewireInternalMessage::SetDefaultDevice(class, node, result) => {

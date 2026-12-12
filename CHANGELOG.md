@@ -44,8 +44,9 @@ branch provides today.
   10 ms; switching the mix a target plays, or adding the first effect to a
   source or target, relinks it and cuts over without a fade. Each target
   plays one mix. A virtual source's own mute in the desktop's volume control
-  is part of its input trim: it silences the source in every mix, but is not
-  a mute button, is not shown and is not saved. A graph quantum above 8192
+  is part of its input trim: it silences the source in every mix, is kept
+  through engine resets and restarts, but is not a mute button and is not
+  shown. A graph quantum above 8192
   frames silences every mix, with a warning in the log. If the engine fails
   to start from the profile, it retries after 2 s, doubling up to 64 s. Mixes
   and sends can be managed with `mixyard-client mix …` and the control API;
@@ -59,21 +60,28 @@ branch provides today.
 
 - **Microphone mute sync in the Linux engine** follows the matrix: with
   "sync with device" on, the microphone hardware is muted when every source it
-  feeds is silent in every mix (all sends muted, at −90 dB or absent) and
-  unmuted when one becomes audible again, once the engine has rendered the
-  10 ms fade. Mixyard unmutes only a microphone it muted itself, or one that
-  was muted when it joined a silent synced source (after an engine reset,
-  too): a mute set from the desktop on a microphone in use stays through
-  attaching it to an audible strip, engine resets and the source becoming
-  audible, and unmuting it from the desktop ends Mixyard's claim. A live
-  microphone newly attached to a silent synced source is muted at once.
+  feeds is silent in every mix (all sends muted, at −90 dB or absent), once
+  the engine has rendered the 10 ms fade, and unmuted when one becomes
+  audible again. Mixyard unmutes only a microphone it muted itself while the
+  daemon runs (an engine reset keeps that record): a mute set from the
+  desktop stays through attaching the microphone to any strip, engine resets
+  and its sources becoming audible, and unmuting it from the desktop ends
+  Mixyard's claim. After a daemon restart, or when it is unplugged and
+  plugged in again, a microphone Mixyard had muted stays muted until it is
+  unmuted from the desktop. A live microphone newly
+  attached to a silent synced source is muted at once. A software
+  microphone (a capture node without a PipeWire device) is never muted:
+  PipeWire reports no desktop mute for it, so the matrix alone keeps it
+  silent. A microphone that switches inputs (a headset on a combo jack)
+  keeps the new input's mute.
 - **Sends can boost by up to +12 dB,** in the planner and in the Linux
   engine. A mix whose peak can exceed full scale gets a warning, not an
   error; nothing limits it.
 - **Linux engine profiles move from mixes A/B to the mix matrix** on the
   first start of this version. Every target keeps what it heard: targets that
   heard the same thing share a mix, and each A/B volume becomes the send level
-  in dB that gives the same gain. The original file is kept as
+  in dB that gives the same gain (1–6 %, below −90 dB, become −90 dB,
+  which is silent). The original file is kept as
   `<profile>.ab-backup`, written completely before the profile is migrated
   (an earlier backup with other contents stays, and this original is kept
   beside it as `<profile>.ab-backup-<time>`); if it cannot be written, or a

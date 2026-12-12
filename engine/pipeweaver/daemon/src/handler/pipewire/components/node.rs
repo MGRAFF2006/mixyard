@@ -434,6 +434,15 @@ impl NodeManagementLocal for PipewireManager {
         let properties = self.create_node_props(MediaClass::Sink, desc);
         self.node_pw_create(properties).await?;
 
+        // Mixyard: a desktop mute comes back before the source reaches the matrix.
+        if self
+            .get_virtual_source(desc.id)
+            .is_some_and(|device| device.muted)
+        {
+            let message = PipewireMessage::SetNodeMute(desc.id, true);
+            self.pipewire().send_message(message)?;
+        }
+
         // Create a Meter
         let filter_name = format!("{}-meter", desc.name);
         let meter = self.filter_meter_create(desc.id, filter_name).await?;

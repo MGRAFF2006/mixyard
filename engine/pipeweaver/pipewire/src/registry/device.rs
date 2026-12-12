@@ -126,7 +126,12 @@ pub fn handle_device(
                             store.unmanaged_device_node_volume_changed(id, route_dev, volume);
                         }
                         if let Some(mute) = current_mute {
-                            store.unmanaged_device_node_mute_changed(id, route_dev, mute);
+                            store.unmanaged_device_node_mute_changed(
+                                id,
+                                route_dev,
+                                route_index,
+                                mute,
+                            );
                         }
                     }
                 })
@@ -155,6 +160,9 @@ pub(crate) struct RegistryDevice {
 
     pub(crate) nodes: Vec<u32>,
     pub(crate) active_routes: HashMap<u32, ActiveRoute>,
+    /// Mixyard: PipeWire's last mute report per route device, with the index
+    /// of the route it was for. Kept even before the route's node exists.
+    pub(crate) route_mutes: HashMap<u32, (u32, bool)>,
 }
 
 #[derive(Debug)]
@@ -183,6 +191,7 @@ impl From<&DictRef> for RegistryDevice {
 
             nodes: vec![],
             active_routes: HashMap::new(),
+            route_mutes: HashMap::new(),
         }
     }
 }

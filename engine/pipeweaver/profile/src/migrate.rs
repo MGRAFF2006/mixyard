@@ -38,6 +38,9 @@ pub enum MigrateError {
     /// Needs more mixes or sources than the matrix has. Migrating anyway
     /// would have to merge targets that hear different audio.
     TooLarge(String),
+    /// Version 1 could read it, but what it meant depends on something the
+    /// file no longer shows (the order of its keys). Migrating would guess.
+    Ambiguous(String),
 }
 
 impl fmt::Display for MigrateError {
@@ -49,6 +52,7 @@ impl fmt::Display for MigrateError {
             ),
             MigrateError::Malformed(e) => write!(f, "profile is malformed: {e}"),
             MigrateError::TooLarge(e) => write!(f, "profile does not fit the mix matrix: {e}"),
+            MigrateError::Ambiguous(e) => write!(f, "profile cannot be migrated as it is: {e}"),
         }
     }
 }
@@ -151,15 +155,18 @@ fn read_routes(profile: &Value) -> Result<HashMap<String, HashSet<String>>, Migr
             .map(|target| target.as_str().map(canonical_id))
             .collect::<Option<HashSet<_>>>()
             .ok_or_else(|| malformed("a route target is not an id"))?;
-        // Version 1 kept one of two keys naming the same source (which one
-        // depended on the map); refuse a profile where that choice matters.
+        // Version 1 kept the last of two keys naming the same source, in file
+        // order, which this parsed map no longer has; refuse a profile where
+        // that choice matters (fix the file by hand, then start again).
         match result.entry(canonical_id(source)) {
             Entry::Vacant(entry) => {
                 entry.insert(targets);
             }
             Entry::Occupied(entry) if *entry.get() == targets => {}
             Entry::Occupied(_) => {
-                return Err(malformed("two routes name the same source"));
+                return Err(MigrateError::Ambiguous(format!(
+                    "two route keys name source {source} with different targets"
+                )));
             }
         }
     }
@@ -172,7 +179,12 @@ fn read_sources(profile: &Value) -> Result<Vec<Source>, MigrateError> {
         let mut volume = HashMap::new();
         if let Some(banks) = device.pointer("/volumes/volume").and_then(Value::as_object) {
             for (bank, v) in banks {
-                volume.insert(bank.clone(), v.as_u64().unwrap_or(100).min(100));
+                // Version 1 read a bank volume as a u8 and refused anything else.
+                let v = v
+                    .as_u64()
+                    .filter(|v| *v <= u64::from(u8::MAX))
+                    .ok_or_else(|| malformed("a bank volume is not a number from 0 to 255"))?;
+                volume.insert(bank.clone(), v.min(100));
             }
         }
         let mut mute_targets = HashMap::new();
@@ -529,7 +541,7 @@ mod tests {
         let conflicting = json!({ source: [t1], lower.clone(): [t2] });
         assert!(matches!(
             migrate_to_current(json!({ "version": 1, "routes": conflicting }), &mut ids),
-            Err(MigrateError::Malformed(_))
+            Err(MigrateError::Ambiguous(_))
         ));
         let same = json!({ source: [t1], lower: [t1.to_lowercase()] });
         assert!(migrate_to_current(json!({ "version": 1, "routes": same }), &mut ids).is_ok());

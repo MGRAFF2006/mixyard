@@ -67,7 +67,9 @@ PipeWire sessions:
   kept as `<profile>.ab-backup`. Each target gets one mix; targets with the
   same bank, routes and mute coverage share one. A volume `v` becomes
   `76 · log10(v / 100)` dB, the same level as the old `(v/100)^3.8` curve;
-  `v = 0` becomes a muted send at −90 dB. Linked A/B volumes are dropped.
+  `v = 0` becomes a muted send at −90 dB, and 1–6 %, below −90 dB on that
+  curve, become −90 dB, which the matrix treats as silent. Linked A/B volumes
+  are dropped.
 - **Graph rate.** The matrix follows the graph rate and recompiles when it
   changes.
 - **Failure domain.** The render path never panics. A source that delivers
@@ -206,21 +208,27 @@ filters are part of Pipeweaver's real-time work, outside this change.
   at a graph rate change, do not count); if the callback does not confirm
   within 5 s, the device is muted anyway, since every source it feeds is
   silent in every mix. Mixyard unmutes only a microphone whose mute it owns:
-  one it muted while the desktop had it unmuted, or one already muted when it
-  joined a silent synced source (so a mute Mixyard set before an engine reset
-  is released later); unmuting it from the desktop ends the claim. A mute set
-  from the desktop on a microphone attached to an audible source stays through
-  attaching, engine resets and the source becoming audible. A desktop-muted
-  microphone attached to a silent source is treated as Mixyard's and unmuted
-  when the source becomes audible. A live microphone newly attached to a
+  one it muted itself while the daemon runs. The record survives engine
+  resets (for the same node id and name), not a daemon restart or a
+  replug: after either, a microphone Mixyard had muted stays muted until it
+  is unmuted from the desktop. Unmuting it from the desktop ends the claim. A mute set from the
+  desktop stays through attaching the microphone to any strip, engine resets
+  and its sources becoming audible. A live microphone newly attached to a
   silent synced source is muted at once. One no synced source uses any more
-  keeps the mute it has. After the fade, the mute is sent only if PipeWire
-  still reports the microphone unmuted (or reported nothing since an unmute
-  Mixyard sent less than 2 s earlier), so a desktop mute during the fade
-  stays the desktop's. PipeWire's reports carry no sender: for 2 s after a
+  keeps the mute it has. Every mute Mixyard sends (after the fade, or when an
+  attach or detach leaves a microphone silent) is sent only if PipeWire still
+  reports the microphone unmuted (or reported nothing since an unmute Mixyard
+  sent less than 2 s earlier), so a desktop mute in the meantime stays the
+  desktop's. PipeWire's reports carry no sender: for 2 s after a
   change Mixyard reads a report of its own last value as its echo, so a
   desktop change of that same value in that window, or one that crosses a
-  Mixyard mute in flight, can still be taken for Mixyard's.
+  Mixyard mute in flight, can still be taken for Mixyard's. A software
+  microphone (a capture node without a PipeWire device) is never muted:
+  PipeWire reports no desktop mute for it, so Mixyard could not tell its own
+  mute from the desktop's. The matrix alone keeps it silent in the mixes.
+  Ownership is per route: a microphone that switches inputs on the same
+  node (a headset on a combo jack) keeps the new input's mute, and Mixyard
+  does not mute a route until PipeWire has reported that route's mute.
 - **Mix management in the UI is minimal.** The first matrix UI shows sends and
   lets each target choose its mix. Creating, renaming and deleting mixes from
   the UI, and sends on faders, follow in a separate PR; the CLI and the API
