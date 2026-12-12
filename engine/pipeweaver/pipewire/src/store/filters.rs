@@ -6,8 +6,7 @@ use super::rt_port::{self, IoHook, PortOutput, RtPort};
 use super::types::FilterStats;
 use super::{ManagedFilter, PortLocation, Store};
 use crate::{
-    Direction, FilterProcessor, FilterProperties, FilterProperty, FilterValue, LinkType,
-    MediaClass,
+    Direction, FilterProcessor, FilterProperties, FilterProperty, FilterValue, LinkType, MediaClass,
 };
 use anyhow::{Result, anyhow};
 use enum_map::{EnumMap, enum_map};
@@ -176,7 +175,10 @@ impl ManagedFilter {
         // invoke on it), so the callback is not running and will not run when
         // the listener, with the processor, is freed.
         if let Err(e) = self.filter.disconnect() {
-            warn!("[{}] Filter disconnect failed, leaking its state: {e}", self.id);
+            warn!(
+                "[{}] Filter disconnect failed, leaking its state: {e}",
+                self.id
+            );
             std::mem::forget(self.listener.take());
             std::mem::forget(self.io_hook.take());
             std::mem::forget(self.filter.clone());

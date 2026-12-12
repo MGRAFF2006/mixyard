@@ -52,7 +52,6 @@ impl VolumeFilter {
             (volume, scale)
         }
     }
-
 }
 
 impl FilterHandler for VolumeFilter {

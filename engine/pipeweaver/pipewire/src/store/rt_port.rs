@@ -113,7 +113,9 @@ impl RtPort {
         // buffer is this filter's to write for the cycle, and each port's
         // buffer is borrowed once per cycle.
         match unsafe { dsp_buffer(self, Some(frames)) } {
-            Some((data, len)) => PortOutput::Buffer(unsafe { slice::from_raw_parts_mut(data, len) }),
+            Some((data, len)) => {
+                PortOutput::Buffer(unsafe { slice::from_raw_parts_mut(data, len) })
+            }
             None => PortOutput::Missing,
         }
     }

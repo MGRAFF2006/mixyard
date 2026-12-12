@@ -4,7 +4,9 @@ use crate::{APP_ID, APP_NAME, APP_NAME_ID};
 use anyhow::{anyhow, bail};
 use log::debug;
 use nnnoiseless::DenoiseState;
-use pipeweaver_pipewire::{AtomicF32, FilterHandler, FilterProcessor, FilterProperties, MediaClass};
+use pipeweaver_pipewire::{
+    AtomicF32, FilterHandler, FilterProcessor, FilterProperties, MediaClass,
+};
 use pipeweaver_shared::{FilterProperty, FilterState, FilterValue};
 use rubato::{Fft, FixedSync, Resampler, audioadapter_buffers::direct::SequentialSliceOfVecs};
 use std::collections::{HashMap, VecDeque};
@@ -97,7 +99,8 @@ impl NoiseSuppressionShared {
         self.max_attenuation.store(params.max_attenuation);
         self.vad_threshold.store(params.vad_threshold);
         self.vad_grace_period.store(params.vad_grace_period);
-        self.retroactive_vad_grace_period.store(params.retroactive_vad_grace_period);
+        self.retroactive_vad_grace_period
+            .store(params.retroactive_vad_grace_period);
         self.mix.store(params.mix);
         self.gate_range.store(params.gate_range);
         self.gate_attack.store(params.gate_attack);
@@ -482,7 +485,11 @@ impl NoiseSuppressionFilter {
     /// Applies the denoiser's correction to every channel.
     fn blend(&mut self, discard_wet: bool) {
         let start = self.wet_applied;
-        let end = if self.params.enabled { self.wet_target } else { 0.0 };
+        let end = if self.params.enabled {
+            self.wet_target
+        } else {
+            0.0
+        };
 
         if discard_wet || (start == 0.0 && end == 0.0) {
             for (out, dry) in self.frame_out.iter_mut().zip(&self.frame_dry) {

@@ -2,9 +2,8 @@ use crate::registry::PipewireRegistry;
 use crate::store::{Store, create_port_link};
 use crate::{DeviceRoute, MediaClass, PWReceiver, PipewireStop};
 use crate::{
-    FilterProperties, FilterProperty, FilterValue, LinkType, MatrixProperties,
-    MatrixSpec, MatrixSyncRequest, NodeProperties, NodeTarget, PipewireInternalMessage,
-    PipewireReceiver,
+    FilterProperties, FilterProperty, FilterValue, LinkType, MatrixProperties, MatrixSpec,
+    MatrixSyncRequest, NodeProperties, NodeTarget, PipewireInternalMessage, PipewireReceiver,
 };
 use anyhow::Result;
 use anyhow::{anyhow, bail};

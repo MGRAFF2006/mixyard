@@ -1,7 +1,9 @@
 use crate::{APP_ID, APP_NAME, APP_NAME_ID};
 use anyhow::bail;
 use log::debug;
-use pipeweaver_pipewire::{AtomicF32, FilterHandler, FilterProcessor, FilterProperties, MediaClass};
+use pipeweaver_pipewire::{
+    AtomicF32, FilterHandler, FilterProcessor, FilterProperties, MediaClass,
+};
 use pipeweaver_shared::{FilterProperty, FilterState, FilterValue};
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -186,7 +188,6 @@ impl FilterHandler for BleepFilter {
             }
         }
     }
-
 }
 
 /// The process callback's side: the oscillator and the crossfade.

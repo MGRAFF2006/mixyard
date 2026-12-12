@@ -1,11 +1,13 @@
+use crate::handler::pipewire::components::audio_filters::lv2::base::PortInfo;
 use crate::handler::pipewire::components::audio_filters::lv2::base::{
     ControlConvert, LV2PluginBase,
 };
 use crate::{APP_ID, APP_NAME, APP_NAME_ID};
 use anyhow::{Result, bail};
 use log::{debug, warn};
-use crate::handler::pipewire::components::audio_filters::lv2::base::PortInfo;
-use pipeweaver_pipewire::{AtomicF32, FilterHandler, FilterProcessor, FilterProperties, MediaClass};
+use pipeweaver_pipewire::{
+    AtomicF32, FilterHandler, FilterProcessor, FilterProperties, MediaClass,
+};
 use pipeweaver_shared::{FilterProperty, FilterState, FilterValue};
 use std::collections::HashMap;
 use std::sync::Arc;

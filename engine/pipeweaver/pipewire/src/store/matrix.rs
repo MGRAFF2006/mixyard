@@ -281,9 +281,8 @@ impl Store {
         );
         let filter = FilterRc::new(core.clone(), &props.name, properties)
             .map_err(|e| anyhow!("Unable to create the matrix filter: {e}"))?;
-        let (mut control, mut rt) =
-            mixyard_engine_matrix::new::<RtPort>(props.rate, props.shared)
-                .map_err(|e| anyhow!("Unable to create the matrix: {e}"))?;
+        let (mut control, mut rt) = mixyard_engine_matrix::new::<RtPort>(props.rate, props.shared)
+            .map_err(|e| anyhow!("Unable to create the matrix: {e}"))?;
         // Every port pair now, before the filter runs (see the module docs).
         for slot in 0..MAX_SOURCES as Slot {
             control.set_input_ports(slot, add_pair(&filter, utils::Direction::Input, slot)?);
