@@ -310,6 +310,7 @@ check "engine reset recreates mixyard_alpha" recreated
 wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the reset"
 sleep 1
 check "the reset forgot the arming" pwh_ok reset-disarmed links --to ci_hw_sink --expect-count 0
+c_listed Target ci_hw_sink || fail "the daemon did not list ci_hw_sink"
 cli arm ci_hw_sink
 sleep 0.5
 check "attachment survives an engine reset" hw_sink_linked reset
@@ -320,6 +321,7 @@ pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=ci_
   audio.position=[FL FR] object.linger=true }" > /dev/null
 wait_node ci_hw_sink_twin > /dev/null || fail "ci_hw_sink_twin did not appear"
 # Armed, so only the attachment decides.
+c_listed Target ci_hw_sink_twin || fail "the daemon did not list ci_hw_sink_twin"
 cli arm ci_hw_sink_twin
 sleep 1
 check "a same-model device is not attached in its twin's place" \
@@ -385,7 +387,9 @@ forgotten() {
     pwh_ok "forgot-sink-$1" links --to ci_hw_sink --expect-count 0
 }
 check "the shared-device reset forgot consent and arming" forgotten shared
+c_listed Source ci_hw_source || fail "the daemon did not list ci_hw_source"
 cli consent grant ci_hw_source
+c_listed Target ci_hw_sink || fail "the daemon did not list ci_hw_sink"
 cli arm ci_hw_sink
 sleep 0.5
 check "after the reset the bridge feeds both microphone strips" \
@@ -428,7 +432,9 @@ check "second engine reset recreates mixyard_alpha" recreated
 wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the second reset"
 sleep 1
 # With consent given again, only the detach keeps the microphone released.
+c_listed Source ci_hw_source || fail "the daemon did not list ci_hw_source"
 cli consent grant ci_hw_source
+c_listed Target ci_hw_sink || fail "the daemon did not list ci_hw_sink"
 cli arm ci_hw_sink
 sleep 0.5
 check "a reset while saving fails does not bring the detached microphone back" \
@@ -539,6 +545,7 @@ curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudi
 check "engine reset with a synced strip recreates mixyard_alpha" recreated
 wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the sync reset"
 sleep 1
+c_listed Target ci_hw_sink || fail "the daemon did not list ci_hw_sink"
 cli arm ci_hw_sink
 sleep 0.5
 check "after the reset Speakers and Speakers2 are linked into ci_hw_sink" \

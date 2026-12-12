@@ -88,10 +88,11 @@ sys.exit(not any(d["name"] == sys.argv[2] and d["is_usable"] for d in devs))' "$
 # c_mic_copy LABEL: Ctap carries the microphone, as an exact copy of its signal.
 c_mic_copy() {
   record_frames mixyard_ctap "$CASE_OUT/$1.wav" "$CAPTURE_FRAMES" --monitor || return 1
-  # The signal repeats every 32768 frames, so this covers any phase of the running mic.
+  # The signal repeats every 32768 frames, so this covers any phase of the running mic. The
+  # recorder's two port links can start a quantum apart; its first 4096 frames are skipped.
   pwh gen "$CASE_OUT/mic-expected.wav" --signal mic --seconds $((SECONDS_PER_CAPTURE + 2)) --rate "$RATE" > /dev/null
   pwh_ok "compare-$1" compare --expected "$CASE_OUT/mic-expected.wav" --captured "$CASE_OUT/$1.wav" \
-    --max-offset 32768 --min-frames "$C_FRAMES"
+    --from-frame 4096 --max-offset 32768 --min-frames $((C_FRAMES - 4096))
 }
 
 # c_silent NODE LABEL: NODE's monitor is exact zeros for a whole capture.
