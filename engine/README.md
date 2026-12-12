@@ -112,15 +112,32 @@ Needs a recent stable Rust (CI uses 1.97.1; older versions are not tested),
 ```sh
 cd engine/pipeweaver
 cargo build --locked --release
-./target/release/mixyard-daemon            # opens http://127.0.0.1:6498
 ./target/release/mixyard --help
+./target/release/mixyard-daemon            # opens http://127.0.0.1:6498
 ```
 
-`--background` starts the daemon without opening the browser. Stopping it
-(Ctrl-C, SIGTERM or `mixyard stop`) removes all of its PipeWire nodes and
-links. `mixyard stop` is accepted on the local socket only; the HTTP API and
-WebSocket refuse it. The audio
-checks are in [tests/linux-audio](../tests/linux-audio/README.md).
+`--background` starts the daemon without opening the browser. Try the
+[first virtual mix](../README.md#first-virtual-mix) with the default profile.
+The audio checks are in [tests/linux-audio](../tests/linux-audio/README.md).
+
+## Stopping and resetting
+
+Restore any per-app device selections in your desktop's sound settings.
+If you enabled **Auto start**, clear it in the web UI's gear menu before
+stopping. Ctrl-C, SIGTERM or `mixyard stop` removes the daemon's PipeWire nodes
+and links. Only the local socket accepts `mixyard stop`.
+
+To get the first-run layout back, stop the daemon and move
+`~/.config/mixyard-daemon/mixyard-profile.json` to a backup location. Start
+the daemon again to create an empty Chat Mic mix. To restore your previous
+layout, stop the daemon again and restore the backup.
+
+Logs remain in `~/.local/share/mixyard-daemon/logs/`. The separate
+[CLI profile store](../docs/profiles.md#default-location-and-filesystem-contract)
+in `~/.local/share/mixyard/profiles/` keeps the draft and saved profiles.
+Running `mixyard apply` can replace the fresh layout with that draft.
+If set, `XDG_CONFIG_HOME` and `XDG_DATA_HOME` replace `~/.config` and
+`~/.local/share` respectively.
 
 ## Upstream changes
 

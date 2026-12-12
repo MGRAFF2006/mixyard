@@ -13,6 +13,8 @@ branch provides today.
 
 ### Added
 
+- [First virtual mix](README.md#first-virtual-mix) walkthrough for Linux,
+  covering the Browser to Chat Mic route, muting, cleanup and profile reset.
 - **Routing policy and planner.** JSON configuration for sources, independent
   mixes and outputs with per-route levels, validated and planned against a
   device inventory. CLI commands `validate`, `plan`, `plan-media`, `inspect`

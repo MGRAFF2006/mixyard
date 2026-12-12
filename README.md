@@ -1,23 +1,20 @@
 # Mixyard
 
-Mixyard is a free, open-source audio router for Linux, Windows and macOS. You
-take your inputs (microphones, applications, the other side of a call), build
-several independent mixes from them (one for the call, one for the recording,
-one for your headphones) and send each mix to its own outputs at its own levels.
-You set it up in the engine's web UI, or as a JSON profile that the `mixyard`
-command applies.
+Mixyard is a free, open-source audio router for **Linux with PipeWire**.
+Build separate mixes for a call, a recording and your headphones, and adjust
+how much of each application or microphone goes into each mix. Use the local
+web UI or apply a JSON profile with the `mixyard` command.
+
+> [!WARNING]
+> **Early development, source only.** There is no published release or installer.
+> Live routing is tested on Linux with PipeWire 1.0 and 1.4. Windows and macOS
+> have no live audio backend yet ([#51](https://github.com/MGRAFF2006/mixyard/issues/51)).
 
 Mixyard's Linux audio engine in [`engine/`](engine/README.md) is an
 independently maintained, AI-assisted fork of
 [Pipeweaver](https://github.com/pipeweaver/pipeweaver). Pipeweaver's
 authors are not involved: report Mixyard problems and send contributions to this
 repository only, never to Pipeweaver.
-
-> [!WARNING]
-> **Early development.** Live audio routing works on Linux (tested on PipeWire
-> 1.0 and 1.4) through the engine in [`engine/`](engine/README.md), built from
-> source. There is no release yet. Windows and macOS cannot route live audio
-> yet ([#51](https://github.com/MGRAFF2006/mixyard/issues/51)).
 
 ## What works today
 
@@ -34,33 +31,67 @@ where things stand.
 
 ## Try it
 
-No release has been published yet, so Mixyard currently runs from source.
+### Build and start on Linux
 
-### Linux audio engine
-
-Needs PipeWire (tested on 1.0 and 1.4), Rust, `libpipewire-0.3-dev`, `clang`,
-`pkg-config` and Node.js 24 with npm.
+Use a Linux desktop with a running PipeWire session, recent stable Rust
+(CI uses 1.97.1) and Node.js 24 with npm. On Ubuntu 24.04, install the
+remaining build dependencies with
+`sudo apt install git build-essential libpipewire-0.3-dev clang pkg-config`.
+The build downloads Rust dependencies and runs `npm ci` for the embedded UI.
 
 ```sh
-cd engine/pipeweaver
+git clone https://github.com/MGRAFF2006/mixyard.git
+cd mixyard/engine/pipeweaver
 cargo build --locked --release
 ./target/release/mixyard-daemon
 ```
 
-The daemon adds Mixyard's virtual devices to your PipeWire session and opens
-its UI at `http://127.0.0.1:6498`. It starts without any of your real devices
-and never writes your default output or input. While you have no other
-output at all (headphones unplugged, say), your desktop may use a Mixyard
-device as the default until a real one is back; Mixyard saves no default.
-Stopping it (Ctrl-C) removes everything it created. Details: [engine/README.md](engine/README.md).
+Leave this terminal running. The daemon opens `http://127.0.0.1:6498` and
+adds virtual devices to your session. Mixyard never sets your system defaults.
+If no other device is available, your desktop may temporarily select a Mixyard
+device.
+
+### First virtual mix
+
+On a fresh profile, **Chat Mic** is an empty mix feeding a virtual microphone.
+This exercise sends one application's output into it without attaching a
+microphone or speakers. Keep calls and recordings closed while testing, as
+any app listening to **Mixyard Chat Mic** can receive the mix.
+
+1. In a playback app or your desktop's per-app sound settings, select
+   **Mixyard Browser** (`mixyard_browser`) as the output for just that app.
+   The name **Browser** does not route any app automatically.
+2. In **Mixes**, find the **Chat Mic** row and the **Browser** column.
+   Click **+** where they meet. A level control appears at **0 dB**.
+   Leave **System** empty.
+3. To check the route, select **Mixyard Chat Mic** (`mixyard_chat_mic`) as
+   the input in a second app with a local input meter. Start playback and
+   keep the **Mixes** tab visible. Look for movement on the **Chat Mic** mix
+   meter and the receiving app's meter. This route has no speaker output.
+4. Click **M** in the Browser cell. Both meters should fall to silence.
+   Click **M** again to restore the send. If the meters stay flat, check the
+   playback app's output and the receiving app's input first.
+
+### Undo the test and stop
+
+Pause playback, click **×** in that cell to remove the send, and restore
+both apps' previous device selections. If you enabled **Auto start**, turn it
+off under the gear icon to prevent a launch at login. Press Ctrl-C in the daemon
+terminal or run `./target/release/mixyard stop` from `engine/pipeweaver` in
+a second terminal. Closing the browser tab leaves the daemon running.
+
+Stopping removes Mixyard's PipeWire nodes and links. The daemon keeps its
+profile (including any sends you leave in place) and logs. Restarting the
+daemon clears physical device attachments, consent and arming. See the
+[engine guide](engine/README.md#stopping-and-resetting) for storage and reset.
 
 ### Command line
 
-`mixyard` is the product command. It is built with the engine:
+The build above also produces `mixyard`. Add it to the path in a second
+terminal starting at the repository root.
 
 ```sh
 cd engine/pipeweaver
-cargo build --locked --release
 export PATH="$PWD/target/release:$PATH"
 ```
 
@@ -75,15 +106,14 @@ mixyard plan ../../examples/config.json ../../examples/inventory.json
 mixyard explain ../../examples/config.json ../../examples/inventory.json
 ```
 
-Engine commands drive the running `mixyard-daemon`:
+The example uses fictional devices. To inspect what it would change on a
+running daemon without replacing your mix, use a dry run. Missing devices
+are expected. A real `apply` replaces the desired draft and removes routes
+absent from the profile, including edits made in the web UI.
 
 ```sh
-mixyard apply --dry-run ../../examples/config.json   # what apply would change
-mixyard apply --reviewed ../../examples/config.json  # make it the desired state
-mixyard status                                       # applied vs desired, and why not
-mixyard set spotify monitor -12                      # one send, in dB
-mixyard mute mic call
-mixyard stop
+mixyard apply --dry-run ../../examples/config.json
+mixyard status
 ```
 
 [examples/config.json](examples/config.json) shows the configuration format: a
