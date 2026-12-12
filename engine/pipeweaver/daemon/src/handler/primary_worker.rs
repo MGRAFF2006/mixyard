@@ -76,8 +76,9 @@ impl PrimaryWorker {
         // from the session's current profile in memory, so it keeps the session's choices and
         // cannot bring back an older state from disk, even when saving fails.
         let mut session_profile: Option<Profile> = None;
-        // Mixyard: set when the audio engine does not report a clean stop (it, or one of its
-        // threads, panicked), so the daemon exits with an error instead of a clean shutdown.
+        // Mixyard: set when any stop of the audio engine in this session (shutdown, reset,
+        // crash or failed start) is not reported as clean (the engine, or one of its threads,
+        // panicked), so the daemon exits with an error instead of a clean shutdown.
         let mut engine_stop_failed = false;
 
         'main: loop {
@@ -144,6 +145,10 @@ impl PrimaryWorker {
             // Wait until the manager reports itself as ready
             if let Err(e) = ready_receiver.await {
                 error!("[PrimaryWorker] Pipewire Manager failed to start: {}", e);
+                // The manager has finished by now, so its stop result follows at once.
+                if !engine_stopped_cleanly(stop_receiver).await {
+                    engine_stop_failed = true;
+                }
                 continue 'main;
             }
 
@@ -198,6 +203,13 @@ impl PrimaryWorker {
                                 info!("[PrimaryWorker] Pipewire Manager stopped");
                                 let _ = self.manager_alive.send(false);
 
+                                // Mixyard: the manager sends its stop result right after this
+                                // message; keep it, so a panic here still fails the daemon's exit
+                                // (also when a shutdown arrives during the restart delay).
+                                if !engine_stopped_cleanly(stop_receiver).await {
+                                    engine_stop_failed = true;
+                                }
+
                                 // Mixyard: restart from the session's current state, and save it.
                                 if let Some(status) = &self.last_status {
                                     session_profile = Some(status.audio.profile.clone());
@@ -226,7 +238,9 @@ impl PrimaryWorker {
                         let _ = command_sender.send(ManagerMessage::Quit).await;
 
                         // Wait for the Stop message
-                        engine_stop_failed = !matches!(stop_receiver.await, Ok(true));
+                        if !engine_stopped_cleanly(stop_receiver).await {
+                            engine_stop_failed = true;
+                        }
                         break 'main;
                     }
                 }
@@ -237,7 +251,6 @@ impl PrimaryWorker {
             let _ = self.save_profile(&profile_path, &status.audio.profile);
         }
         if engine_stop_failed {
-            error!("[PrimaryWorker] The audio engine did not report a clean stop");
             bail!("the audio engine did not stop cleanly");
         }
         info!("[PrimaryWorker] Stopped");
@@ -415,6 +428,16 @@ impl PrimaryWorker {
         check_settings_path(path)?;
         write_profile(path, profile)
     }
+}
+
+/// Mixyard: waits for the audio engine's stop result. Only `true` counts as a clean stop; a
+/// `false` (one of its threads panicked) or a dropped sender (the manager panicked) does not.
+async fn engine_stopped_cleanly(stop_receiver: oneshot::Receiver<bool>) -> bool {
+    let clean = matches!(stop_receiver.await, Ok(true));
+    if !clean {
+        error!("[PrimaryWorker] The audio engine did not report a clean stop");
+    }
+    clean
 }
 
 async fn set_autostart(enabled: bool) -> Result<()> {
