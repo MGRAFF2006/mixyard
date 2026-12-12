@@ -1518,6 +1518,8 @@ def cmd_hammer(args):
                     if conn.sock is None:
                         conn.connect()
                     sent_ns = now_ns()
+                    if sent_ns >= end:  # the connection took us past the deadline
+                        return
                     conn.request("POST", "/api/command", body=body,
                                  headers={"Content-Type": "application/json"})
                     resp = conn.getresponse()
