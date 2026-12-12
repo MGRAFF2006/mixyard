@@ -125,6 +125,8 @@ hw_untouched() {
 }
 
 session_start "$CASE_OUT" || fail "PipeWire session did not start"
+# The daemon's IPC socket (session_start set XDG_RUNTIME_DIR); daemon_stop checks it is gone.
+SOCK=$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket
 fake_hw_start || fail "fake hardware did not start"
 pwh versions | tee "$CASE_OUT/versions.json"
 # Where the fake applications below play: a sink that is neither the default
@@ -213,7 +215,6 @@ check "defaults unchanged and nothing linked to the fake hardware" hw_untouched 
 
 # ------------------------------------------------------------------------------
 note "== 2. control surface: private socket, loopback-only API, Host and Origin checks"
-SOCK=$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket
 check "socket directory is 0700 and ours" test "$(stat -c '%a %u' "$(dirname "$SOCK")")" = "700 $(id -u)"
 check "socket is 0600 and ours" test "$(stat -c '%a %u %F' "$SOCK")" = "600 $(id -u) socket"
 check "client reaches the daemon over the private socket" bash -c '"$1/mixyard-client" --status > /dev/null' _ "$BIN"
