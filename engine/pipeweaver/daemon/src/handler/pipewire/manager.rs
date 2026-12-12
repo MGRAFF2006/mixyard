@@ -265,7 +265,9 @@ impl PipewireManager {
         }
     }
 
-    pub async fn run(&mut self) {
+    /// Runs the engine until it is told to stop. Mixyard: returns false if a thread it ran
+    /// panicked, so the daemon can report a failed shutdown.
+    pub async fn run(&mut self) -> bool {
         debug!("[Pipewire Runner] Starting Event Loop");
         let (send, recv) = std::sync::mpsc::channel();
         let send_sync = send.clone();
@@ -293,9 +295,7 @@ impl PipewireManager {
 
                 // Stop the receiver wrapper
                 let _ = send_sync.send(PipewireReceiver::Quit);
-                let _ = receiver.join();
-
-                return;
+                return receiver.join().is_ok();
             }
         };
 
@@ -878,8 +878,10 @@ impl PipewireManager {
         let _ = self
             .pipewire()
             .send_message(PipewireMessage::Quit(!pipewire_exited));
-        let runtime = self.pipewire.take();
-        drop(runtime);
+        let pipewire_stopped = match self.pipewire.take() {
+            Some(runtime) => runtime.stop(),
+            None => true,
+        };
 
         info!("[Manager] Stopping Message Wrapper");
 
@@ -887,11 +889,12 @@ impl PipewireManager {
         recv_async.close();
 
         let _ = send_sync.send(PipewireReceiver::Quit);
-        let _ = receiver.join();
+        let wrapper_stopped = receiver.join().is_ok();
 
         let _ = self.worker_sender.send(ManagerStopped).await;
 
         info!("[Manager] Stopped");
+        pipewire_stopped && wrapper_stopped
     }
 }
 
@@ -919,12 +922,14 @@ pub fn run_receiver_wrapper(
     info!("[MessageWrapper] Stopped");
 }
 
-pub async fn run_pipewire_manager(config: PipewireManagerConfig, stopped: oneshot::Sender<()>) {
+/// Sends `true` on `stopped` once the engine has stopped cleanly, `false` if one of its
+/// threads panicked; a panic here drops `stopped` without sending.
+pub async fn run_pipewire_manager(config: PipewireManagerConfig, stopped: oneshot::Sender<bool>) {
     let mut manager = PipewireManager::new(config);
-    manager.run().await;
+    let clean = manager.run().await;
 
     drop(manager);
-    let _ = stopped.send(());
+    let _ = stopped.send(clean);
 }
 
 pub(crate) struct PipewireManagerConfig {

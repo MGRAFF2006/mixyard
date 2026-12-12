@@ -80,8 +80,8 @@ impl PrimaryWorker {
         // further one twice as long up to 64 s, so a lasting fault does not rebuild the graph
         // every 2 s.
         let mut failed_starts: u32 = 0;
-        // Mixyard: set when the audio engine ends without acknowledging the stop (it panicked),
-        // so the daemon exits with an error instead of reporting a clean shutdown.
+        // Mixyard: set when the audio engine does not report a clean stop (it, or one of its
+        // threads, panicked), so the daemon exits with an error instead of a clean shutdown.
         let mut engine_stop_failed = false;
 
         'main: loop {
@@ -233,7 +233,7 @@ impl PrimaryWorker {
                         let _ = command_sender.send(ManagerMessage::Quit).await;
 
                         // Wait for the Stop message
-                        engine_stop_failed = stop_receiver.await.is_err();
+                        engine_stop_failed = !matches!(stop_receiver.await, Ok(true));
                         break 'main;
                     }
                 }
@@ -244,7 +244,7 @@ impl PrimaryWorker {
             let _ = self.save_profile(&profile_path, &status.audio.profile);
         }
         if engine_stop_failed {
-            error!("[PrimaryWorker] The audio engine ended without acknowledging the stop");
+            error!("[PrimaryWorker] The audio engine did not report a clean stop");
             bail!("the audio engine did not stop cleanly");
         }
         info!("[PrimaryWorker] Stopped");
