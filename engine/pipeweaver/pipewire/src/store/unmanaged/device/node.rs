@@ -40,6 +40,8 @@ impl Store {
         }
 
         self.unmanaged_device_nodes.remove(&id);
+        // Mixyard (#193): a device that went away no longer holds the engine's start up.
+        self.initial_device_settled(id);
         // Mixyard: PipeWire reuses ids; a new node must not inherit this one's unmute.
         self.pending_unmutes.remove(&id);
         for client in self.unmanaged_devices.values_mut() {
@@ -224,6 +226,7 @@ impl Store {
         let _ = self
             .callback_tx
             .send(PipewireReceiver::DeviceAdded(device_node));
+        self.initial_device_settled(id);
     }
 
     pub fn unmanaged_node_set_volume(&mut self, id: u32, volume: u8) -> anyhow::Result<()> {

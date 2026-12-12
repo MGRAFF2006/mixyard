@@ -40,6 +40,11 @@ use ulid::Ulid;
 
 type StdRecv = std::sync::mpsc::Receiver<PipewireReceiver>;
 
+/// Mixyard (#193): how long the engine waits, once its profile is loaded, for the devices
+/// that existed when it connected before it reports ready anyway. A device is reported about a
+/// second after the engine connects; one that never completes must not hold the start up.
+const INITIAL_DEVICES_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// Resolves only when the Pipewire thread has flagged that it exited.
 async fn wait_for_exit(exit: &mut watch::Receiver<bool>) {
     let res = exit.wait_for(|exited| *exited).await.map(|_| ());
@@ -301,6 +306,13 @@ impl PipewireManager {
         }
     }
 
+    /// Lets the primary worker know the engine is ready (once).
+    fn report_ready(&mut self) {
+        if let Some(ready) = self.ready_sender.take() {
+            let _ = ready.send(());
+        }
+    }
+
     /// Runs the engine until it is told to stop. Mixyard: reports how it stopped (unclean if a
     /// thread it ran panicked), so the daemon can report a failed shutdown.
     pub async fn run(&mut self) -> PipewireStop {
@@ -343,6 +355,13 @@ impl PipewireManager {
 
         // Hold until we receive a clock value
         let mut loaded_profile = false;
+
+        // Mixyard (#193): the engine reports ready once its profile is loaded and every device
+        // that existed when it connected is in its device list; until then a device that is
+        // plugged in would read as missing. `INITIAL_DEVICES_TIMEOUT` bounds the wait.
+        let mut initial_devices_reported = false;
+        let mut ready_waiting = false;
+        let mut ready_deadline = Box::pin(sleep(INITIAL_DEVICES_TIMEOUT));
 
         // Wait 1 second to process volume inputs from Pipewire
         let mut initial_ready = false;
@@ -444,12 +463,16 @@ impl PipewireManager {
                                 break;
                             }
 
-                            // Let the primary worker know we're ready
-                            let _ = self
-                                .ready_sender
-                                .take()
-                                .expect("Ready Sender Missing")
-                                .send(());
+                            // Let the primary worker know we're ready, once the devices are in.
+                            if initial_devices_reported {
+                                self.report_ready();
+                            } else {
+                                debug!("Profile loaded, waiting for the devices present at the start");
+                                ready_waiting = true;
+                                ready_deadline
+                                    .as_mut()
+                                    .reset(tokio::time::Instant::now() + INITIAL_DEVICES_TIMEOUT);
+                            }
                             continue;
                         }
                     } else if !loaded_profile {
@@ -467,6 +490,15 @@ impl PipewireManager {
 
                         PipewireReceiver::AnnouncedClock(_) => {
                             warn!("This shouldn't happen twice!");
+                        }
+
+                        PipewireReceiver::InitialDevicesReported => {
+                            initial_devices_reported = true;
+                            if ready_waiting {
+                                debug!("Devices present at the start are reported");
+                                ready_waiting = false;
+                                self.report_ready();
+                            }
                         }
 
                         PipewireReceiver::DefaultChanged(class, target) => {
@@ -935,6 +967,14 @@ impl PipewireManager {
                             break;
                         }
                     }
+                }
+                _ = ready_deadline.as_mut(), if ready_waiting => {
+                    warn!(
+                        "Not every device present at the start was reported within {:?}; reporting ready",
+                        INITIAL_DEVICES_TIMEOUT
+                    );
+                    ready_waiting = false;
+                    self.report_ready();
                 }
                 _ = Pin::as_mut(&mut initial_ready_timer), if !initial_ready => {
                     debug!("Activating Pipewire Volume Manager");

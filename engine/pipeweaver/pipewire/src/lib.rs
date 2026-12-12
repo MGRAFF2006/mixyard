@@ -162,6 +162,9 @@ pub enum PipewireReceiver {
     DeviceVolumeChanged(u32, u8),
     DeviceMuteChanged(u32, bool),
     DeviceRemoved(u32),
+    /// Mixyard (#193): every device that existed when the engine connected is reported
+    /// (sent once per connection).
+    InitialDevicesReported,
 
     ApplicationAdded(ApplicationNode),
     ApplicationTargetChanged(u32, Option<NodeTarget>),

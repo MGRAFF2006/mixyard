@@ -8,7 +8,8 @@
 #   --rate HZ      graph rate (default 48000)
 #   --matrix-only  only the mix matrix and real-time cases (3-8, 17), e.g. at a second graph rate
 #
-# Order: 1, 2, 3-8 (matrix.sh), 12-15 (consent.sh), 17 (rt.sh), 9, 10, 11, 16 (cli.sh).
+# Order: 1, 2, 3-8 (matrix.sh), 12-15 (consent.sh), 17 (rt.sh), 9, 10, 11, 16 (cli.sh);
+# 18 is checked at the daemon starts of cases 1 and 10.
 #
 # Runs in a private PipeWire session with fake hardware (session.sh), never in
 # the caller's audio session. The oracles are independent of the daemon: tone
@@ -116,13 +117,21 @@ daemon_start() {
     "$BIN/mixyard-daemon" --background > "$DAEMON_LOG" 2>&1 &
   DAEMON_PID=$!
   DAEMON_AUDIT_PID=$DAEMON_PID
-  local _
-  for _ in $(seq 150); do
-    curl -sf -o /dev/null "$API/api/get-devices" && break
+  # Case 18 (#193): the device list at the moment `mixyard status` first reports the daemon
+  # running (what `scripts/preview.sh install` waits for), read at once. An empty store, as
+  # the script uses, keeps the answer independent of any profile.
+  local _ store status ready=0
+  store=$(mktemp -d)
+  for _ in $(seq 1500); do
+    if status=$("$BIN/mixyard" status --store "$store" 2> /dev/null) && [[ $status == *'"running": true'* ]]; then
+      status_json > "$CASE_OUT/ready-$1.devices.json" && ready=1
+      break
+    fi
     kill -0 "$DAEMON_PID" 2> /dev/null || fail "daemon exited during start: $(tail -5 "$CASE_OUT/daemon-$1.log")"
-    sleep 0.2
+    sleep 0.02
   done
-  curl -sf -o /dev/null "$API/api/get-devices" || fail "daemon API did not come up"
+  rm -rf "$store"
+  [ $ready = 1 ] || fail "mixyard status did not report the daemon running"
   for node in mixyard_system mixyard_browser mixyard_chat_mic; do
     wait_node "$node" > /dev/null || fail "$node did not appear"
   done
@@ -151,6 +160,19 @@ daemon_stop() {
   check "daemon removed its IPC socket after SIGTERM ($1)" test ! -e "$SOCK"
   check "daemon logged no panic ($1)" sh -c 'grep -q "panicked at" "$1"; [ "$?" -eq 1 ]' _ "$DAEMON_LOG"
   check "no allocation, lock wait, wake or sleep on a PipeWire data thread ($1)" rt_audit_check "$1"
+}
+
+# listed_at_ready LABEL NAME...: the device list daemon_start LABEL read as soon as the daemon
+# reported itself running holds every NAME as a usable device (case 18, #193).
+listed_at_ready() {
+  python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))["audio"]["devices"]
+names = {x["name"] for side in ("Source", "Target") for x in d[side] if x["is_usable"]}
+missing = [n for n in sys.argv[2:] if n not in names]
+if missing:
+    print(f"not listed when the daemon reported running: {missing}; listed: {sorted(names)}", file=sys.stderr)
+    sys.exit(1)' "$CASE_OUT/ready-$1.devices.json" "${@:2}"
 }
 
 hw_untouched() {
@@ -212,6 +234,9 @@ note "== 1. first start: Mixyard identity, no real devices, defaults untouched"
 fake_app firefox Firefox
 FIREFOX_PID=$!
 daemon_start first
+note "== 18. devices at start: listed once the daemon reports running (also after case 10's restart)"
+check "the fake hardware is listed as soon as the daemon reports running (#193)" \
+  listed_at_ready first ci_hw_sink ci_hw_source
 fake_app chromium Chromium
 CHROMIUM_PID=$!
 sleep 1
@@ -533,6 +558,8 @@ check "the profile holds the seeded assignment before the restart" python3 -c '
 import json, sys
 sys.exit(not json.load(open(sys.argv[1]))["application_mapping"]["Source"].get("firefox"))' "$PROFILE_FILE"
 daemon_start restart
+check "the fake hardware is listed as soon as the restarted daemon reports running (#193)" \
+  listed_at_ready restart ci_hw_sink ci_hw_source
 for n in mixyard_alpha mixyard_mon; do wait_node "$n" > /dev/null || fail "$n not restored"; done
 status_json > "$CASE_OUT/restart.status.json"
 # The profile on disk must already be cleaned, so that no later reload in
