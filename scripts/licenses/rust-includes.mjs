@@ -9,8 +9,9 @@
 //   UNSUPPORTED FILE       an argument that is not a plain string literal, or a macro
 //                          renamed with `as`, which the check cannot follow
 // Comments are removed by a small lexer that knows Rust's nested block comments,
-// strings, raw strings and character literals, so a doc example does not count and a
-// comment cannot hide an invocation.
+// strings, raw strings, character literals and a leading shebang line, so a doc
+// example does not count and an ordinary comment cannot hide an invocation. It is not
+// a full Rust lexer: source written to evade it can (a compiler-based check is #199).
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 
