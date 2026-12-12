@@ -17,16 +17,23 @@ No release has been published yet.
 You need Linux on x86_64 with PipeWire 1.0.5 or newer and WirePlumber as the
 session manager, which is the default on current GNOME and KDE desktops.
 
-| Distribution | PipeWire | WirePlumber | State |
+| Distribution | PipeWire | WirePlumber | Checked |
 | --- | --- | --- | --- |
-| Ubuntu 24.04 LTS | 1.0.5 | 0.4 | DISTRO_UBUNTU |
-| Debian 13 (trixie) | 1.4 | 0.5 | DISTRO_DEBIAN |
-| Fedora DISTRO_FEDORA_VERSION | DISTRO_FEDORA_PW | 0.5 | DISTRO_FEDORA |
+| Ubuntu 24.04 LTS | 1.0.5 | 0.4.17 | Guide followed; desktop-style systemd user session |
+| Debian 13 (trixie) | 1.4.2 | 0.5.8 | Guide followed; headless session in a container |
+| Fedora 45 | 1.6.12 | 0.5.19 | Guide followed; headless session in a container |
 
 Other distributions with PipeWire 1.0.5 or newer and WirePlumber should work
 but are unverified. PulseAudio-only and JACK-only systems are not supported.
-"Verified" means this guide was followed step by step on a fresh machine with
-a headless PipeWire session; see [Known limitations](#known-limitations).
+"Guide followed" means the commands in this guide were run in order on a
+fresh machine without sound hardware: installing the build tools, the build,
+the daemon, the first setup with fake devices standing in for a microphone
+and headphones (the audio measured at the expected levels), and stopping. On
+Ubuntu that ran in the user's own systemd PipeWire session, with the service,
+the restart, troubleshooting cases and uninstalling as well; on Debian and
+Fedora in a headless session in a container, which has no systemd service.
+No real desktop or sound card has been used yet; see
+[Known limitations](#known-limitations).
 
 ## 1. Install the build tools
 
@@ -51,7 +58,8 @@ Open a new terminal (so `cargo` and `nvm` are on your `PATH`), then:
 nvm install 24
 ```
 
-**Debian 13.** Debian's Node.js (20.19) is new enough; Rust comes from rustup:
+**Debian 13.** Debian's Node.js (20.19) is new enough; its Rust (1.85) is
+not, so Rust comes from rustup:
 
 ```sh
 sudo apt update
@@ -59,7 +67,7 @@ sudo apt install build-essential clang pkg-config libpipewire-0.3-dev git curl n
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 ```
 
-**Fedora:**
+**Fedora** (45 checked; its Node.js is 22):
 
 ```sh
 sudo dnf install gcc clang pkgconf-pkg-config pipewire-devel git nodejs npm
@@ -295,11 +303,12 @@ real device wins again as soon as it returns.
   Stopping removes every device and link Mixyard created; applications that
   played into a Mixyard device move to your default output.
 - **Uninstall**: `scripts/preview.sh uninstall` stops the daemon, removes the
-  service and the binaries in `~/.local/bin`, and keeps your settings,
-  profiles and logs. `scripts/preview.sh uninstall --purge` deletes those
-  too: `~/.config/mixyard-daemon`, `~/.local/share/mixyard-daemon` (logs),
-  `~/.local/share/mixyard` (profiles), Mixyard's runtime directory and the
-  autostart entry the UI can create. Nothing else is touched. The build stays
+  service, the binaries in `~/.local/bin` and the login autostart entry that
+  the UI's settings can create (`~/.config/autostart/io.mixyard.daemon.desktop`),
+  and keeps your settings, profiles and logs. `scripts/preview.sh uninstall
+  --purge` deletes those too: `~/.config/mixyard-daemon`,
+  `~/.local/share/mixyard-daemon` (logs), `~/.local/share/mixyard` (profiles)
+  and Mixyard's runtime directory. Nothing else is touched. The build stays
   in the checkout; `cargo clean` in `engine/pipeweaver` removes it.
 
 WirePlumber may still remember choices you made for Mixyard devices (an
@@ -327,9 +336,9 @@ means nothing listens on the daemon's socket
 crashed and left the socket file behind. That stale file does no harm; the
 next `mixyard-daemon` start removes it by itself, so start the daemon again
 (the service restarts after a crash on its own). `unreachable` means the
-daemon answered too late or not properly: it is starting or resetting its
-audio engine, so wait a few seconds and ask again. If it stays so, check
-`pgrep -a mixyard-daemon` and the log.
+daemon runs but its audio engine is not up: it is starting or resetting, so
+wait a few seconds and ask again, or PipeWire is not running (previous item). If
+it stays so, check `pgrep -a mixyard-daemon` and the log.
 
 **A second `mixyard-daemon` exits at once.** One already runs; the second asks
 it to open its UI and exits. Use `mixyard stop` first.
@@ -344,7 +353,10 @@ with `wpctl inspect` (some USB devices change their name on another port).
 `not-attached`: the device was not there when you ran `apply` (`apply` lists
 it under `blocked`). Mixyard does not attach a device that appears later by
 itself: plug it in and run `mixyard apply --reviewed` again (without a file it
-re-applies your profile).
+re-applies your profile). Once in testing, a daemon that had just started
+listed a device that was plugged in as `missing` until it was restarted; if
+that happens, run `systemctl --user restart mixyard-daemon` (or stop and start
+it) and apply again.
 
 **You hear nothing.** Check `mixyard status`: devices must be `active` (grant
 consent, arm outputs), and the application must play into a Mixyard input

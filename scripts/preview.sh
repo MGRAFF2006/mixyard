@@ -6,7 +6,8 @@
 #   scripts/preview.sh run                build, then run the daemon in this terminal (Ctrl-C stops it)
 #   scripts/preview.sh install            build, copy the binaries to ~/.local/bin and start a
 #                                         systemd user service that starts with your session
-#   scripts/preview.sh uninstall          stop and remove the service and the binaries in ~/.local/bin
+#   scripts/preview.sh uninstall          stop Mixyard; remove the service, the binaries in
+#                                         ~/.local/bin and the login autostart entry
 #   scripts/preview.sh uninstall --purge  also delete Mixyard's settings, profiles and logs
 #
 # Guide: docs/install-linux.md. Nothing here needs root, and nothing touches your
@@ -154,9 +155,12 @@ cmd_build() {
   say "Built: ${BINARIES[*]} in $BUILD_DIR"
 }
 
-# daemon_running MIXYARD_BIN: the daemon answers on its local socket.
+# daemon_running MIXYARD_BIN: the daemon answers on its local socket. The output is
+# read whole: `grep -q` on a pipe would close it early and fail `mixyard` (pipefail).
 daemon_running() {
-  "$1" status --store "$(mktemp -d)" 2> /dev/null | grep -q '"running": *true'
+  local status
+  status=$("$1" status 2> /dev/null) || return 1
+  [[ $status == *'"running": true'* ]]
 }
 
 port_in_use() {
@@ -256,36 +260,45 @@ cmd_uninstall() {
   if [ -n "$mixyard" ] && daemon_running "$mixyard"; then
     "$mixyard" stop > /dev/null && say "Stopped the running Mixyard daemon"
   fi
-  for bin in "${BINARIES[@]}"; do
-    if [ -e "$INSTALL_DIR/$bin" ]; then
-      rm -f "$INSTALL_DIR/$bin"
-      say "Removed $INSTALL_DIR/$bin"
+  # `mixyard stop` returns once the socket is gone; the daemon may still be saving its
+  # profile then, which would recreate a directory that --purge deletes.
+  local _
+  for _ in $(seq 80); do
+    pgrep -u "$(id -u)" -x mixyard-daemon > /dev/null 2>&1 || break
+    sleep 0.5
+  done
+  # Everything that starts Mixyard goes: the binaries, and the login autostart entry
+  # that the UI's "start on login" setting writes.
+  local path
+  for path in "$INSTALL_DIR/mixyard-daemon" "$INSTALL_DIR/mixyard" "$INSTALL_DIR/mixyard-client" \
+    "$CONFIG_HOME/autostart/io.mixyard.daemon.desktop" "$CONFIG_HOME/autostart/io.mixyard.daemon.mixyard.desktop"; do
+    if [ -e "$path" ]; then
+      rm -f -- "$path"
+      say "Removed $path"
     fi
   done
 
   # Mixyard's own directories only: the daemon's settings and profile, its logs, the
-  # mixyard profile store, the runtime directory and the autostart entry the UI can write.
+  # mixyard profile store and the runtime directory.
   local dirs=("$CONFIG_HOME/mixyard-daemon" "$DATA_HOME/mixyard-daemon" "$DATA_HOME/mixyard")
   [ -n "${XDG_RUNTIME_DIR:-}" ] && dirs+=("$XDG_RUNTIME_DIR/mixyard-daemon")
-  local files=("$CONFIG_HOME/autostart/io.mixyard.daemon.desktop" "$CONFIG_HOME/autostart/io.mixyard.daemon.mixyard.desktop")
-  local path
   if [ $purge = 1 ]; then
-    for path in "${dirs[@]}" "${files[@]}"; do
+    for path in "${dirs[@]}"; do
       if [ -e "$path" ]; then
         rm -rf -- "$path"
         say "Deleted $path"
       fi
     done
   else
-    for path in "${dirs[@]}" "${files[@]}"; do
-      [ -e "$path" ] && say "Kept $path"
+    for path in "${dirs[@]}"; do
+      if [ -e "$path" ]; then say "Kept $path"; fi
     done
     say "Settings, profiles and logs are kept. 'scripts/preview.sh uninstall --purge' deletes them."
   fi
   say "The build in $ENGINE/target stays; 'cargo clean' in $ENGINE removes it."
 }
 
-usage() { sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 case "${1:-}" in
   check) cmd_check ;;
