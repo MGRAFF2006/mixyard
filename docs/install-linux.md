@@ -19,9 +19,9 @@ session manager, which is the default on current GNOME and KDE desktops.
 
 | Distribution | PipeWire | WirePlumber | Checked |
 | --- | --- | --- | --- |
-| Ubuntu 24.04 LTS | 1.0.5 | 0.4.17 | Guide followed; desktop-style systemd user session |
-| Debian 13 (trixie) | 1.4.2 | 0.5.8 | Guide followed; headless session in a container |
-| Fedora 45 | 1.6.12 | 0.5.19 | Guide followed; headless session in a container |
+| Ubuntu 24.04 LTS | 1.0.5 | 0.4.17 | Guide followed; systemd user session on a VM (no desktop) |
+| Debian 13 (trixie) | 1.4.2 | 0.5.8 | Guide followed; headless session in a container, no service |
+| Fedora 45 | 1.6.12 | 0.5.19 | Guide followed; headless session in a container, no service |
 
 Other distributions with PipeWire 1.0.5 or newer and WirePlumber should work
 but are unverified. PulseAudio-only and JACK-only systems are not supported.
@@ -94,7 +94,8 @@ and confirms that a PipeWire session with WirePlumber answers. It prints
 
 Choose one:
 
-**In a terminal** (stops when you close it):
+**In a terminal** (Ctrl-C stops it; closing the terminal kills it without
+cleaning up, so stop it first):
 
 ```sh
 scripts/preview.sh run
@@ -240,10 +241,11 @@ mixyard unmute headphones
 ```
 
 Each command changes the running engine and saves the change in your profile
-store, so the next `mixyard apply` (without a file) re-applies the same
-state. If you change something in the web UI, `mixyard status` lists it under
-`differences`, and the next `apply` undoes it. Every command is described in
-the [CLI guide](cli.md).
+store, so the next `mixyard apply --reviewed` (without a file) re-applies the
+same state. If you change something in the web UI, `mixyard status` lists it
+under `differences`, and the next `apply` undoes it; until then `set`, `mute`
+and `unmute` change nothing and exit 6 (`engine-differs`). Every command is
+described in the [CLI guide](cli.md).
 
 ### Take the microphone back
 
@@ -319,8 +321,9 @@ if the default looks wrong.
   (logs), `~/.local/share/mixyard/profiles` and Mixyard's runtime directory.
   Nothing else is touched. The paths follow `XDG_CONFIG_HOME` and
   `XDG_DATA_HOME` when you set them; set them the same in your shell and your
-  desktop session. The build stays in the checkout; `cargo clean` in
-  `engine/pipeweaver` removes it.
+  desktop session. The build stays in the checkout: `engine/pipeweaver/target`
+  (`cargo clean` in `engine/pipeweaver` removes it), `engine/pipeweaver/web/node_modules`
+  and `engine/pipeweaver/daemon/web-content`.
 
 WirePlumber may still remember choices you made for Mixyard devices (an
 application you pointed at Mixyard music, say); with the devices gone it uses
@@ -359,6 +362,11 @@ it to open its UI and exits. Use `mixyard stop` first.
 **`apply` exits 3 with `review-required`.** The profile routes a microphone
 or feeds a recording input; look at `mixyard apply --dry-run` and add
 `--reviewed`.
+
+**`set`, `mute` or `unmute` exits 6 with `engine-differs`.** The engine no
+longer matches your profile, usually after a change in the web UI. `mixyard
+status` lists the `differences`; `mixyard apply --reviewed` puts your profile
+back, then run the command again.
 
 **A device is `missing` or `not-attached` in `mixyard status`.** `missing`
 (listed under `blocked` as `missing-device`): PipeWire has no node with the

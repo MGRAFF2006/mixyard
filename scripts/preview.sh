@@ -266,6 +266,9 @@ $UNIT_MARK; 'scripts/preview.sh uninstall' removes it.
 Description=Mixyard audio routing daemon (Linux preview)
 Documentation=https://github.com/MGRAFF2006/mixyard/blob/main/docs/install-linux.md
 After=pipewire.service wireplumber.service
+# A daemon that keeps failing at start stops being restarted after 5 tries.
+StartLimitIntervalSec=120
+StartLimitBurst=5
 
 [Service]
 ExecStart="$INSTALL_DIR/mixyard-daemon" --background
@@ -364,7 +367,7 @@ cmd_uninstall() {
     done
     say "Settings, profiles and logs are kept. 'scripts/preview.sh uninstall --purge' deletes them."
   fi
-  say "The build in $ENGINE/target stays; 'cargo clean' in $ENGINE removes it."
+  say "The build stays: $ENGINE/target ('cargo clean' there removes it), $ENGINE/web/node_modules and $ENGINE/daemon/web-content."
 }
 
 usage() { sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }

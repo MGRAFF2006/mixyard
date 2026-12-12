@@ -49,8 +49,10 @@ No release has been published yet, so Mixyard currently runs from source.
 ### Linux audio engine
 
 Needs PipeWire 1.0.5 or newer with WirePlumber, Rust 1.95 or newer,
-`libpipewire-0.3-dev`, `clang`, `pkg-config` and Node.js 24 with npm. The
-[install guide](docs/install-linux.md) has the packages per distribution.
+`libpipewire-0.3-dev`, `clang`, `pkg-config` and Node.js 20.19+ or 22.12+
+(24 recommended) with npm. The [install guide](docs/install-linux.md) has the
+packages per distribution and `scripts/preview.sh`, which does the steps below
+for you.
 
 ```sh
 cd engine/pipeweaver

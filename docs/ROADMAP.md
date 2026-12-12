@@ -140,7 +140,8 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       profiles and logs only with `--purge`), and the
       [install guide](install-linux.md) walks through a first setup with
       consent and arming. The guide was followed on fresh Ubuntu 24.04
-      (systemd PipeWire 1.0.5 session, with the service), Debian 13 and
+      (systemd user session with PipeWire 1.0.5 on a VM without a desktop,
+      with the service), Debian 13 and
       Fedora 45 machines (headless sessions in containers) with fake devices,
       from a copied source tree, the audio checked with the suite's oracle.
       Not yet run on a real desktop or with real devices.
