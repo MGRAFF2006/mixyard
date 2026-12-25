@@ -33,7 +33,7 @@ control API.
 | `mute`/`unmute OUTPUT` | Mutes one output |
 | `consent grant\|revoke DEVICE` | Lets the engine capture a microphone, or stops it |
 | `arm`/`disarm DEVICE` | Lets an output device play, or stops it |
-| `stop` | Stops the daemon as SIGTERM does and waits until its process has ended: its devices are gone and a new daemon can start. (Where the kernel does not identify the process, such as a daemon in another container, it waits only for the socket to go and reports `stopped: null`.) A daemon that ended without a clean stop gives `stop-failed` |
+| `stop` | Stops the daemon as SIGTERM does and waits until its process has ended: its devices are gone and a new daemon can start. (A daemon from before 2026-12-25 does not tell when it has ended: `stopped` is `null` then.) A daemon that ended without a clean stop gives `stop-failed` |
 
 `apply`, `status`, `set`, `mute` and `unmute` take `--store DIRECTORY` for the
 profile store (default: the per-user store). `DEVICE` is a PipeWire node id or
@@ -100,8 +100,8 @@ next to the profile store (`~/.local/share/mixyard/profiles-replaced`) and
 reports the path as `replacedLayoutSavedAs` (otherwise `null`). To go back to
 it, stop the daemon, copy that file over
 `~/.config/mixyard-daemon/mixyard-profile.json` and start the daemon; real
-devices then need attaching again. If the file cannot be written, nothing is
-removed. A change made in the web UI while `apply` runs may be in neither the
+devices then need attaching again. If the file cannot be written, the engine
+is not changed. A change made in the web UI while `apply` runs may be in neither the
 file nor the engine. Mixyard never deletes these files, except on
 `scripts/preview.sh uninstall --purge`; delete old ones as you like.
 

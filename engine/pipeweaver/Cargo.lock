@@ -1802,7 +1802,6 @@ name = "mixyard-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "libc",
  "mixyard",
  "mixyard-engine-ipc",
  "mixyard-engine-profile",

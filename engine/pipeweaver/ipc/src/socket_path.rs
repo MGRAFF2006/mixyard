@@ -22,9 +22,10 @@ pub const SOCKET_DIR_NAME: &str = "mixyard-daemon";
 /// Socket file name inside [`SOCKET_DIR_NAME`].
 pub const SOCKET_FILE_NAME: &str = "daemon.socket";
 
-/// Next to the socket: why the last daemon that did not stop cleanly failed. `mixyard stop` reads
-/// it once the daemon's process has ended; the next daemon removes it as it starts.
-pub const STOP_ERROR: &str = "stop-error";
+/// Next to the socket, made anew by every daemon before it binds the socket. The daemon holds an
+/// exclusive lock on it until its process has ended, and writes why into it if it cannot stop
+/// cleanly. Whoever has the file open keeps the one of that daemon.
+pub const DAEMON_LOCK: &str = "daemon.lock";
 
 /// The socket path for this user, from `$XDG_RUNTIME_DIR`, after checking that the runtime
 /// directory is private to this user.

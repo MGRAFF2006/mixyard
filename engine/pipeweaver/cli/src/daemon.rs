@@ -8,8 +8,10 @@ use pipeweaver_ipc::clients::ipc::IPCClient;
 use pipeweaver_ipc::commands::{
     APICommand, DaemonCommand, DaemonRequest, DaemonResponse, DaemonStatus, PWCommandResponse,
 };
-use std::io::ErrorKind;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use pipeweaver_ipc::socket_path::{DAEMON_LOCK, socket_path};
+use std::fs::File;
+use std::io::{ErrorKind, Read};
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::runtime::Runtime;
@@ -51,8 +53,7 @@ pub struct Engine {
 
 impl Engine {
     pub fn connect() -> Result<Self, Unavailable> {
-        let socket = pipeweaver_ipc::socket_path::socket_path()
-            .map_err(|e| Unavailable::Unreachable(format!("{e:#}")))?;
+        let socket = socket_path().map_err(|e| Unavailable::Unreachable(format!("{e:#}")))?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -169,13 +170,6 @@ impl Engine {
         Ok(file)
     }
 
-    /// The daemon's process, or `None` when the kernel does not say (a daemon in another PID
-    /// namespace, or no pidfd support).
-    pub fn process(&self) -> Option<DaemonProcess> {
-        let pid = self.client.peer_pid.filter(|&pid| pid > 0)?;
-        DaemonProcess::open(pid)
-    }
-
     /// Ask the daemon to stop. It may close the connection before it answers, so an `Err` does
     /// not mean it keeps running: the caller checks whether it went away.
     pub fn stop(&mut self) -> anyhow::Result<()> {
@@ -187,38 +181,40 @@ impl Engine {
     }
 }
 
-/// The daemon's process. Its socket goes as soon as it starts to stop; its devices are gone, and
-/// another daemon can start, only once the process has ended (#180).
-pub struct DaemonProcess {
-    pid: i32,
-    fd: OwnedFd,
+/// The file the running daemon keeps locked until its process ends ([`DAEMON_LOCK`]). Its socket
+/// goes as soon as it starts to stop; its devices are gone, and another daemon can start, only
+/// once the process has ended (#180).
+pub struct DaemonLock {
+    file: File,
+    path: PathBuf,
 }
 
-impl DaemonProcess {
-    /// From here on a reused process id cannot be mistaken for this process.
-    fn open(pid: i32) -> Option<Self> {
-        // SAFETY: pidfd_open takes a process id and flags and touches no memory.
-        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-        // SAFETY: a non-negative result is a new descriptor nothing else owns.
-        (fd >= 0).then(|| Self {
-            pid,
-            fd: unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) },
-        })
+impl DaemonLock {
+    /// The lock of the newest daemon, running or not; `None` if there is none (no daemon yet, or
+    /// one from before this file).
+    pub fn newest() -> Option<Self> {
+        let path = socket_path().ok()?.with_file_name(DAEMON_LOCK);
+        let file = File::open(&path).ok()?;
+        Some(Self { file, path })
     }
 
-    /// Whether this process still runs and is the one `engine` is connected to.
-    pub fn serves(&self, engine: &Engine) -> bool {
-        engine.client.peer_pid == Some(self.pid) && !self.ended()
+    /// Whether no other daemon has started since.
+    pub fn is_newest(&self) -> bool {
+        match (self.file.metadata(), std::fs::metadata(&self.path)) {
+            (Ok(own), Ok(newest)) => (own.dev(), own.ino()) == (newest.dev(), newest.ino()),
+            _ => false,
+        }
     }
 
-    /// Whether the process has ended.
+    /// Whether the daemon's process has ended.
     pub fn ended(&self) -> bool {
-        let mut poll = libc::pollfd {
-            fd: self.fd.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: `poll` is one valid pollfd and outlives the call, which does not wait.
-        unsafe { libc::poll(&mut poll, 1, 0) > 0 && poll.revents & libc::POLLIN != 0 }
+        self.file.try_lock_shared().is_ok()
+    }
+
+    /// Why the daemon could not stop cleanly, once it has ended.
+    pub fn failure(&mut self) -> Option<String> {
+        let mut reason = String::new();
+        self.file.read_to_string(&mut reason).ok()?;
+        (!reason.is_empty()).then_some(reason)
     }
 }
