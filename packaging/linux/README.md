@@ -32,9 +32,11 @@ cp -i starter.json ~/my-profile.json
 ```
 
 This checks your system, copies the three programs to `~/.local/bin` and starts
-the daemon as a service of your user, which also starts with your next login.
-It needs no root and changes nothing in PipeWire's configuration. To update,
-run it again from the directory of a newer archive.
+the daemon as a service of your user, which from then on starts with your login
+("start on login" in the UI's settings turns that off). It needs no root and
+changes nothing in PipeWire's configuration. To update, run it again from the
+directory of a newer archive; if the new daemon does not come up, the old
+programs return.
 
 To only try Mixyard, use `./install.sh run` instead: the daemon runs in this
 terminal until Ctrl-C, or until you close it, and nothing is installed.

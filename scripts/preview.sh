@@ -406,9 +406,10 @@ cmd_run() {
   exec "$BUILD_DIR/mixyard-daemon" --background
 }
 
-# is_program PATH: a program of Mixyard's, and not, say, a script of the user's with its name.
+# is_program PATH: a program of Mixyard's, and not one of the user's with its name. The names of
+# the engine's crates are in each of the three.
 is_program() {
-  [ -f "$1" ] && [ ! -L "$1" ] && [ "$(head -c 4 -- "$1" | tr -d '\0')" = $'\x7fELF' ] && grep -q mixyard -- "$1"
+  [ -f "$1" ] && [ ! -L "$1" ] && [ "$(head -c 4 -- "$1" | tr -d '\0')" = $'\x7fELF' ] && grep -q mixyard_engine_ -- "$1"
 }
 
 # service_up: the daemon answers with its engine up, and the service's process is this user's only
@@ -423,10 +424,36 @@ service_up() {
 wait_for_service() {
   local _
   for _ in $(seq 60); do
-    service_up && return
+    service_up && return 0 # with the number: end_install calls this from a trap
     sleep 0.5
   done
   return 1
+}
+
+# activate DIR: put the programs in DIR in place of the installed ones and start the service.
+activate() {
+  local bin
+  for bin in "${BINARIES[@]}"; do
+    [ ! -e "$1/$bin" ] || mv -f -- "$1/$bin" "$INSTALL_DIR/$bin" || return 1
+  done
+  systemctl --user reset-failed "$UNIT_NAME" 2> /dev/null || true
+  systemctl --user restart "$UNIT_NAME" && wait_for_service
+}
+
+# end_install: at the script's end, also after an error or Ctrl-C. An update that did not get to
+# a daemon that answers is undone.
+STAGE=""
+ACTIVATING=0
+end_install() {
+  if [ $ACTIVATING = 1 ] && [ -e "$STAGE/old/mixyard-daemon" ]; then
+    say "Going back to the programs before the update..." >&2
+    if activate "$STAGE/old"; then
+      say "They run again." >&2
+    else
+      say "They are back in $INSTALL_DIR, but the service does not come up with them either." >&2
+    fi
+  fi
+  rm -rf -- "$STAGE"
 }
 
 cmd_install() {
@@ -461,16 +488,14 @@ cmd_install() {
   local enable=1
   if [ -f "$unit" ] && ! systemctl --user is-enabled --quiet "$UNIT_NAME"; then enable=0; fi
 
+  # Everything is ready before the first program is replaced.
   mkdir -p "$INSTALL_DIR" "${unit%/*}"
-  # All of the new programs are there before the first old one goes, which is kept until the new
-  # daemon answers.
+  STAGE=$(mktemp -d "$INSTALL_DIR/.mixyard.XXXXXX")
+  trap end_install EXIT
+  mkdir "$STAGE/old"
   for bin in "${BINARIES[@]}"; do
-    install -m 0755 "$BUILD_DIR/$bin" "$INSTALL_DIR/.$bin.new"
-  done
-  for bin in "${BINARIES[@]}"; do
-    rm -f -- "$INSTALL_DIR/.$bin.old"
-    [ ! -e "$INSTALL_DIR/$bin" ] || ln -- "$INSTALL_DIR/$bin" "$INSTALL_DIR/.$bin.old"
-    mv -f -- "$INSTALL_DIR/.$bin.new" "$INSTALL_DIR/$bin"
+    install -m 0755 "$BUILD_DIR/$bin" "$STAGE/$bin"
+    [ ! -e "$INSTALL_DIR/$bin" ] || cp -p -- "$INSTALL_DIR/$bin" "$STAGE/old/$bin"
   done
   local tmp
   tmp=$(mktemp "${unit%/*}/.$UNIT_NAME.XXXXXX")
@@ -505,19 +530,10 @@ EOF
   # The service replaces the UI's "start on login" entry; both would race at login.
   remove_autostart
   [ $enable = 0 ] || systemctl --user enable "$UNIT_NAME"
-  # A reinstall replaces the binary the running service uses.
-  if ! systemctl --user restart "$UNIT_NAME" || ! wait_for_service; then
-    if [ -e "$INSTALL_DIR/.mixyard-daemon.old" ]; then
-      for bin in "${BINARIES[@]}"; do
-        [ ! -e "$INSTALL_DIR/.$bin.old" ] || mv -f -- "$INSTALL_DIR/.$bin.old" "$INSTALL_DIR/$bin"
-      done
-      systemctl --user reset-failed "$UNIT_NAME" || true
-      systemctl --user restart "$UNIT_NAME" && wait_for_service &&
-        die "the new daemon did not come up, so the one before runs again. See: journalctl --user -u $UNIT_NAME -n 100"
-    fi
-    die "the service did not come up. See: journalctl --user -u $UNIT_NAME -n 50"
-  fi
-  for bin in "${BINARIES[@]}"; do rm -f -- "$INSTALL_DIR/.$bin.old"; done
+  # A reinstall replaces the programs of the running service.
+  ACTIVATING=1
+  activate "$STAGE" || die "the service did not come up. See: journalctl --user -u $UNIT_NAME -n 100"
+  ACTIVATING=0
   say ""
   say "Installed ${BINARIES[*]} in $INSTALL_DIR and started $UNIT_NAME."
   [ $enable = 0 ] || say "It starts with your session."
@@ -549,7 +565,7 @@ cmd_uninstall() {
   # a no-op when nothing listens.
   local bin mixyard=""
   for bin in "$INSTALL_DIR/mixyard" "$BUILD_DIR/mixyard"; do
-    [ -x "$bin" ] && { mixyard=$bin; break; }
+    is_program "$bin" && { mixyard=$bin; break; }
   done
   if daemon_alive; then
     [ -n "$mixyard" ] || die "a mixyard-daemon runs, but no mixyard command is here to stop it; stop it yourself and run this again"
@@ -576,7 +592,6 @@ cmd_uninstall() {
   # that the UI's "start on login" setting writes.
   local path
   for path in "$INSTALL_DIR/mixyard-daemon" "$INSTALL_DIR/mixyard" "$INSTALL_DIR/mixyard-client"; do
-    rm -f -- "$INSTALL_DIR/.${path##*/}.new" "$INSTALL_DIR/.${path##*/}.old"
     if is_program "$path"; then
       rm -f -- "$path"
       say "Removed $path"
