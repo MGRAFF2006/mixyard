@@ -1,4 +1,5 @@
 <script>
+import {markRaw} from "vue";
 import {websocket} from "@/app/sockets.js";
 import ModalOverlay from "@/views/desktop/components/ModalOverlay.vue";
 
@@ -7,7 +8,7 @@ import ModalOverlay from "@/views/desktop/components/ModalOverlay.vue";
 export default {
   name: "MixDialogs",
   components: {ModalOverlay},
-  emits: ["deleted"],
+  emits: ["deleted", "focus-lost"],
 
   data() {
     return {
@@ -17,6 +18,8 @@ export default {
       name: "",
       error: null,
       busy: false,
+      // The button that opened the dialog: its mix can be deleted elsewhere meanwhile.
+      button: null,
       // Counts the times a dialog opened, so a late answer cannot act on the next one.
       opened: 0,
     }
@@ -41,7 +44,12 @@ export default {
       this.error = null;
       this.busy = false;
       this.opened++;
-      modal.openModal(focus, e.currentTarget);
+      this.button = markRaw(e.currentTarget);
+      modal.openModal(focus, this.button);
+    },
+
+    closed() {
+      if (!this.button.isConnected) this.$emit("focus-lost");
     },
 
     submitName() {
@@ -80,7 +88,7 @@ export default {
 </script>
 
 <template>
-  <ModalOverlay id="mix_name" ref="nameModal" @backdrop-click="$refs.nameModal.closeModal()">
+  <ModalOverlay id="mix_name" ref="nameModal" @modal-close="closed" @backdrop-click="$refs.nameModal.closeModal()">
     <template #title>{{ mix ? `Rename ${mix.name}` : "New mix" }}</template>
 
     <div class="content">
@@ -98,7 +106,7 @@ export default {
     </template>
   </ModalOverlay>
 
-  <ModalOverlay id="mix_delete" ref="deleteModal" @backdrop-click="$refs.deleteModal.closeModal()">
+  <ModalOverlay id="mix_delete" ref="deleteModal" @modal-close="closed" @backdrop-click="$refs.deleteModal.closeModal()">
     <template #title>Delete {{ mix?.name }}</template>
 
     <div class="content">
