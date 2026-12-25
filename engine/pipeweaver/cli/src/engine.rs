@@ -8,7 +8,7 @@
 //! change only it, so `status` shows them as differences and the next `apply`
 //! replaces them.
 
-use crate::daemon::{Engine, Unavailable};
+use crate::daemon::{DaemonLock, Engine, Unavailable};
 use crate::mapping::{self, Desired, db_to_gain};
 use crate::offline::{CliError, read_json, write_json};
 use crate::reconcile::{self, Step};
@@ -16,10 +16,10 @@ use crate::status;
 use mixyard::Config;
 use mixyard::profiles::{self, Edit, Snapshot, Store};
 use pipeweaver_ipc::commands::{APICommand, DaemonStatus};
-use pipeweaver_ipc::socket_path::STOP_ERROR;
 use pipeweaver_profile::{MAX_SEND_DB, MIN_SEND_DB};
 use pipeweaver_shared::DeviceType;
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -151,13 +151,13 @@ fn open_store(path: Option<PathBuf>) -> Result<Store, CliError> {
     Ok(Store::new(store_directory(path)?)?)
 }
 
-fn removes_strips_or_mixes(plan: &reconcile::Plan) -> bool {
-    plan.steps.iter().any(|s| {
-        matches!(
-            s.command,
-            APICommand::RemoveNode(_) | APICommand::DeleteMix(_)
-        )
-    })
+/// Whether applying `plan` and those of the passes after it loses strips or mixes the engine holds
+/// now. A mix can go in a later pass, once no output plays it, after its sends went in this one.
+fn loses_strips_or_mixes(desired: &Desired, status: &DaemonStatus, plan: &reconcile::Plan) -> bool {
+    let mut kept = BTreeSet::new();
+    (status.audio.profile.mixes.iter())
+        .any(|m| !desired.mixes.contains(&m.name) || !kept.insert(&m.name))
+        || (plan.steps.iter()).any(|s| matches!(s.command, APICommand::RemoveNode(_)))
 }
 
 /// Keep the engine's layout as a file the daemon can load, in `<store>-replaced`: the store's own
@@ -302,9 +302,6 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     };
 
     let mut done: Vec<Step> = Vec::new();
-    // The engine as apply found it, saved before the first pass that removes something: that
-    // can be a later one (a mix goes once no output plays it), when sends are gone already.
-    let mut found = None;
     let mut backup = None;
     let mut last = None;
     let mut previous: Option<Vec<(String, String, String)>> = None;
@@ -329,18 +326,16 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         if previous.as_ref() == Some(&this) {
             break;
         }
-        previous = Some(this);
-        let found = found.get_or_insert(status);
-        if backup.is_none() && removes_strips_or_mixes(&plan) {
-            let saved = back_up_layout(&directory, found).map_err(|e| {
+        let first = previous.replace(this).is_none();
+        if first && loses_strips_or_mixes(&desired, &status, &plan) {
+            let saved = back_up_layout(&directory, &status).map_err(|e| {
                 CliError::new(
                     "backup-failed",
                     format!(
                         "The engine holds strips or mixes this profile removes, and its layout \
-                         could not be saved next to {} first: {e}. Nothing was removed; {} \
-                         earlier step(s) were applied; desired revision {} is saved.",
+                         could not be saved next to {} first: {e}. The engine was not changed; \
+                         desired revision {} is saved.",
                         directory.display(),
-                        done.len(),
                         desired.revision
                     ),
                     4,
@@ -630,8 +625,11 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     if !args.is_empty() {
         return Err(usage());
     }
+    let lock = DaemonLock::newest();
     let mut engine = match Engine::connect() {
-        Ok(engine) => engine,
+        Ok(engine) => Some(engine),
+        // Its socket goes first: the daemon may still be stopping.
+        Err(Unavailable::NotRunning(_)) if lock.as_ref().is_some_and(|l| !l.ended()) => None,
         Err(Unavailable::NotRunning(message)) => {
             return write_json(
                 output,
@@ -641,55 +639,42 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         }
         Err(e) => return Err(not_reachable(e)),
     };
-    let socket = engine.socket.clone();
-    let process = engine.process();
-    let mut asked = engine.stop();
-    drop(engine);
-    // A PipeWire manager that goes down right then ends the connection with the request unread;
-    // a new one takes it then (#180). Only if it reaches the same daemon, not its successor.
-    if asked.is_err()
-        && let Some(process) = &process
-        && let Ok(mut again) = Engine::connect()
-        && process.serves(&again)
-    {
-        asked = again.stop();
-    }
-    // The daemon may also close the connection as it stops: an error counts only if it stays.
-    let unanswered = match asked {
-        Ok(()) => String::new(),
-        Err(e) => format!(" (its answer: {e:#})"),
-    };
-    // Without a process to watch, the socket is the only sign.
-    let stopped = || match &process {
-        Some(process) => process.ended(),
-        None => (socket.symlink_metadata()).is_err_and(|e| e.kind() == ErrorKind::NotFound),
+    let Some(mut lock) = lock else {
+        return stop_unlocked(engine.as_mut(), output);
     };
     let started = Instant::now();
-    while !stopped() {
+    let mut taken = false;
+    let mut answer = String::new();
+    loop {
+        // A PipeWire manager that goes down right then ends the connection with the request
+        // unread (#180), so ask until the daemon takes it; never a daemon that started since.
+        if let Some(mut engine) = engine.take()
+            && lock.is_newest()
+        {
+            match engine.stop() {
+                Ok(()) => taken = true,
+                Err(e) => answer = format!(" (its answer: {e:#})"),
+            }
+        }
+        if lock.ended() {
+            break;
+        }
         if started.elapsed() > STOP_WAIT {
             return Err(CliError::new(
                 "stop-timeout",
                 format!(
-                    "The daemon at {} was asked to stop, but still runs after {STOP_WAIT:?}: it \
-                     did not stop, or did not take the request{unanswered}",
-                    socket.display()
+                    "The daemon still runs after {STOP_WAIT:?}: it did not stop, or did not take \
+                     the request{answer}"
                 ),
                 4,
             ));
         }
         std::thread::sleep(Duration::from_millis(100));
+        if !taken {
+            engine = Engine::connect().ok();
+        }
     }
-    if process.is_none() {
-        // The daemon may still be stopping, and may fail to.
-        return write_json(
-            output,
-            &json!({"schemaVersion": 1, "mode": "engine-stop", "wasRunning": true, "stopped": null,
-                "message": "The daemon took down its socket, but this system does not tell when \
-                            its process ends"}),
-        );
-    }
-    // Left in place, as another `mixyard stop` may be waiting for the same daemon.
-    if let Ok(reason) = std::fs::read_to_string(socket.with_file_name(STOP_ERROR)) {
+    if let Some(reason) = lock.failure() {
         return Err(CliError::new(
             "stop-failed",
             format!(
@@ -702,6 +687,19 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     write_json(
         output,
         &json!({"schemaVersion": 1, "mode": "engine-stop", "wasRunning": true, "stopped": true}),
+    )
+}
+
+/// Stops a daemon from before [`DaemonLock`]: when its process ends cannot be told.
+fn stop_unlocked(engine: Option<&mut Engine>, output: &mut impl Write) -> Result<(), CliError> {
+    if let Some(engine) = engine {
+        engine.stop().map_err(transport)?;
+    }
+    write_json(
+        output,
+        &json!({"schemaVersion": 1, "mode": "engine-stop", "wasRunning": true, "stopped": null,
+            "message": "The daemon took the request. It is an older version that does not tell \
+                        when its process has ended"}),
     )
 }
 

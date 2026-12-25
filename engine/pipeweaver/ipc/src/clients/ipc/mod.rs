@@ -27,33 +27,23 @@ use interprocess::local_socket::prelude::LocalSocketStream;
 #[cfg(feature = "sync")]
 use interprocess::local_socket::traits::Stream as _;
 
-use interprocess::local_socket::traits::StreamCommon as _;
 use interprocess::local_socket::{GenericFilePath, ToFsName};
 
 #[derive(Debug)]
 #[allow(unused)]
 pub struct IPCClient {
     socket: Socket<DaemonResponse, DaemonRequest>,
-    /// Mixyard: the process at the other end, if the kernel tells.
-    pub peer_pid: Option<i32>,
 }
 
 impl IPCClient {
     pub fn new(socket: Socket<DaemonResponse, DaemonRequest>) -> Self {
-        Self {
-            socket,
-            peer_pid: None,
-        }
+        Self { socket }
     }
 
     #[maybe_async::maybe_async(?Send)]
     pub async fn connect(path: impl AsRef<Path>) -> Result<Self> {
         let name = path.as_ref().to_fs_name::<GenericFilePath>()?;
         let stream = LocalSocketStream::connect(name).await?;
-        let peer_pid = stream.peer_creds().ok().and_then(|peer| peer.pid());
-        Ok(Self {
-            peer_pid,
-            ..Self::new(Socket::new(stream))
-        })
+        Ok(Self::new(Socket::new(stream)))
     }
 }
