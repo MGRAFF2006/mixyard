@@ -95,6 +95,11 @@ impl PipewireManager {
                 // Mixyard: link failures the link listeners recorded.
                 store_ref.drain_failed_links();
 
+                // Mixyard (#193): PipeWire has listed the graph as it was at connection.
+                if store_ref.initial_sync_done(seq.raw()) {
+                    return;
+                }
+
                 // Pending Links
                 if let Some(parent) = store_ref.get_pending_link_parent_id_by_seq(seq.raw())
                     && let Some(link_id) = store_ref.get_next_pending_link(seq.raw())
@@ -140,6 +145,20 @@ impl PipewireManager {
         self.store
             .borrow_mut()
             .create_node(&self.core, properties, listener_store)
+    }
+
+    /// Mixyard (#193): a sync after the registry is bound. Its `done` follows every global
+    /// that existed when the engine connected, so the store knows which devices to wait for.
+    fn start_initial_sync(this: &Rc<RefCell<Self>>) {
+        let this_ref = this.borrow();
+        match this_ref.core.sync(0) {
+            Ok(seq) => this_ref.store.borrow_mut().set_initial_sync(seq.raw()),
+            Err(e) => {
+                // Without the sync the listing's end is unknown: wait for nothing.
+                warn!("Unable to sync with PipeWire after connecting: {}", e);
+                this_ref.store.borrow_mut().initial_listing_complete();
+            }
+        }
     }
 
     /// Mixyard: applies the foreign-link rules (`crate::foreign`) on a timer for as long as
@@ -467,6 +486,7 @@ pub fn run_pw_main_loop(
         callback_tx.clone(),
     )));
     PipewireManager::create_core_listener(&manager);
+    PipewireManager::start_initial_sync(&manager);
     PipewireManager::start_foreign_link_timer(&manager);
     let teardown_store = manager.borrow().store.clone();
 

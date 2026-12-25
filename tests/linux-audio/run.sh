@@ -8,7 +8,8 @@
 #   --rate HZ      graph rate (default 48000)
 #   --matrix-only  only the mix matrix and real-time cases (3-8, 17), e.g. at a second graph rate
 #
-# Order: 1, 2, 3-8 (matrix.sh), 12-15 (consent.sh), 17 (rt.sh), 9, 10, 11, 16 (cli.sh).
+# Order: 1, 2, 3-8 (matrix.sh), 12-15 (consent.sh), 17 (rt.sh), 9, 10, 11, 16 (cli.sh);
+# 18 is checked at the daemon starts of cases 1 and 10.
 #
 # Runs in a private PipeWire session with fake hardware (session.sh), never in
 # the caller's audio session. The oracles are independent of the daemon: tone
@@ -78,6 +79,16 @@ capture_level() {
 
 cli() { "$BIN/mixyard-client" "$@" >> "$CASE_OUT/client.log" 2>&1 || fail "mixyard-client $*: $(tail -3 "$CASE_OUT/client.log")"; }
 status_json() { curl -sf "$API/api/get-devices"; }
+# engine_up: after an engine reset the daemon answers again. It reports ready only once the
+# devices present at its start are listed (#193), about a second after its nodes are back.
+engine_up() {
+  local _
+  for _ in $(seq 150); do
+    curl -sf -m 2 -o /dev/null "$API/api/get-devices" && return 0
+    sleep 0.2
+  done
+  return 1
+}
 # node_id NAME: the daemon's ULID for a device created with that name.
 node_id() {
   status_json | python3 -c '
@@ -116,13 +127,23 @@ daemon_start() {
     "$BIN/mixyard-daemon" --background > "$DAEMON_LOG" 2>&1 &
   DAEMON_PID=$!
   DAEMON_AUDIT_PID=$DAEMON_PID
-  local _
-  for _ in $(seq 150); do
-    curl -sf -o /dev/null "$API/api/get-devices" && break
-    kill -0 "$DAEMON_PID" 2> /dev/null || fail "daemon exited during start: $(tail -5 "$CASE_OUT/daemon-$1.log")"
-    sleep 0.2
+  # Case 18 (#193): the device list at the moment `mixyard status` first reports the daemon
+  # running (what `scripts/preview.sh install` waits for), read at once. An empty store, as
+  # the script uses, keeps the answer independent of any profile.
+  local store status ready=0 deadline=$((SECONDS + 30))
+  store=$(mktemp -d)
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    if status=$(timeout 5 "$BIN/mixyard" status --store "$store" 2> /dev/null) &&
+      [[ $status == *'"running": true'* ]]; then
+      ready=1
+      break
+    fi
+    kill -0 "$DAEMON_PID" 2> /dev/null || { rm -rf "$store"; fail "daemon exited during start: $(tail -5 "$CASE_OUT/daemon-$1.log")"; }
+    sleep 0.02
   done
-  curl -sf -o /dev/null "$API/api/get-devices" || fail "daemon API did not come up"
+  rm -rf "$store"
+  [ $ready = 1 ] || fail "mixyard status did not report the daemon running within 30 s"
+  status_json > "$CASE_OUT/ready-$1.devices.json" || fail "the daemon's device list could not be read once it reported running"
   for node in mixyard_system mixyard_browser mixyard_chat_mic; do
     wait_node "$node" > /dev/null || fail "$node did not appear"
   done
@@ -151,6 +172,19 @@ daemon_stop() {
   check "daemon removed its IPC socket after SIGTERM ($1)" test ! -e "$SOCK"
   check "daemon logged no panic ($1)" sh -c 'grep -q "panicked at" "$1"; [ "$?" -eq 1 ]' _ "$DAEMON_LOG"
   check "no allocation, lock wait, wake or sleep on a PipeWire data thread ($1)" rt_audit_check "$1"
+}
+
+# listed_at_ready LABEL NAME...: the device list daemon_start LABEL read as soon as the daemon
+# reported itself running holds every NAME as a usable device (case 18, #193).
+listed_at_ready() {
+  python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))["audio"]["devices"]
+names = {x["name"] for side in ("Source", "Target") for x in d[side] if x["is_usable"]}
+missing = [n for n in sys.argv[2:] if n not in names]
+if missing:
+    print(f"not listed when the daemon reported running: {missing}; listed: {sorted(names)}", file=sys.stderr)
+    sys.exit(1)' "$CASE_OUT/ready-$1.devices.json" "${@:2}"
 }
 
 hw_untouched() {
@@ -212,6 +246,9 @@ note "== 1. first start: Mixyard identity, no real devices, defaults untouched"
 fake_app firefox Firefox
 FIREFOX_PID=$!
 daemon_start first
+note "== 18. devices at start: listed once the daemon reports running (also after case 10's restart)"
+check "the fake hardware is listed as soon as the daemon reports running (#193)" \
+  listed_at_ready first ci_hw_sink ci_hw_source
 fake_app chromium Chromium
 CHROMIUM_PID=$!
 sleep 1
@@ -335,6 +372,7 @@ curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudi
 check "engine reset accepted" grep -q '"Ok"' "$CASE_OUT/reset-audio.json"
 check "engine reset recreates mixyard_alpha" recreated
 wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the reset"
+engine_up || fail "the daemon did not answer after the engine reset"
 sleep 1
 check "the reset forgot the arming" pwh_ok reset-disarmed links --to ci_hw_sink --expect-count 0
 c_listed Target ci_hw_sink || fail "the daemon did not list ci_hw_sink"
@@ -419,6 +457,7 @@ ALPHA_SERIAL=$(pw_serial mixyard_alpha)
 curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio-shared.json"
 check "engine reset with shared devices recreates mixyard_alpha" recreated
 wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the shared-device reset"
+engine_up || fail "the daemon did not answer after the engine reset"
 sleep 1
 forgotten() {
   pwh_ok "forgot-mic-$1" links --from ci_hw_source --expect-count 0 &&
@@ -459,7 +498,16 @@ sys.exit(not any(x["description"]["name"] == "Mic" and x.get("attached_devices")
 }
 for _ in $(seq 40); do mic_saved 2> /dev/null && break; sleep 0.25; done
 check "the saved profile holds Mic's attachment" mic_saved
-for n in $(seq 0 99); do mkdir "$PROFILE_FILE.tmp-$DAEMON_PID-$n"; done
+# A save that is under way holds the next free name as a file for a moment;
+# wait until it is renamed away, then take the name.
+take_tmp_name() {
+  for _ in $(seq 100); do
+    mkdir "$1" 2> /dev/null && return 0
+    sleep 0.05
+  done
+  fail "could not take $1 from the daemon's saves"
+}
+for n in $(seq 0 99); do take_tmp_name "$PROFILE_FILE.tmp-$DAEMON_PID-$n"; done
 cli node edit Mic remove-physical-node 0
 sleep 0.5
 check "detaching Mic releases the microphone" pwh_ok mic-detached links --from ci_hw_source --expect-count 0
@@ -468,6 +516,7 @@ ALPHA_SERIAL=$(pw_serial mixyard_alpha)
 curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio-2.json"
 check "second engine reset recreates mixyard_alpha" recreated
 wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the second reset"
+engine_up || fail "the daemon did not answer after the engine reset"
 sleep 1
 # With consent given again, only the detach keeps the microphone released.
 c_listed Source ci_hw_source || fail "the daemon did not list ci_hw_source"
@@ -533,6 +582,8 @@ check "the profile holds the seeded assignment before the restart" python3 -c '
 import json, sys
 sys.exit(not json.load(open(sys.argv[1]))["application_mapping"]["Source"].get("firefox"))' "$PROFILE_FILE"
 daemon_start restart
+check "the fake hardware is listed as soon as the restarted daemon reports running (#193)" \
+  listed_at_ready restart ci_hw_sink ci_hw_source
 for n in mixyard_alpha mixyard_mon; do wait_node "$n" > /dev/null || fail "$n not restored"; done
 status_json > "$CASE_OUT/restart.status.json"
 # The profile on disk must already be cleaned, so that no later reload in
@@ -582,6 +633,7 @@ ALPHA_SERIAL=$(pw_serial mixyard_alpha)
 curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"ResetAudio"}' "$API/api/command" > "$CASE_OUT/reset-audio-sync.json"
 check "engine reset with a synced strip recreates mixyard_alpha" recreated
 wait_node mixyard_alpha > /dev/null || fail "mixyard_alpha not back after the sync reset"
+engine_up || fail "the daemon did not answer after the engine reset"
 sleep 1
 c_listed Target ci_hw_sink || fail "the daemon did not list ci_hw_sink"
 cli arm ci_hw_sink

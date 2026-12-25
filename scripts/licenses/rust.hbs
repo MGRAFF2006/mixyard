@@ -1,0 +1,20 @@
+## Rust crates
+
+Every crate in the engine's dependency graph for x86_64 Linux (normal and build
+dependencies), by license, with the number of crates under each (a crate under
+several licenses counts under each):
+
+{{#each overview}}
+- {{{name}}} (`{{id}}`): {{count}}
+{{/each}}
+
+{{#each licenses}}
+### {{{name}}} ({{id}})
+
+Used by: {{#each used_by}}{{#unless @first}}, {{/unless}}[`{{crate.name}} {{crate.version}}`]({{#if crate.repository}}{{crate.repository}}{{else}}https://crates.io/crates/{{crate.name}}{{/if}}){{/each}}
+
+```text
+{{{text}}}
+```
+
+{{/each}}

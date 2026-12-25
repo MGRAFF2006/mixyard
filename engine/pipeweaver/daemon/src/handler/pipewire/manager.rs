@@ -26,7 +26,7 @@ use pipeweaver_pipewire::{
 };
 use pipeweaver_profile::Profile;
 use pipeweaver_shared::{AppTarget, DeviceType, FilterConfig, ForeignLinkReport, PortDirection};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -40,11 +40,28 @@ use ulid::Ulid;
 
 type StdRecv = std::sync::mpsc::Receiver<PipewireReceiver>;
 
+/// Mixyard (#193): how long the engine waits, once its profile is loaded, for the devices
+/// that existed when it connected before it reports ready anyway. A device is reported about a
+/// second after the engine connects; one that never completes must not hold the start up.
+const INITIAL_DEVICES_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// Resolves only when the Pipewire thread has flagged that it exited.
 async fn wait_for_exit(exit: &mut watch::Receiver<bool>) {
     let res = exit.wait_for(|exited| *exited).await.map(|_| ());
     if res.is_err() {
         std::future::pending::<()>().await;
+    }
+}
+
+/// Mixyard (#193): the next PipeWire message, those held back until the profile was loaded
+/// first, in the order they arrived, before anything that came in later.
+async fn next_message(
+    replay: &mut VecDeque<PipewireReceiver>,
+    recv: &mut mpsc::Receiver<PipewireReceiver>,
+) -> Option<PipewireReceiver> {
+    match replay.pop_front() {
+        Some(msg) => Some(msg),
+        None => recv.recv().await,
     }
 }
 
@@ -301,6 +318,13 @@ impl PipewireManager {
         }
     }
 
+    /// Lets the primary worker know the engine is ready (once).
+    fn report_ready(&mut self) {
+        if let Some(ready) = self.ready_sender.take() {
+            let _ = ready.send(());
+        }
+    }
+
     /// Runs the engine until it is told to stop. Mixyard: reports how it stopped (unclean if a
     /// thread it ran panicked), so the daemon can report a failed shutdown.
     pub async fn run(&mut self) -> PipewireStop {
@@ -312,7 +336,6 @@ impl PipewireManager {
         // going to throw at us at any given point in time, especially seeing as devices and volume
         // changes are going to flood in, especially on load.
         let (send_async, mut recv_async) = mpsc::channel(2048);
-        let send_local_async = send_async.clone();
 
         // Side channel: the wrapper thread raises this the instant it sees `Exited`, independent
         // of whether the manager loop is currently free to read from `recv_async`. Any handler
@@ -344,6 +367,13 @@ impl PipewireManager {
         // Hold until we receive a clock value
         let mut loaded_profile = false;
 
+        // Mixyard (#193): the engine reports ready once its profile is loaded and every device
+        // that existed when it connected is in its device list; until then a device that is
+        // plugged in would read as missing. `INITIAL_DEVICES_TIMEOUT` bounds the wait.
+        let mut initial_devices_reported = false;
+        let mut ready_waiting = false;
+        let mut ready_deadline = Box::pin(sleep(INITIAL_DEVICES_TIMEOUT));
+
         // Wait 1 second to process volume inputs from Pipewire
         let mut initial_ready = false;
         let mut initial_ready_timer = Box::pin(sleep(Duration::from_secs(1)));
@@ -357,6 +387,10 @@ impl PipewireManager {
         // A simple list of applications which have been discovered, but not flagged 'Ready'
         let mut discovered_applications: HashMap<u32, ApplicationNode> = HashMap::new();
         let mut requeue: Vec<PipewireReceiver> = vec![];
+        // Mixyard (#193): the held-back messages, handled before the channel once the profile is
+        // loaded. Sending them back into the channel put them behind newer messages, so a device
+        // added before the clock could come after the engine reported ready, or after its removal.
+        let mut replay: VecDeque<PipewireReceiver> = VecDeque::new();
 
         // Pull out the Meter Receiver
         let mut meter_receiver = self.meter_receiver.take().unwrap();
@@ -371,6 +405,16 @@ impl PipewireManager {
         loop {
             select!(
                 biased;
+                // Mixyard (#193): first, so a steady stream of PipeWire messages cannot hold
+                // the start up past the deadline.
+                _ = ready_deadline.as_mut(), if ready_waiting => {
+                    warn!(
+                        "Not every device present at the start was reported within {:?}; reporting ready",
+                        INITIAL_DEVICES_TIMEOUT
+                    );
+                    ready_waiting = false;
+                    self.report_ready();
+                }
                 Some(command) = self.command_receiver.recv() => {
                     match command {
                         ManagerMessage::Execute(command, tx) => {
@@ -406,7 +450,7 @@ impl PipewireManager {
                         }
                     }
                 }
-                Some(msg) = recv_async.recv() => {
+                Some(msg) = next_message(&mut replay, &mut recv_async) => {
                     if let PipewireReceiver::AnnouncedClock(clock) = msg {
                         if loaded_profile {
                             warn!("Clock Received after Profile Loaded");
@@ -422,10 +466,9 @@ impl PipewireManager {
                         if !loaded_profile {
                             // Requeue all previous messages before loading the profile, this
                             // needs to be done here to prevent messages during loading from
-                            // superseding what we've already received.
-                            for msg in &requeue {
-                                let _ = send_local_async.send(msg.clone()).await;
-                            }
+                            // superseding what we've already received. Mixyard: they are
+                            // handled next, ahead of the channel (see `replay`).
+                            replay.extend(requeue.drain(..));
 
                             debug!("Loading Profile, Clock Rate: {:?}", self.clock_rate);
                             // Mixyard: devices are judged for mute sync once every strip is back.
@@ -444,12 +487,16 @@ impl PipewireManager {
                                 break;
                             }
 
-                            // Let the primary worker know we're ready
-                            let _ = self
-                                .ready_sender
-                                .take()
-                                .expect("Ready Sender Missing")
-                                .send(());
+                            // Let the primary worker know we're ready, once the devices are in.
+                            if initial_devices_reported {
+                                self.report_ready();
+                            } else {
+                                debug!("Profile loaded, waiting for the devices present at the start");
+                                ready_waiting = true;
+                                ready_deadline
+                                    .as_mut()
+                                    .reset(tokio::time::Instant::now() + INITIAL_DEVICES_TIMEOUT);
+                            }
                             continue;
                         }
                     } else if !loaded_profile {
@@ -467,6 +514,15 @@ impl PipewireManager {
 
                         PipewireReceiver::AnnouncedClock(_) => {
                             warn!("This shouldn't happen twice!");
+                        }
+
+                        PipewireReceiver::InitialDevicesReported => {
+                            initial_devices_reported = true;
+                            if ready_waiting {
+                                debug!("Devices present at the start are reported");
+                                ready_waiting = false;
+                                self.report_ready();
+                            }
                         }
 
                         PipewireReceiver::DefaultChanged(class, target) => {
@@ -1048,4 +1104,37 @@ pub(crate) struct PipewireManagerConfig {
 
     /// Mixyard: device mutes Mixyard set, kept across engine resets.
     pub(crate) owned_device_mutes: OwnedDeviceMutes,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn held_back_messages_come_before_newer_ones_in_order() {
+        let (tx, mut rx) = mpsc::channel(8);
+        // Arrived after the profile was loaded, while the held-back ones were not handled yet.
+        tx.send(PipewireReceiver::InitialDevicesReported)
+            .await
+            .unwrap();
+        tx.send(PipewireReceiver::DeviceRemoved(7)).await.unwrap();
+        let mut replay = VecDeque::from([
+            PipewireReceiver::DeviceUsable(7, true),
+            PipewireReceiver::DeviceUsable(8, true),
+        ]);
+
+        let mut order = vec![];
+        for _ in 0..4 {
+            order.push(next_message(&mut replay, &mut rx).await.unwrap());
+        }
+        assert_eq!(
+            order,
+            [
+                PipewireReceiver::DeviceUsable(7, true),
+                PipewireReceiver::DeviceUsable(8, true),
+                PipewireReceiver::InitialDevicesReported,
+                PipewireReceiver::DeviceRemoved(7),
+            ]
+        );
+    }
 }

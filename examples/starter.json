@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 2,
+  "revision": 1,
+  "sources": [
+    {
+      "id": "mic",
+      "selector": {
+        "kind": "mic",
+        "deviceUid": "REPLACE-WITH-YOUR-MICROPHONE"
+      }
+    },
+    {
+      "id": "music",
+      "selector": {
+        "kind": "app",
+        "applicationId": "starter:music"
+      }
+    }
+  ],
+  "mixes": [
+    {
+      "id": "stream",
+      "name": "Stream",
+      "channels": 2
+    },
+    {
+      "id": "monitor",
+      "name": "Monitor",
+      "channels": 2
+    }
+  ],
+  "sends": [
+    {
+      "source": "mic",
+      "mix": "stream",
+      "gain": 0.5
+    },
+    {
+      "source": "music",
+      "mix": "stream",
+      "gain": 0.25
+    },
+    {
+      "source": "music",
+      "mix": "monitor",
+      "gain": 1
+    }
+  ],
+  "outputs": [
+    {
+      "id": "stream-mic",
+      "mix": "stream",
+      "target": {
+        "kind": "virtual-input",
+        "endpointId": "starter:stream"
+      },
+      "gain": 1
+    },
+    {
+      "id": "headphones",
+      "mix": "monitor",
+      "target": {
+        "kind": "device",
+        "deviceUid": "REPLACE-WITH-YOUR-HEADPHONES"
+      },
+      "gain": 1
+    }
+  ]
+}

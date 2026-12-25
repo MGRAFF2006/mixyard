@@ -25,6 +25,7 @@ mod endpoints;
 pub(crate) mod fault;
 mod filters;
 mod foreign;
+mod initial;
 mod links;
 mod matrix;
 mod nodes;
@@ -108,6 +109,10 @@ pub(crate) struct Store {
     pub(crate) failed_links: Vec<(Ulid, Ulid)>,
     // Mixyard: confirmed link groups whose device's serial changed (see managed_link_ready_check).
     pub(crate) mismatched_links: Vec<Ulid>,
+    /// Mixyard (#193): the sync whose `done` ends the listing of the graph at connection.
+    initial_sync_seq: Option<i32>,
+    /// Mixyard (#193): the devices of that listing still to be reported (see `initial`).
+    initial_devices: initial::InitialDevices,
 
     callback_tx: mpsc::Sender<PipewireReceiver>,
 }
@@ -147,6 +152,8 @@ impl Store {
             pending_unmutes: HashMap::new(),
             failed_links: vec![],
             mismatched_links: vec![],
+            initial_sync_seq: None,
+            initial_devices: Default::default(),
 
             usable_client_nodes: vec![],
 
