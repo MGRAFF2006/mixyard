@@ -168,6 +168,8 @@ jobs:
         done
         # The archive's README is a quick start for the binaries (#187).
         cp packaging/linux/README.md "$stage/README.md"
+        # Next to the programs it installs them, instead of building.
+        cp scripts/preview.sh "$stage/install.sh"
         cp examples/starter.json "$stage/starter.json"
         cp LICENSE THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.md CHANGELOG.md "$stage/"
         # The standard library's notices, from the toolchain that built the binaries.
@@ -220,6 +222,15 @@ jobs:
             exit 1
           fi
         done
+        # The programs run; what the installer misses here is only the PipeWire session.
+        ./install.sh --help | grep 'install.sh install'
+        if ./install.sh check 2> "$RUNNER_TEMP/check.txt"; then
+          echo "::error::install.sh found a PipeWire session on this runner"
+          exit 1
+        fi
+        cat "$RUNNER_TEMP/check.txt"
+        grep -q 'PipeWire' "$RUNNER_TEMP/check.txt"
+        if grep -q 'does not run' "$RUNNER_TEMP/check.txt"; then exit 1; fi
         # No daemon runs here: status must say so, not fail.
         XDG_RUNTIME_DIR="$(mktemp -d)" ./mixyard status --store "$RUNNER_TEMP/smoke-store" > "$RUNNER_TEMP/status.json"
         grep -q '"not-running"' "$RUNNER_TEMP/status.json"
@@ -265,7 +276,7 @@ jobs:
         - \`mixyard-client\`: low-level engine commands.
 
         **Not working yet**
-        - No installer, desktop entry or service; start \`mixyard-daemon\` yourself.
+        - No packages for a package manager and no menu entry: \`./install.sh install\` sets Mixyard up as a service of your user.
         - No Windows, macOS or mobile builds.
 
         Verify downloads against \`SHA256SUMS\`. Changes are listed in [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md). Licenses: THIRD_PARTY_NOTICES.md and THIRD_PARTY_LICENSES.md in the archive.

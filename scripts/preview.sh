@@ -10,13 +10,17 @@
 #                                         ~/.local/bin and the login autostart entry
 #   scripts/preview.sh uninstall --purge  also delete Mixyard's settings, profiles and logs
 #
+# In a release archive this script is `install.sh`, next to the programs: it then checks, runs,
+# installs and uninstalls those and builds nothing.
+#
 # Guide: docs/install-linux.md. Nothing here needs root, and nothing touches your
 # PipeWire or WirePlumber configuration.
 set -euo pipefail
 
+SELF=scripts/preview.sh
 say() { printf '%s\n' "$*"; }
 die() {
-  printf 'preview.sh: %s\n' "$*" >&2
+  printf '%s: %s\n' "${SELF##*/}" "$*" >&2
   exit 1
 }
 
@@ -39,20 +43,26 @@ plain_path() {
   [[ $2 == *[!/]* ]] || die "$1=$2 is not supported"
 }
 
-# The checkout this script is in, through symbolic links as the kernel resolved them.
+# The directory this script is in, through symbolic links as the kernel resolved them.
 unset CDPATH
 plain_chars "the script's path" "${BASH_SOURCE[0]}"
 case ${BASH_SOURCE[0]} in
-  */*) ROOT=${BASH_SOURCE[0]%/*}/.. ;;
-  *) ROOT=.. ;;
+  */*) HERE=${BASH_SOURCE[0]%/*}/ ;;
+  *) HERE=. ;;
 esac
 # The trailing "." keeps a final newline that command substitution would drop.
-ROOT=$(cd -P -- "$ROOT" && pwd -P && echo .)
-ROOT=${ROOT%$'\n.'}
-plain_path "the checkout's path" "$ROOT"
-ENGINE=$ROOT/engine/pipeweaver
-BUILD_DIR=$ENGINE/target/release
+HERE=$(cd -P -- "$HERE" && pwd -P && echo .)
+HERE=${HERE%$'\n.'}
+plain_path "this directory's path" "$HERE"
 BINARIES=(mixyard-daemon mixyard mixyard-client)
+if [ -f "$HERE/mixyard-daemon" ]; then
+  SELF=./install.sh
+  ENGINE=""
+  BUILD_DIR=$HERE
+else
+  ENGINE=${HERE%/*}/engine/pipeweaver
+  BUILD_DIR=$ENGINE/target/release
+fi
 UI_URL=http://127.0.0.1:6498
 UI_PORT=6498
 
@@ -132,7 +142,22 @@ pkg_hint() {
 PROBLEMS=()
 problem() { PROBLEMS+=("$*"); }
 
+# check_programs: the archive's programs start on this system (its processor, C library and
+# PipeWire library).
+check_programs() {
+  local bin error
+  for bin in "${BINARIES[@]}"; do
+    if ! error=$("$BUILD_DIR/$bin" --help 2>&1 > /dev/null); then
+      problem "$bin does not run on this system: ${error:-no error message}"
+    fi
+  done
+}
+
 check_build_tools() {
+  if [ -z "$ENGINE" ]; then
+    check_programs
+    return
+  fi
   local v
   if ! command -v cargo > /dev/null || ! command -v rustc > /dev/null; then
     problem "Rust is missing. Install it with rustup: https://rustup.rs (then open a new terminal)"
@@ -203,12 +228,16 @@ cmd_check() {
   [ "$(uname -s)" = Linux ] || die "the preview runs on Linux only"
   check_build_tools
   check_session
-  report "build tools and a PipeWire session with WirePlumber"
+  report "$NEEDS and a PipeWire session with WirePlumber"
 }
+
+NEEDS="build tools"
+[ -n "$ENGINE" ] || NEEDS="the programs in this directory"
 
 cmd_build() {
   check_build_tools
-  report "build tools"
+  report "$NEEDS"
+  [ -n "$ENGINE" ] || return 0
   say "Building in $ENGINE (the first build takes a few minutes)..."
   # The target directory is fixed so the binaries used below are the ones just built,
   # whatever CARGO_TARGET_DIR or a cross-compile target in the environment says.
@@ -390,7 +419,7 @@ service_up() {
 
 cmd_install() {
   if ! command -v systemctl > /dev/null || ! systemctl --user show-environment > /dev/null 2>&1; then
-    die "no systemd user manager here; use 'scripts/preview.sh run' instead"
+    die "no systemd user manager here; use '$SELF run' instead"
   fi
   cmd_build
   check_session
@@ -417,7 +446,7 @@ cmd_install() {
   local tmp
   tmp=$(mktemp "${unit%/*}/.$UNIT_NAME.XXXXXX")
   cat > "$tmp" << EOF
-$UNIT_MARK; 'scripts/preview.sh uninstall' removes it.
+$UNIT_MARK; '$SELF uninstall' removes it.
 [Unit]
 Description=Mixyard audio routing daemon (Linux preview)
 Documentation=https://github.com/MGRAFF2006/mixyard/blob/main/docs/install-linux.md
@@ -442,7 +471,7 @@ EOF
   if [ "$loaded" != "$unit" ]; then
     rm -f -- "$unit"
     systemctl --user daemon-reload
-    die "systemd's user manager does not load units from ${unit%/*} (is XDG_CONFIG_HOME different in your session?); use 'scripts/preview.sh run' instead"
+    die "systemd's user manager does not load units from ${unit%/*} (is XDG_CONFIG_HOME different in your session?); use '$SELF run' instead"
   fi
   # The service replaces the UI's "start on login" entry; both would race at login.
   remove_autostart
@@ -471,7 +500,7 @@ cmd_uninstall() {
   case "$#:${1:-}" in
     0:) ;;
     1:--purge) purge=1 ;;
-    *) die "usage: scripts/preview.sh uninstall [--purge]" ;;
+    *) die "usage: $SELF uninstall [--purge]" ;;
   esac
 
   # First stop everything that runs Mixyard; nothing is removed before it has exited.
@@ -545,12 +574,28 @@ cmd_uninstall() {
     for path in "${dirs[@]}"; do
       if [ -e "$path" ]; then say "Kept $path"; fi
     done
-    say "Settings, profiles and logs are kept. 'scripts/preview.sh uninstall --purge' deletes them."
+    say "Settings, profiles and logs are kept. '$SELF uninstall --purge' deletes them."
   fi
-  say "The build stays: $ENGINE/target ('cargo clean' there removes it), $ENGINE/web/node_modules and $ENGINE/daemon/web-content."
+  [ -z "$ENGINE" ] || say "The build stays: $ENGINE/target ('cargo clean' there removes it), $ENGINE/web/node_modules and $ENGINE/daemon/web-content."
 }
 
-usage() { sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() {
+  if [ -n "$ENGINE" ]; then
+    sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    return
+  fi
+  cat << 'EOF'
+Run or install the Mixyard Linux preview from this directory.
+
+  ./install.sh check              check what running needs
+  ./install.sh run                run the daemon in this terminal (Ctrl-C stops it)
+  ./install.sh install            copy the programs to ~/.local/bin and start a systemd user
+                                  service that starts with your session; also updates one
+  ./install.sh uninstall          stop Mixyard; remove the service, the programs in
+                                  ~/.local/bin and the login autostart entry
+  ./install.sh uninstall --purge  also delete Mixyard's settings, profiles and logs
+EOF
+}
 
 command=${1:-}
 [ $# -gt 0 ] && shift
@@ -559,7 +604,10 @@ case "$command" in
 esac
 case "$command" in
   check) cmd_check ;;
-  build) cmd_build ;;
+  build)
+    [ -n "$ENGINE" ] || die "there is nothing to build here: use './install.sh install'"
+    cmd_build
+    ;;
   run) cmd_run ;;
   install) cmd_install ;;
   uninstall) cmd_uninstall "$@" ;;

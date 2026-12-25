@@ -162,7 +162,12 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       Fedora 45 machines (headless sessions in containers) with fake devices,
       from a copied source tree, the audio checked with the suite's oracle.
       Not yet run on a real desktop or with real devices.
-- [ ] Installable Linux build and a tagged preview release (tagged by Mathis).
+- [x] Installable Linux build: the release archive has an `install.sh` that
+      checks the system, installs the programs for the user with a systemd
+      user service, updates and uninstalls them (`scripts/preview.sh`, which
+      installs instead of building when it is next to the programs). No
+      packages for a package manager yet.
+- [ ] A tagged preview release (tagged by Mathis).
 
 ## Toward 1.0
 

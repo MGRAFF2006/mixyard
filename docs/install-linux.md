@@ -445,7 +445,8 @@ the service `journalctl --user -u mixyard-daemon`.
   computer that can reach `127.0.0.1:6498` can control Mixyard.
 - Mixyard cannot move applications into its devices for you (use your sound
   settings).
-- Not packaged: no release archive, distribution package or desktop entry
-  yet.
+- Not packaged: no published release, distribution package or desktop entry
+  yet. The release archive will bring this guide's installer along, without
+  the build.
 
 See the [roadmap](ROADMAP.md) for what comes next.

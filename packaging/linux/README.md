@@ -26,22 +26,26 @@ and `pipewire --version` show what you have.
 In a terminal, in this directory:
 
 ```sh
-mkdir -p ~/.local/bin
-cp mixyard mixyard-daemon mixyard-client ~/.local/bin/
+./install.sh install
 cp -i starter.json ~/my-profile.json
-~/.local/bin/mixyard-daemon --background
 ```
 
-The daemon keeps running in this terminal; leave it open. Open
-<http://127.0.0.1:6498>. Mixyard adds only its own virtual devices to your
-session; it uses none of your real microphones or outputs until you attach
-and allow them, and never changes your default devices. Stop it with Ctrl-C
-here, with `mixyard stop` or by closing the terminal; that removes everything
-it created.
+This checks your system, copies the three programs to `~/.local/bin` and starts
+the daemon as a service of your user, which also starts with your next login.
+It needs no root and changes nothing in PipeWire's configuration. To update,
+run it again from the directory of a newer archive.
 
-The commands below go in a **second terminal**. If `~/.local/bin` is not on
-your `PATH` there (`command -v mixyard` prints nothing), run
-`export PATH="$HOME/.local/bin:$PATH"` first.
+To only try Mixyard, use `./install.sh run` instead: the daemon runs in this
+terminal until Ctrl-C, or until you close it, and nothing is installed.
+
+Open <http://127.0.0.1:6498>. Mixyard adds only its own virtual devices to your
+session; it uses none of your real microphones or outputs until you attach
+and allow them, and never changes your default devices. `mixyard stop` ends the
+daemon and removes everything it added to the session.
+
+The commands below go in a **second terminal**. If `command -v mixyard` prints
+nothing there, run `export PATH="$HOME/.local/bin:$PATH"` first, or
+`export PATH="$PWD:$PATH"` in this directory if you used `run`.
 
 ## First setup
 
@@ -85,11 +89,9 @@ and `mixyard disarm` take a device back at once.
 
 ## Remove
 
-`mixyard stop`, then delete this directory, the three programs in
-`~/.local/bin` and `~/my-profile.json`. Mixyard's own files elsewhere:
-`~/.config/mixyard-daemon` (settings), `~/.local/share/mixyard-daemon`
-(logs), `~/.local/share/mixyard/profiles` (profiles) and, if you turned on
-"start on login" in the UI, `~/.config/autostart/io.mixyard.daemon.desktop`.
+`./install.sh uninstall` stops Mixyard and removes the service and the programs
+in `~/.local/bin`. With `--purge` it also deletes Mixyard's settings, profiles
+and logs. Then delete this directory and `~/my-profile.json`.
 
 ## More
 
