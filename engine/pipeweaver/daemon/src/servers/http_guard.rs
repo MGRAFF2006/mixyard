@@ -66,8 +66,9 @@ fn is_own_authority(authority: &str, port: u16) -> bool {
     authority == format!("{OWN_HOST}:{port}")
 }
 
-/// TCP_ESTABLISHED, as the kernel prints it.
-const ESTABLISHED: &str = "01";
+/// The states of a client that got its connection, as the kernel prints them: ESTABLISHED, and
+/// FIN_WAIT1 and 2 after it sent all it has to say. Not SYN_SENT: that one has no connection yet.
+const CONNECTED: [&str; 3] = ["01", "04", "05"];
 
 /// Whether the kernel lists user `uid` as the owner of the socket at `peer` with an open
 /// connection to 127.0.0.1:`port`. `tables` are the contents of `/proc/self/net/tcp` and `tcp6`;
@@ -91,7 +92,7 @@ fn belongs_to(uid: u32, peer: SocketAddr, port: u16, tables: &[String]) -> bool 
         fields.len() > 9
             && local.iter().any(|end| end == fields[1])
             && remote.iter().any(|end| end == fields[2])
-            && fields[3] == ESTABLISHED
+            && CONNECTED.contains(&fields[3])
             && fields[7].parse() == Ok(uid)
             && fields[9] != "0"
     })
@@ -116,22 +117,34 @@ struct UserVerdict(Result<(), Rejection>);
 /// For `HttpServer::on_connect`: checks a new connection's user, once, before its first request.
 pub(crate) fn note_user(connection: &dyn Any, data: &mut Extensions) {
     let verdict = match connection.downcast_ref::<TcpStream>() {
-        Some(stream) => check_user(stream),
+        Some(stream) => check_user(stream, socket_tables),
         None => Err(Rejection::UnknownUser),
     };
     data.insert(UserVerdict(verdict));
 }
 
+fn read(path: &str) -> Result<String, Rejection> {
+    std::fs::read_to_string(path).map_err(|e| {
+        warn!("[HTTP] Cannot read {path}: {e}");
+        Rejection::UnknownUser
+    })
+}
+
+/// The kernel's lists of TCP sockets, for [`belongs_to`]. The second is missing without IPv6.
+fn socket_tables() -> Result<[String; 2], Rejection> {
+    Ok([
+        read("/proc/self/net/tcp")?,
+        std::fs::read_to_string("/proc/self/net/tcp6").unwrap_or_default(),
+    ])
+}
+
 /// Accepts the daemon's own user as the client of a connection. Anything unclear is a no.
-fn check_user(stream: &TcpStream) -> Result<(), Rejection> {
+fn check_user(
+    stream: &TcpStream,
+    tables: impl FnOnce() -> Result<[String; 2], Rejection>,
+) -> Result<(), Rejection> {
     let peer = |stream: &TcpStream| stream.peer_addr().map_err(|_| Rejection::UnknownUser);
     let client = peer(stream)?;
-    let read = |path: &str| {
-        std::fs::read_to_string(path).map_err(|e| {
-            warn!("[HTTP] Cannot read {path}: {e}");
-            Rejection::UnknownUser
-        })
-    };
     // SAFETY: geteuid has no preconditions and cannot fail.
     let uid = unsafe { libc::geteuid() };
     if !is_unique(
@@ -144,11 +157,7 @@ fn check_user(stream: &TcpStream) -> Result<(), Rejection> {
         warn!("[HTTP] In this user namespace, user {uid} stands for others too");
         return Err(Rejection::UnknownUser);
     }
-    // The second is missing without IPv6.
-    let tables = [
-        read("/proc/self/net/tcp")?,
-        std::fs::read_to_string("/proc/self/net/tcp6").unwrap_or_default(),
-    ];
+    let tables = tables()?;
     let port = stream
         .local_addr()
         .map_err(|_| Rejection::UnknownUser)?
@@ -318,14 +327,23 @@ mod tests {
         let to = listener.local_addr().unwrap();
         let client = std::net::TcpStream::connect(to).unwrap();
         let (stream, _) = listener.accept().await.unwrap();
-        assert_eq!(check_user(&stream), Ok(()));
-        // Closing with unread data resets the connection.
+        assert_eq!(check_user(&stream, socket_tables), Ok(()));
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        assert_eq!(check_user(&stream, socket_tables), Ok(()), "it still reads");
+        // Closing with unread data resets the connection: here right after it was listed.
         stream.writable().await.unwrap();
         stream.try_write(b"unread").unwrap();
         let mut byte = [0];
         client.peek(&mut byte).unwrap();
-        drop(client);
-        assert!(check_user(&stream).is_err());
+        let listed_then_reset = || {
+            let tables = socket_tables();
+            drop(client);
+            tables
+        };
+        assert_eq!(
+            check_user(&stream, listed_then_reset),
+            Err(Rejection::UnknownUser)
+        );
     }
 
     #[test]
