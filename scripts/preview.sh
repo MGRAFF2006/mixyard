@@ -276,7 +276,9 @@ purge_store() {
   # The layouts `mixyard apply` saved before replacing them, next to the store.
   local replaced=$STORE-replaced
   if [ -d "$replaced" ] && ! symlink_in_path "$replaced"; then
-    rm -f -- "$replaced"/engine-layout-*.json
+    # Only names that apply gives: engine-layout-<unix time>[-<n>].json.
+    find "$replaced" -mindepth 1 -maxdepth 1 -type f -regextype posix-extended \
+      -regex '.*/engine-layout-[0-9]{10,}(-[0-9]+)?\.json(\.tmp)?' -delete
     rmdir -- "$replaced" 2> /dev/null && say "Deleted $replaced" ||
       say "Kept $replaced: it holds files that are not Mixyard's; delete it yourself"
   fi
