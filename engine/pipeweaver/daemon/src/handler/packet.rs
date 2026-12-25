@@ -7,6 +7,7 @@ use crate::handler::messaging::DaemonMessage;
 pub(crate) use crate::handler::pipewire::components::session::device_cut_ahead;
 use crate::handler::primary_worker::last_status;
 use pipeweaver_ipc::commands::{APICommand, DaemonRequest, DaemonResponse, PWCommandResponse};
+use pipeweaver_pipewire::DeviceCut;
 
 pub type Messenger = Sender<DaemonMessage>;
 type Response = Result<DaemonResponse>;
@@ -41,12 +42,14 @@ pub async fn handle_packet(request: DaemonRequest, sender: &Messenger) -> Respon
             rx.await.context("Error from device manager")
         }
         DaemonRequest::Pipewire(command) => {
-            let result = run_command(command, sender, DaemonMessage::RunPipewire).await?;
+            let cut = device_cut_ahead(&command);
+            let result = run_command(command, cut, sender, DaemonMessage::RunPipewire).await?;
             Ok(DaemonResponse::Pipewire(result))
         }
         DaemonRequest::PipewireAt(revision, command) => {
             let message = move |command, tx| DaemonMessage::RunPipewireAt(revision, command, tx);
-            let result = run_command(command, sender, message).await?;
+            // Not cut ahead: it may turn out not to run.
+            let result = run_command(command, None, sender, message).await?;
             Ok(match result {
                 Some((revision, result)) => DaemonResponse::PipewireAt(revision, result),
                 None => DaemonResponse::ProfileChanged,
@@ -71,13 +74,13 @@ pub async fn handle_packet(request: DaemonRequest, sender: &Messenger) -> Respon
 }
 
 /// Mixyard: hands a command to the worker and waits for its answer, in a task of its own, so that
-/// a client that goes away does not end the cut before the command was handled.
+/// a client that goes away does not end the `cut` before the command was handled.
 async fn run_command<T: Send + 'static>(
     command: APICommand,
+    cut: Option<DeviceCut>,
     sender: &Messenger,
     message: impl FnOnce(APICommand, oneshot::Sender<T>) -> DaemonMessage + Send + 'static,
 ) -> Result<T> {
-    let cut = device_cut_ahead(&command);
     let sender = sender.clone();
     let result = tokio::spawn(async move {
         let _cut = cut;
