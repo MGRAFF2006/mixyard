@@ -60,8 +60,9 @@ trait IPCHandlerLocal {
 impl IPCHandlerLocal for PipewireManager {
     async fn set_target_mix(&mut self, target: Ulid, mix: Ulid) -> Result<(), Error> {
         if self.profile.target_mix(target) == Some(mix) {
+            // Mixyard: no error, as it may be another client that wired it just now.
             if self.matrix.target_wired(target) {
-                bail!("Target already plays this mix");
+                return Ok(());
             }
             // A switch whose rollback also failed left the target unwired on
             // this mix: asking for the mix again wires it.

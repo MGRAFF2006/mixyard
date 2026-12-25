@@ -341,20 +341,20 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
             }
             break;
         }
-        // The same steps again: the engine did not move (it holds no room, say).
+        let untouched = left_at == Some(status.audio.profile_revision);
+        // The same steps again, and nobody else's doing: the engine did not move (it holds no
+        // room, say).
         let this: Vec<_> = plan
             .steps
             .iter()
             .map(|s| (s.action.to_string(), s.subject.clone(), s.detail.clone()))
             .collect();
-        if previous.as_ref() == Some(&this) {
+        if untouched && previous.as_ref() == Some(&this) {
             break;
         }
         previous = Some(this);
         // A layout this run has not changed itself is saved before anything of it goes.
-        if left_at != Some(status.audio.profile_revision)
-            && loses_strips_or_mixes(&desired, &status, &plan)
-        {
+        if !untouched && loses_strips_or_mixes(&desired, &status, &plan) {
             let saved = back_up_layout(&directory, &status).map_err(|e| {
                 CliError::new(
                     "backup-failed",

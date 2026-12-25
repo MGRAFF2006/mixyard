@@ -307,6 +307,8 @@ EOF_PY
     db=$((-10 - round % 2))
     my_ok set-busy set --store "$CLI_STORE" cli-b cli-mix "$db"
     set_replans=$((set_replans + $(my_field set-busy replans)))
+    my_ok status-set-busy status --store "$CLI_STORE"
+    my_expect status-set-busy matchesDesired=true || fail "set reported success while another program was busy, but the engine differs"
     cli mix set-send-gain cli-b cli-mix -3
     my_ok apply-busy apply --store "$CLI_STORE" --reviewed
     apply_replans=$((apply_replans + $(my_field apply-busy replans)))
