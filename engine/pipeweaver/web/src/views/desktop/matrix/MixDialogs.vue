@@ -18,7 +18,7 @@ export default {
       name: "",
       error: null,
       busy: false,
-      // The button that opened the dialog: its mix can be deleted elsewhere meanwhile.
+      // The button that opened the dialog: its mix can be deleted or used elsewhere meanwhile.
       button: null,
       // Counts the times a dialog opened, so a late answer cannot act on the next one.
       opened: 0,
@@ -49,7 +49,7 @@ export default {
     },
 
     closed() {
-      if (!this.button.isConnected) this.$emit("focus-lost");
+      if (!this.button.isConnected || this.button.disabled) this.$emit("focus-lost");
     },
 
     submitName() {
