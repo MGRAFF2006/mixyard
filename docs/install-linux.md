@@ -406,7 +406,9 @@ the service `journalctl --user -u mixyard-daemon`.
   for a live show. The audio thread needs real-time priority: PipeWire asks
   RTKit for it, or uses your `rtprio` limit. To check, run
   `ps -L -o cls,rtprio,comm -C mixyard-daemon | grep data-loop`: `FF` or `RR`
-  is right, `TS` means the thread runs at normal priority.
+  is right, `TS` means the thread runs at normal priority. On PipeWire 1.0 to
+  1.2, Mixyard follows overrides in `~/.config/pipewire/client-rt.conf.d`, not
+  `client.conf.d`, as other real-time clients do.
 - **No latency claim.** Mixyard adds no buffering of its own in tests, but
   it has not been measured on real devices or under load.
 - **Linux only.** Windows and macOS have no audio engine yet.
