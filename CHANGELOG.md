@@ -77,8 +77,7 @@ branch provides today.
   and sends can be managed with `mixyard-client mix …` and the control API;
   the web UI shows a source × mix grid, a mix choice per target and a meter
   per mix. Each new target gets a new mix, which stays when the target is
-  removed; the web UI cannot delete mixes yet, so after 32 mixes new targets
-  fail until `mixyard-client mix delete` removes unused ones
+  removed; at 32 mixes new targets fail until you delete unused ones
   ([decision](docs/foundation-decision.md#mix-matrix-one-engine-filter-for-all-mixes-2026-12-11)).
 
 ### Changed
