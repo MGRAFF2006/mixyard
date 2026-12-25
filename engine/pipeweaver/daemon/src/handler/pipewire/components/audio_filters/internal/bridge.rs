@@ -305,7 +305,8 @@ impl BridgePlaybackFilter {
         // Twice the reserve is more than the two sides' cycles leave by themselves. More is what
         // the capture side pushed before these outputs were linked, or what a much shorter cycle
         // leaves over; it is dropped down to the reserve rather than kept as latency.
-        let backlog = if available > 2 * (reserve + SLACK) {
+        let slack = if apart { SLACK } else { 0 };
+        let backlog = if available > 2 * (reserve + slack) {
             available - reserve
         } else {
             0
