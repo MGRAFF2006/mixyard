@@ -13,7 +13,8 @@ use std::{
 /// connection with the next of the answers in argv[3:] ("" closes the connection without one).
 /// After the last it removes the socket, as the daemon does first, and ends argv[2] seconds later.
 /// If argv[2] is "fail" it ends after a second with the reason in the lock file, which another
-/// daemon has replaced by then; if it is "old", it never makes one.
+/// daemon has replaced by then; if it is "killed", without a word; if it is "old", it never makes
+/// a lock file.
 const DAEMON: &str = r#"
 import fcntl, os, socket, sys, time
 path, linger, answers = sys.argv[1], sys.argv[2], sys.argv[3:]
@@ -39,8 +40,12 @@ if linger == "fail":
     time.sleep(1)
     lock.write("the engine hung")
     lock.flush()
+elif linger == "killed":
+    time.sleep(1)
 elif linger != "old":
     time.sleep(float(linger))
+    lock.write("stopped")
+    lock.flush()
 "#;
 
 struct Fixture {
@@ -100,6 +105,16 @@ fn assert_stopped(output: &Output) {
     let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(answer["stopped"], true);
     assert_eq!(answer["wasRunning"], true);
+}
+
+#[test]
+fn a_daemon_killed_while_it_stops_did_not_stop_cleanly() {
+    let fixture = Fixture::new("killed", "killed", &[r#""Ok""#]);
+    let output = fixture.stop();
+    assert_eq!(output.status.code(), Some(4));
+    let error = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(error.contains("stop-failed"), "{error}");
+    assert!(error.contains("killed or crashed"), "{error}");
 }
 
 #[test]
