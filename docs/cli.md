@@ -99,8 +99,9 @@ engine, filters included, as `engine-layout-<unix time>.json` in a directory
 next to the profile store (`~/.local/share/mixyard/profiles-replaced`) and
 reports the path as `replacedLayoutSavedAs` (otherwise `null`). To go back to
 it, stop the daemon, copy that file over
-`~/.config/mixyard-daemon/mixyard-profile.json` and start the daemon; real
-devices then need attaching again. If the file cannot be written, the engine
+`~/.config/mixyard-daemon/mixyard-profile.json` (with `XDG_CONFIG_HOME` set, in
+`mixyard-daemon` there) and start the daemon; real devices then need attaching
+again. If the file cannot be written, the engine
 is not changed. A change made in the web UI while `apply` runs may be in neither the
 file nor the engine. Mixyard never deletes these files, except on
 `scripts/preview.sh uninstall --purge`; delete old ones as you like.

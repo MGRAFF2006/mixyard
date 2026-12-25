@@ -182,33 +182,34 @@ fn back_up_layout(store: &Path, status: &DaemonStatus) -> std::io::Result<PathBu
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |t| t.as_secs());
-    // One apply runs at a time (the daemon's lock), so no other one takes the name meanwhile.
-    let path = std::iter::once(format!("engine-layout-{now}.json"))
-        .chain((1..).map(|n| format!("engine-layout-{now}-{n}.json")))
-        .map(|name| directory.join(name))
-        .find(|path| {
-            path.symlink_metadata().is_err()
-                && path.with_extension("json.tmp").symlink_metadata().is_err()
-        })
-        .expect("the names do not end");
+    let names = std::iter::once(format!("engine-layout-{now}.json"))
+        .chain((1..).map(|n| format!("engine-layout-{now}-{n}.json")));
     // Complete and on disk under its name before the engine changes.
+    let path = (names.map(|name| directory.join(name)))
+        .find_map(|path| match write_new(&path, &layout) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => None,
+            written => Some(written.map(|()| path)),
+        })
+        .expect("the names do not end")?;
+    for directory in [Some(directory.as_path()), directory.parent()] {
+        std::fs::File::open(directory.expect("the store has a parent"))?.sync_all()?;
+    }
+    Ok(path)
+}
+
+/// Writes the file `path` completely or not at all; never over another file.
+fn write_new(path: &Path, content: &[u8]) -> std::io::Result<()> {
     let unfinished = path.with_extension("json.tmp");
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(&unfinished)?;
-    let written = (file.write_all(&layout))
+    let written = (file.write_all(content))
         .and_then(|()| file.sync_all())
-        .and_then(|()| std::fs::rename(&unfinished, &path));
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&unfinished);
-        return Err(e);
-    }
-    for directory in [Some(directory.as_path()), directory.parent()] {
-        std::fs::File::open(directory.expect("the store has a parent"))?.sync_all()?;
-    }
-    Ok(path)
+        // Unlike a rename, a link does not replace a file that has the name.
+        .and_then(|()| std::fs::hard_link(&unfinished, path));
+    std::fs::remove_file(&unfinished).and(written)
 }
 
 fn map(config: &Config) -> Result<Desired, CliError> {
