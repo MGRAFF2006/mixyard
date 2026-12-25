@@ -228,7 +228,8 @@ async fn websocket(
                                     // A revoke or disarm cuts its device off now, however long
                                     // the requests before it take (#160, #164).
                                     let cut = match &request.data {
-                                        DaemonRequest::Pipewire(command) => device_cut_ahead(command),
+                                        DaemonRequest::Pipewire(command)
+                                        | DaemonRequest::PipewireAt(_, command) => device_cut_ahead(command),
                                         _ => None,
                                     };
                                     if requests.try_send((request, cut)).is_err() {

@@ -213,6 +213,7 @@ impl PipewireManager {
     async fn get_audio_config(&self) -> AudioConfiguration {
         AudioConfiguration {
             profile: self.profile.clone(),
+            profile_revision: 0, // the primary worker counts it
             filter_config: self.filter_config.clone(),
             devices: {
                 let mut devices = self.node_list.clone();

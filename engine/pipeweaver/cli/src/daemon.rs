@@ -63,6 +63,14 @@ impl std::fmt::Display for Unavailable {
 
 impl std::error::Error for Unavailable {}
 
+/// What became of a command of [`Engine::run_at`].
+pub enum Ran {
+    Done,
+    Refused(String),
+    /// It did not run: the profile is no longer the one it was decided on.
+    Outdated,
+}
+
 pub struct Engine {
     runtime: Runtime,
     client: IPCClient,
@@ -160,6 +168,22 @@ impl Engine {
             }
             DaemonResponse::Err(e) => Err(anyhow!("the daemon refused its status: {e}")),
             other => Err(anyhow!("unexpected answer to a status request: {other:?}")),
+        }
+    }
+
+    /// Run one engine command that was decided on the profile of `revision`, and take on the
+    /// revision after it. If another program has changed the profile since, nothing runs.
+    pub fn run_at(&mut self, revision: &mut u64, command: APICommand) -> anyhow::Result<Ran> {
+        match self.request(DaemonRequest::PipewireAt(*revision, command))? {
+            DaemonResponse::PipewireAt(_, PWCommandResponse::Err(e)) | DaemonResponse::Err(e) => {
+                Ok(Ran::Refused(e))
+            }
+            DaemonResponse::PipewireAt(after, _) => {
+                *revision = after;
+                Ok(Ran::Done)
+            }
+            DaemonResponse::ProfileChanged => Ok(Ran::Outdated),
+            other => Err(anyhow!("unexpected answer to a command: {other:?}")),
         }
     }
 
