@@ -69,9 +69,9 @@ pub(crate) trait PhysicalDevices {
     fn name_is_shared(&self, name: &Option<String>, direction: DeviceType) -> bool;
     /// Mixyard: records that a physical output strip has this device, and brings a new one to the
     /// mute and volume of a strip that syncs them. Those reach only the devices recorded here, so
-    /// every way a device joins a strip (attach, hotplug, rename, arming) goes through this, and
-    /// before it is linked: nothing may play in between at the device's own level.
-    fn output_track(&mut self, strip: Ulid, node_id: u32);
+    /// [`SessionGrants::playback_link`] does this first, armed or not, and links nothing if it
+    /// fails: nothing may play at the device's own level.
+    fn output_track(&mut self, strip: Ulid, node_id: u32) -> Result<()>;
 }
 
 impl PhysicalDevices for PipewireManager {
@@ -151,11 +151,6 @@ impl PhysicalDevices for PipewireManager {
         for node_id in matched {
             match node_type {
                 NodeType::PhysicalSource => self.capture_link(node_id, id).await?,
-                NodeType::PhysicalTarget => {
-                    // A renamed strip starts without any (upstream left it so).
-                    self.output_track(id, node_id);
-                    self.playback_link(id, node_id).await?;
-                }
                 _ => self.playback_link(id, node_id).await?,
             }
         }
@@ -201,7 +196,6 @@ impl PhysicalDevices for PipewireManager {
 
                         // Got a hit, attach to our filter, and bring it into the tree.
                         // Mixyard: only while the output is armed (session.rs).
-                        self.output_track(device.description.id, node.node_id);
                         self.playback_link(device.description.id, node.node_id)
                             .await?;
 
@@ -233,7 +227,6 @@ impl PhysicalDevices for PipewireManager {
                             device.description.id, node.node_id
                         );
 
-                        self.output_track(device.description.id, node.node_id);
                         self.playback_link(device.description.id, node.node_id)
                             .await?;
 
@@ -483,7 +476,6 @@ impl PhysicalDevices for PipewireManager {
                 device.attached_devices.push(new_node);
 
                 // Mixyard: the attachment is recorded; audio flows only while armed.
-                self.output_track(id, node_id);
                 self.playback_link(id, node_id).await?;
             }
             NodeType::VirtualTarget => {
@@ -636,25 +628,21 @@ impl PhysicalDevices for PipewireManager {
         self.devices_named(name, direction).len() > 1
     }
 
-    fn output_track(&mut self, strip: Ulid, node_id: u32) {
-        let devices = self.physical_target.entry(strip).or_default();
-        if devices.contains(&node_id) {
-            return;
+    fn output_track(&mut self, strip: Ulid, node_id: u32) -> Result<()> {
+        if (self.physical_target.get(&strip)).is_some_and(|devices| devices.contains(&node_id)) {
+            return Ok(());
         }
-        devices.push(node_id);
         if let Some(target) = self.get_physical_target(strip)
             && target.sync_with_devices
         {
             let (volume, muted) = (target.volume, target.mute_state == MuteState::Muted);
-            for message in [
-                PipewireMessage::SetDeviceVolume(node_id, volume),
-                PipewireMessage::SetDeviceMute(node_id, muted),
-            ] {
-                if let Err(e) = self.pipewire().send_message(message) {
-                    warn!("Cannot bring output {node_id} to its strip's level: {e}");
-                }
-            }
+            self.pipewire()
+                .send_message(PipewireMessage::SetDeviceMute(node_id, muted))?;
+            self.pipewire()
+                .send_message(PipewireMessage::SetDeviceVolume(node_id, volume))?;
         }
+        self.physical_target.entry(strip).or_default().push(node_id);
+        Ok(())
     }
 }
 

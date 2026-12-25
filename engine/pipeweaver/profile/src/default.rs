@@ -126,6 +126,42 @@ mod tests {
     use crate::Profile;
 
     #[test]
+    fn first_virtual_mix_can_be_muted_reopened_and_removed() {
+        let mut profile = Profile::base_settings();
+        let browser = profile
+            .devices
+            .sources
+            .virtual_devices
+            .iter()
+            .find(|source| source.description.name == "Browser")
+            .unwrap()
+            .description
+            .id;
+        let chat = profile
+            .devices
+            .targets
+            .virtual_devices
+            .iter()
+            .find(|target| target.description.name == "Chat Mic")
+            .unwrap();
+        let mix = chat.mix;
+        assert_eq!(profile.mix(mix).unwrap().name, "Chat Mic");
+
+        profile.add_send(browser, mix, 0.0).unwrap();
+        assert!(!profile.is_source_silent(browser));
+        profile.set_send_mute(browser, mix, true).unwrap();
+        assert!(profile.is_source_silent(browser));
+        profile.set_send_mute(browser, mix, false).unwrap();
+
+        let saved = serde_json::to_vec(&profile).unwrap();
+        let mut reopened: Profile = serde_json::from_slice(&saved).unwrap();
+        reopened.forget_session_choices();
+        assert!(!reopened.is_source_silent(browser));
+        reopened.remove_send(browser, mix).unwrap();
+        assert!(reopened.sends.is_empty());
+    }
+
+    #[test]
     fn first_start_touches_nothing_outside_mixyard() {
         let profile = Profile::base_settings();
         let devices = &profile.devices;

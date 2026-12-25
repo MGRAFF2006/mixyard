@@ -71,6 +71,14 @@ impl Store {
         }
     }
 
+    /// Waits for no further device. Upstream still handles every one reported before this first.
+    pub(crate) fn initial_devices_end(&mut self) {
+        if !matches!(self.initial_devices, InitialDevices::Reported) {
+            self.initial_devices = InitialDevices::Pending(HashSet::new());
+            self.initial_devices_check();
+        }
+    }
+
     fn initial_devices_check(&mut self) {
         if let InitialDevices::Pending(pending) = &self.initial_devices
             && pending.is_empty()
@@ -85,12 +93,12 @@ impl Store {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::registry::device_node::RegistryDeviceNode;
     use std::sync::mpsc;
 
-    fn node(sent_upstream: bool) -> RegistryDeviceNode {
+    pub(in crate::store) fn node(sent_upstream: bool) -> RegistryDeviceNode {
         RegistryDeviceNode {
             object_serial: 1,
             parent_id: None,
@@ -161,6 +169,20 @@ mod tests {
         assert_eq!(reported(&rx), 0, "the withdrawn device is not back yet");
         store.initial_device_settled(40);
         assert_eq!(reported(&rx), 1);
+    }
+
+    #[test]
+    fn the_wait_for_a_device_that_never_completes_can_be_ended_once() {
+        let (tx, rx) = mpsc::channel();
+        let mut store = Store::new(tx);
+        store.set_initial_sync(5);
+        store.unmanaged_device_nodes.insert(40, node(false));
+        assert!(store.initial_sync_done(5));
+        store.initial_devices_end();
+        assert_eq!(reported(&rx), 1);
+        store.initial_devices_end();
+        store.initial_device_settled(40);
+        assert_eq!(reported(&rx), 0);
     }
 
     #[test]

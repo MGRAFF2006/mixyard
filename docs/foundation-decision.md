@@ -234,10 +234,6 @@ every cycle, so the same lag could arise there; since the real-time work of
   Ownership is per route: a microphone that switches inputs on the same
   node (a headset on a combo jack) keeps the new input's mute, and Mixyard
   does not mute a route until PipeWire has reported that route's mute.
-- **Mix management in the UI is minimal.** The first matrix UI shows sends and
-  lets each target choose its mix. Creating, renaming and deleting mixes from
-  the UI, and sends on faders, follow in a separate PR; the CLI and the API
-  already have them.
 - **Upstream has no tests.** The fork carries its own unit tests and the
   [headless audio suite](../tests/linux-audio/README.md), which runs on every
   pull request on PipeWire 1.0 and 1.4.
