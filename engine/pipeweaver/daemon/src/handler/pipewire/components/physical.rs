@@ -6,7 +6,7 @@ use crate::handler::pipewire::components::session::SessionGrants;
 use crate::handler::pipewire::manager::PipewireManager;
 use crate::handler::primary_worker::WorkerMessage;
 use anyhow::{Result, anyhow, bail};
-use log::debug;
+use log::{debug, warn};
 use pipeweaver_ipc::commands::PhysicalDevice;
 use pipeweaver_pipewire::{DeviceNode, MediaClass, PipewireMessage};
 use pipeweaver_profile::PhysicalDeviceDescriptor;
@@ -61,9 +61,12 @@ pub(crate) trait PhysicalDevices {
 
     fn locate_node(&self, descriptor: PhysicalDeviceDescriptor) -> Option<&DeviceNode>;
 
-    /// Mixyard: every device an attachment with this node name stands for. Usually one; two
-    /// devices can share a name, and then hotplug attaches both.
+    /// Mixyard: every device present with this node name. An attachment stands for the only one:
+    /// a name two devices share does not say which is meant (see [`Self::name_is_shared`]).
     fn devices_named(&self, name: &Option<String>, direction: DeviceType) -> Vec<u32>;
+    /// Mixyard: whether two or more present devices have this node name. None of them is then
+    /// attached, consented to or armed; one that already was keeps its links.
+    fn name_is_shared(&self, name: &Option<String>, direction: DeviceType) -> bool;
     /// Mixyard: records that a physical output strip has this device. A strip that syncs mute
     /// and volume sends them to the devices recorded here, so every way a device joins a strip
     /// (attach, hotplug, rename) goes through this.
@@ -135,6 +138,13 @@ impl PhysicalDevices for PipewireManager {
             .filter(|device| {
                 (devices.iter()).any(|paired| same_node_name(&paired.name, &device.name))
             })
+            .filter(|device| {
+                !self.name_is_shared(&device.name, device_type)
+                    || match device_type {
+                        DeviceType::Source => self.capture_allowed(device.node_id),
+                        DeviceType::Target => self.playback_allowed(device.node_id),
+                    }
+            })
             .map(|device| device.node_id)
             .collect();
         for node_id in matched {
@@ -170,6 +180,13 @@ impl PhysicalDevices for PipewireManager {
         node: PhysicalDevice,
         sender: Sender<WorkerMessage>,
     ) -> Result<()> {
+        if self.name_is_shared(&node.name, DeviceType::Target) {
+            warn!(
+                "Not attaching {}: another output is named {:?} too",
+                node.node_id, node.name
+            );
+            return Ok(());
+        }
         let mut changed = false;
         // Same as source node above, so read the comments there :)
         let devices = self.profile.devices.targets.physical_devices.clone();
@@ -443,7 +460,13 @@ impl PhysicalDevices for PipewireManager {
             NodeType::PhysicalSource => DeviceType::Source,
             _ => DeviceType::Target,
         };
-        if self.devices_named(&node.name, direction).len() > 1 {
+        if !self.devices_named(&node.name, direction).contains(&node_id) {
+            bail!(match direction {
+                DeviceType::Source => "This device is not an input",
+                DeviceType::Target => "This device is not an output",
+            });
+        }
+        if self.name_is_shared(&node.name, direction) {
             bail!(
                 "More than one device is named {:?}, so it cannot be attached",
                 node.name.as_deref().unwrap_or_default()
@@ -654,6 +677,10 @@ impl PhysicalDevices for PipewireManager {
             .collect()
     }
 
+    fn name_is_shared(&self, name: &Option<String>, direction: DeviceType) -> bool {
+        self.devices_named(name, direction).len() > 1
+    }
+
     fn output_track(&mut self, strip: Ulid, node_id: u32) {
         let devices = self.physical_target.entry(strip).or_default();
         if !devices.contains(&node_id) {
@@ -677,6 +704,13 @@ impl PhysicalDevicesLocal for PipewireManager {
         node: PhysicalDevice,
         sender: Sender<WorkerMessage>,
     ) -> Result<()> {
+        if self.name_is_shared(&node.name, DeviceType::Source) {
+            warn!(
+                "Not attaching {}: another input is named {:?} too",
+                node.node_id, node.name
+            );
+            return Ok(());
+        }
         let mut changed = false;
         // We need to check through our profile to see if we can find this device
         let devices = self.profile.devices.sources.physical_devices.clone();

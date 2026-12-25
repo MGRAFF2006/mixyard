@@ -21,13 +21,14 @@ use crate::handler::pipewire::components::filters::FilterManagement;
 use crate::handler::pipewire::components::links::LinkManagement;
 use crate::handler::pipewire::components::mute::MuteManager;
 use crate::handler::pipewire::components::node::NodeManagement;
+use crate::handler::pipewire::components::physical::PhysicalDevices;
 use crate::handler::pipewire::manager::PipewireManager;
 use anyhow::{Result, anyhow, bail};
 use log::{debug, info, warn};
 use pipeweaver_ipc::commands::AttachmentState;
 use pipeweaver_pipewire::{DeviceNode, LinkType, MediaClass};
 use pipeweaver_profile::PhysicalDeviceDescriptor;
-use pipeweaver_shared::NodeType;
+use pipeweaver_shared::{DeviceType, NodeType};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use ulid::Ulid;
@@ -295,6 +296,9 @@ impl SessionGrants for PipewireManager {
         if !still_listed(&node, serial, name) {
             bail!("This device changed since it was listed; check it again before granting");
         }
+        if self.name_is_shared(&node.name, DeviceType::Source) {
+            bail!("More than one input is named {name:?}, so consent could reach the wrong one");
+        }
         self.grants.give(Grant::Capture, &node)?;
         info!("Consent granted for {:?}", node.name);
         if !node.is_usable {
@@ -360,6 +364,9 @@ impl SessionGrants for PipewireManager {
         if !still_listed(&node, serial, name) {
             bail!("This device changed since it was listed; check it again before arming");
         }
+        if self.name_is_shared(&node.name, DeviceType::Target) {
+            bail!("More than one output is named {name:?}, so the wrong one could play");
+        }
         self.grants.give(Grant::Playback, &node)?;
         info!("Output armed: {:?}", node.name);
         if !node.is_usable {
@@ -368,6 +375,10 @@ impl SessionGrants for PipewireManager {
         let mut result = Ok(());
         for (strip, listed) in strips {
             if listed {
+                // Not yet if another device had its name when it came.
+                if self.get_node_type(strip) == Some(NodeType::PhysicalTarget) {
+                    self.output_track(strip, node_id);
+                }
                 result = result.and(self.playback_link(strip, node_id).await);
             }
         }
@@ -380,8 +391,8 @@ impl SessionGrants for PipewireManager {
                 "Linking {:?} failed, so it was disarmed again{}",
                 node.name.as_deref().unwrap_or_default(),
                 if foreign {
-                    ". Another program already links Mixyard to it: remove that link (in a \
-                     patchbay, for example), then arm it again"
+                    ". Another program also links to it: if that link comes from the same Mixyard \
+                     output, remove it (in a patchbay, for example), then arm it again"
                 } else {
                     ""
                 }
@@ -450,11 +461,20 @@ impl SessionGrants for PipewireManager {
 
     fn attachment_states(&self) -> HashMap<Ulid, Vec<AttachmentState>> {
         let state = |descriptor: &PhysicalDeviceDescriptor, capture: bool| {
-            let node = (self.device_nodes.values())
-                .find(|node| node.name.is_some() && node.name == descriptor.name);
+            let (grant, direction) = if capture {
+                (Grant::Capture, DeviceType::Source)
+            } else {
+                (Grant::Playback, DeviceType::Target)
+            };
+            let ids = self.devices_named(&descriptor.name, direction);
+            let nodes = || ids.iter().filter_map(|id| self.device_nodes.get(id));
+            let node = (nodes().find(|node| self.grants.allows(grant, node))).or(nodes().next());
             match node {
                 None => AttachmentState::Missing,
                 Some(node) if !node.is_usable => AttachmentState::Unusable,
+                Some(node) if ids.len() > 1 && !self.grants.allows(grant, node) => {
+                    AttachmentState::Unusable
+                }
                 Some(node) if capture && !self.grants.allows(Grant::Capture, node) => {
                     AttachmentState::NeedsConsent
                 }

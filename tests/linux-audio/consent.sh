@@ -388,7 +388,36 @@ consent_cases() {
   sleep 1
   check "the output that came back is disarmed" pwh_ok a-out2-back links --to ci_hw_out2 --expect-count 0
   check "status: its attachment is disarmed" c_attachment Cspk 1 Disarmed
-  pw-cli destroy "$(pw_id ci_hw_out2)" > /dev/null
+
+  # A second output of that name: the attachment stands for the one that was there. Nobody chose
+  # the other, so it gets no links, no attachment and no arming, and nor does the first anew.
+  local first second refusal="$CASE_OUT/a-twin.log"
+  cli arm ci_hw_out2
+  first=$(pw_id ci_hw_out2)
+  pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=ci_hw_out2
+    node.description=\"CI Hardware Output 2 twin\" media.class=Audio/Sink audio.position=[FL FR] object.linger=true }" > /dev/null
+  for _ in $(seq 50); do pwh_quiet a-twin-up nodes --prop node.name=ci_hw_out2 --expect-count 2 && break; sleep 0.1; done
+  sleep 1
+  check "the armed output keeps its links, one of the same name gets none" \
+    pwh_ok a-twin links --to ci_hw_out2 --expect-count 2
+  second=$(pwh nodes --prop node.name=ci_hw_out2 | python3 -c '
+import json, sys
+print(next(n["id"] for n in json.load(sys.stdin)["nodes"] if str(n["id"]) != sys.argv[1]))' "$first")
+  cli node create physical-target Ctwin
+  expect_fail "the second output of that name cannot be attached" \
+    sh -c '"$1" node edit Ctwin attach-physical-node "$2" > "$3" 2>&1' _ "$BIN/mixyard-client" "$second" "$refusal"
+  check "the refusal says why" grep -q "More than one device is named" "$refusal"
+  cli node edit Ctwin remove
+  c_grant_as Target SetOutputArmed ci_hw_out2 ci_hw_out2 "$CASE_OUT/a-twin-arm.json" || fail "the daemon does not list ci_hw_out2"
+  check "nor can either be armed while both are there" grep -q "More than one output is named" "$CASE_OUT/a-twin-arm.json"
+  pw-cli destroy "$first" > /dev/null
+  sleep 1
+  check "with the armed one gone, the other stays silent" pwh_ok a-twin-left links --to ci_hw_out2 --expect-count 0
+  check "status: the attachment is disarmed again" c_attachment Cspk 1 Disarmed
+  pw-cli destroy "$second" > /dev/null
+  expect_fail "a microphone cannot be attached to an output" \
+    sh -c '"$1" node edit Cspk attach-physical-node "$2" > "$3" 2>&1' _ "$BIN/mixyard-client" "$(pw_id ci_hw_source)" "$refusal"
+  check "the refusal names the direction" grep -q "not an output" "$refusal"
 
   # An engine restart forgets consent and arming. (A daemon restart forgets the attachments
   # themselves; see case 10.)
@@ -436,7 +465,7 @@ consent_cases() {
   expect_fail "arming an output another program already links is refused" \
     sh -c '"$1" arm ci_hw_sink > "$2" 2>&1' _ "$BIN/mixyard-client" "$CASE_OUT/f-out-arm.log"
   check "the refusal names the other program's link" \
-    grep -q "Another program already links Mixyard to it" "$CASE_OUT/f-out-arm.log"
+    grep -q "Another program also links to it" "$CASE_OUT/f-out-arm.log"
   check "that link is untouched" test "$(c_link_ids mixyard_mon ci_hw_sink)" = "$theirs"
   check "status: ci_hw_sink is disarmed" c_device_flag Target ci_hw_sink armed false
   pwh_ok f-out-unlink unlink mixyard_mon ci_hw_sink || fail "could not unlink mixyard_mon -> ci_hw_sink"

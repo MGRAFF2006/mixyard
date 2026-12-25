@@ -82,10 +82,10 @@ branch provides today.
 - **Real devices stay under your control.** A physical output strip that syncs
   mute and volume with its device still does so after a rename; before, its
   mute no longer reached the device, which kept playing (#185). When arming
-  an output fails because another program already links it to Mixyard, the
-  message says so (#157).
-  A device whose name another one shares cannot be attached, and detaching
-  releases every device of that name.
+  an output fails and another program links to it too, the message says so
+  (#157). While two devices share a name, neither can be attached, armed or
+  given consent; one that already plays goes on alone. An input can no longer
+  be attached to an output strip, or the other way round.
 - **The engine starts again when PipeWire goes away** in the middle of its
   start, or while it waits for PipeWire's answer, instead of waiting for ever
   (#202).
