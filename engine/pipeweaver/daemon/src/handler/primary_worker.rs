@@ -681,6 +681,11 @@ async fn set_autostart(enabled: bool) -> Result<()> {
                 String::from_utf8_lossy(&output.stderr).trim()
             );
         }
+        // One made before the service was installed.
+        let entry = get_autostart_file()?;
+        if entry.exists() {
+            fs::remove_file(entry)?;
+        }
         return Ok(());
     }
     if ashpd::is_sandboxed() {
