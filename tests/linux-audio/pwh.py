@@ -1277,7 +1277,7 @@ def cmd_versions(args):
 # ---------------------------------------------------------------- soak sampling
 
 def xruns():
-    """Sum of pw-top's ERR column (driver xruns plus follower errors), last iteration."""
+    """pw-top's ERR column (driver xruns or follower errors) per node id, last iteration."""
     text = subprocess.run(["pw-top", "-b", "-n", "2"], capture_output=True, text=True, timeout=20).stdout
     blocks, current = [], None
     for line in text.splitlines():
@@ -1291,7 +1291,7 @@ def xruns():
             current[int(cols[1])] = int(cols[err])
     if not blocks:
         raise ValueError("pw-top printed no table: " + text[:200])
-    return sum(blocks[-1].values())
+    return blocks[-1]
 
 
 def rss_kib(pid):
@@ -1312,20 +1312,24 @@ def parse_pids(items):
 
 def cmd_sample(args):
     pids = parse_pids(args.pid)
-    row = {"t": round(time.monotonic(), 3), "xruns": xruns()}
+    row = {"t": round(time.monotonic(), 3), "xruns": sum(xruns().values())}
     row.update({f"rss_kib.{n}": rss_kib(p) for n, p in pids.items()})
     return out({"check": "sample", **row}, True)
 
 
 def cmd_sample_loop(args):
-    """Appends one JSON sample per interval to --out until killed."""
+    """Appends one JSON sample per interval to --out until killed. Its xruns are those since the
+    sample before, counted per node: a node that goes takes its counter with it."""
     pids = parse_pids(args.pid)
+    counted = {}
     start = time.monotonic()
     with open(args.out, "a") as f:
         while True:
             row = {"t": round(time.monotonic() - start, 3)}
             try:
-                row["xruns"] = xruns()
+                errors = xruns()
+                row["xruns"] = sum(max(0, n - counted.get(node, 0)) for node, n in errors.items())
+                counted = errors
                 row.update({f"rss_kib.{n}": rss_kib(p) for n, p in pids.items()})
             except (OSError, ValueError, subprocess.SubprocessError) as e:
                 row["error"] = str(e)
@@ -1344,7 +1348,7 @@ def cmd_soak_check(args):
     if len(steady) < 2:
         return out({**res, "error": "fewer than 2 steady samples"}, False)
     res["duration_s"] = steady[-1]["t"] - steady[0]["t"]
-    res["xruns"] = steady[-1]["xruns"] - steady[0]["xruns"]
+    res["xruns"] = sum(r["xruns"] for r in steady[1:])
     growth = {}
     for key in steady[0]:
         if key.startswith("rss_kib."):
