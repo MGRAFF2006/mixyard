@@ -167,8 +167,8 @@ This walk-through builds a small setup from
   that a call or recording app can pick, and the `monitor` mix on your
   headphones.
 
-The web UI cannot create or delete mixes yet, so this part uses the `mixyard`
-command. The UI shows the result: a strip per source and output, and the
+This part uses the `mixyard` command and a profile file, which you can keep
+and apply again. The UI can build the same setup by hand, and shows the result: a strip per source and output, and the
 send levels in its **Mixes** tab. It also has the consent and arming
 switches.
 
@@ -435,8 +435,7 @@ the service `journalctl --user -u mixyard-daemon`.
 - **Linux only.** Windows and macOS have no audio engine yet.
 - **No access control on the local API.** Any program or user on your
   computer that can reach `127.0.0.1:6498` can control Mixyard.
-- The UI cannot create, rename or delete mixes yet (use profiles), and
-  Mixyard cannot move applications into its devices for you (use your sound
+- Mixyard cannot move applications into its devices for you (use your sound
   settings).
 - Not packaged: no release archive, distribution package or desktop entry
   yet.

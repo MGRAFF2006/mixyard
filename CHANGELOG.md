@@ -53,6 +53,8 @@ branch provides today.
   `THIRD_PARTY_NOTICES.md` covers upstream code, images and the system
   libraries the binaries link. The release archive carries both, a quick
   start for the packaged binaries and `starter.json` (#186, #187).
+- **Mix management in the web UI.** The Mixes tab creates, renames and deletes
+  mixes; one that an output plays cannot be deleted.
 - **Mix matrix in the Linux engine.** Up to 32 mixes from up to 64 sources,
   rendered in one PipeWire filter in the engine daemon. Each source has a send
   into each mix, with a level from −90 to +12 dB and a mute; a source without
