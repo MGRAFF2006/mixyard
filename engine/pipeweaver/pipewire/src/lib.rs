@@ -144,10 +144,14 @@ pub enum PipewireInternalMessage {
 /// Mixyard: tells the message loop that the PipeWire thread has ended, also after a panic.
 /// PipeWire's channel keeps taking messages when nothing reads them any more, so whoever waited
 /// for an answer to one would wait for ever, and the engine could neither restart nor stop.
-struct Ended(Sender);
+/// After a panic it also reports the end of the connection, which the thread did not get to.
+struct Ended(Sender, mpsc::Sender<PipewireReceiver>);
 
 impl Drop for Ended {
     fn drop(&mut self) {
+        if thread::panicking() {
+            let _ = self.1.send(PipewireReceiver::Exited);
+        }
         let _ = self.0.send(PipewireInternalMessage::Ended);
     }
 }
@@ -218,7 +222,7 @@ impl PipewireRunner {
         let (start_tx, start_rx) = oneshot::channel();
 
         // Next, spawn up the pipewire mainloop in a separate thread
-        let ended = Ended(tx.clone());
+        let ended = Ended(tx.clone(), callback_tx.clone());
         let pipewire_handle = thread::spawn(move || {
             let _ended = ended;
             run_pw_main_loop(pw_rx, start_tx, callback_tx)
@@ -779,7 +783,8 @@ mod message_loop_tests {
     fn waits_end_with_the_pipewire_thread() {
         let (pw_tx, _pw_rx) = pipewire::channel::channel();
         let (tx, rx) = mpsc::channel();
-        let ended = Ended(tx.clone());
+        let (events, reported) = mpsc::channel();
+        let ended = Ended(tx.clone(), events);
         let messages = thread::spawn(|| run_message_loop(rx, pw_tx));
 
         // Taken by nobody: the PipeWire thread is on its way out.
@@ -794,5 +799,19 @@ mod message_loop_tests {
         messages.join().unwrap();
         assert!(waiting.recv_timeout(Duration::from_secs(5)).is_err());
         assert!(quitting.recv_timeout(Duration::from_secs(5)).is_err());
+        assert!(reported.recv().is_err());
+    }
+
+    #[test]
+    fn a_panicked_pipewire_thread_is_reported() {
+        let (tx, _rx) = mpsc::channel();
+        let (events, reported) = mpsc::channel();
+        let ended = Ended(tx, events);
+        let panicked = thread::spawn(move || {
+            let _ended = ended;
+            panic!("on purpose");
+        });
+        assert!(panicked.join().is_err());
+        assert_eq!(reported.recv(), Ok(PipewireReceiver::Exited));
     }
 }
