@@ -136,7 +136,16 @@ daemon_start() {
   DAEMON_MAPS=$CASE_OUT/daemon-$1.maps
   # A fresh audit log: rt_audit_check accepts only this daemon's lines.
   rm -f "$DAEMON_RT_LOG"
-  LD_PRELOAD=$RT_AUDIT_SO MIXYARD_RT_AUDIT_LOG=$DAEMON_RT_LOG \
+  # What the daemon sends to PipeWire, for metadata_untouched. Large, so not among the results.
+  local protocol=()
+  DAEMON_PROTOCOL_LOG=""
+  case $1 in
+    first | restart)
+      DAEMON_PROTOCOL_LOG=$SESSION_DIR/protocol-$1.log
+      protocol=(PIPEWIRE_DEBUG=conn.protocol-native:4 "PIPEWIRE_LOG=$DAEMON_PROTOCOL_LOG")
+      ;;
+  esac
+  env "${protocol[@]}" LD_PRELOAD="$RT_AUDIT_SO" MIXYARD_RT_AUDIT_LOG="$DAEMON_RT_LOG" \
     "$BIN/mixyard-daemon" --background > "$DAEMON_LOG" 2>&1 &
   DAEMON_PID=$!
   DAEMON_AUDIT_PID=$DAEMON_PID
@@ -161,6 +170,13 @@ daemon_start() {
     wait_node "$node" > /dev/null || fail "$node did not appear"
   done
   sleep 1 # let the daemon finish linking its filters
+}
+
+# metadata_untouched LABEL: over the whole run of the daemon that just stopped, it sent
+# PipeWire no metadata write: no default device, no stream target (#154).
+metadata_untouched() {
+  pwh_ok "metadata-writes-$1" metadata-writes "$DAEMON_PROTOCOL_LOG" || return 1
+  rm -f "$DAEMON_PROTOCOL_LOG"
 }
 
 # daemon_stop LABEL: SIGTERM; the daemon must exit by itself with status 0 and
@@ -226,6 +242,24 @@ pwh node-names > "$CASE_OUT/baseline-nodes.txt" || fail "no baseline node list"
 
 pwh tone "$CASE_OUT/low.wav" --tone "$LOW=$AMP" --seconds "$TONE_SECONDS" --rate "$RATE" > /dev/null
 pwh_ok metadata-baseline metadata --save "$CASE_OUT/default-metadata-before.json"
+
+# Positive control for metadata_untouched: the same log shows the write of another client, also
+# with a key and a value that look like something else in the log.
+CONTROL_KEY=PipeWire:Interface:Metadata
+PIPEWIRE_DEBUG=conn.protocol-native:4 PIPEWIRE_LOG=$SESSION_DIR/protocol-control.log \
+  pw-metadata -n settings 0 "$CONTROL_KEY" '>>>> out: done] <<<< in "1"' > /dev/null
+pw-metadata -n settings -d 0 "$CONTROL_KEY" > /dev/null
+check "PipeWire's protocol log shows a metadata write" \
+  pwh_ok metadata-writes-control metadata-writes "$SESSION_DIR/protocol-control.log" --expect-key "$CONTROL_KEY"
+expect_fail "metadata-writes detects a metadata write" \
+  pwh_quiet negative-metadata-writes metadata-writes "$SESSION_DIR/protocol-control.log"
+# The same log with a clear() (method 2, no arguments) in place of the write; the metadata is
+# the third object pw-metadata makes on its connection.
+sed -E '/ out: id:3 op:1 /,/ out: done/{s/ op:1 / op:2 /;/ (Int|String|None)/d}' \
+  "$SESSION_DIR/protocol-control.log" > "$SESSION_DIR/protocol-clear.log"
+expect_fail "metadata-writes detects a clear" \
+  pwh_quiet negative-metadata-clear metadata-writes "$SESSION_DIR/protocol-clear.log"
+check "and it is a clear that it detects" grep -q '"clear": 3' "$CASE_OUT/negative-metadata-clear.json"
 
 # fake_app BINARY NAME: a playback stream into harness.app.sink whose client
 # reports application.process.binary=BINARY and application.name=NAME, the
@@ -585,6 +619,7 @@ m_stop_players
 # ------------------------------------------------------------------------------
 note "== 10. SIGTERM teardown; restart keeps the matrix, does not re-attach real devices"
 daemon_stop first
+check "the daemon sent PipeWire no metadata write, also not for the refused requests" metadata_untouched first
 check "no Mixyard nodes or links after SIGTERM" pwh_ok no-owned-after-stop assert-no-owned --wait 5
 check "fake hardware unlinked after stop" hw_untouched after-stop
 # Seed an application assignment, as upstream's default profile had, so that
@@ -725,13 +760,12 @@ note "== 11. no other output: the desktop's fallback ends when a real one return
 # the only headphones are unplugged). This case checks what can be observed:
 # the default does not move while another output exists, no default entry is
 # removed or configured, and the real sink wins back when it reappears.
-# It does NOT attribute the writer: PipeWire metadata records none, so a
-# fallback to a Mixyard sink during the no-sink window is accepted whoever
-# wrote it. That Mixyard writes no default is enforced by its compiled-in gates
-# (ALLOW_DEFAULT_DEVICE_WRITES in pipewire/src/manager.rs,
-# ALLOW_DEFAULT_DEVICE_CHANGES in components/defaults.rs) and checked by the
-# refusal and metadata-unchanged checks in cases 1, 9 and 10; a protocol-level
-# check is follow-up #154.
+# The metadata records no writer, so a fallback to a Mixyard sink during the
+# no-sink window is accepted here whoever wrote it. That Mixyard writes none is
+# enforced by its compiled-in gates (ALLOW_DEFAULT_DEVICE_WRITES in
+# pipewire/src/manager.rs, ALLOW_DEFAULT_DEVICE_CHANGES in
+# components/defaults.rs) and checked over the daemon's whole run in its own
+# protocol log after it stopped (metadata_untouched).
 # Every change to the default metadata from here until the real sink is back.
 stdbuf -oL pw-metadata -n default -m > "$CASE_OUT/metadata-monitor.log" 2>&1 &
 METADATA_MONITOR=$!
@@ -793,6 +827,7 @@ check "default metadata as before" pwh_ok metadata-sink-back metadata --expect "
 # ------------------------------------------------------------------------------
 # Ends with `mixyard stop`, which shuts the daemon down as SIGTERM does.
 cli_cases
+check "the daemon sent PipeWire no metadata write, also not while no other output existed" metadata_untouched restart
 check "no Mixyard nodes or links after mixyard stop" pwh_ok no-owned-final assert-no-owned --wait 5
 pwh node-names > "$CASE_OUT/final-nodes.txt" || fail "no final node list"
 check "graph nodes back to the baseline" diff "$CASE_OUT/baseline-nodes.txt" "$CASE_OUT/final-nodes.txt"
