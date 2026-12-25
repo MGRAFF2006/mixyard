@@ -321,7 +321,8 @@ async fn websocket_meter(
 ) -> Result<HttpResponse, actix_web::Error> {
     let (response, mut session, msg_stream) = actix_ws::handle(&req, body)?;
     let data = app_data.read().await;
-    if !*data.manager_alive.borrow() {
+    let mut manager_alive = data.manager_alive.clone();
+    if !*manager_alive.borrow_and_update() {
         actix_web::rt::spawn(async move {
             let _ = session
                 .close(Some(CloseReason {
@@ -337,7 +338,6 @@ async fn websocket_meter(
     let messenger = data.messenger.clone();
     let client_counter = data.client_counter.clone();
     let mut meter_rx = data.meter_tx.subscribe();
-    let mut manager_alive = data.manager_alive.clone();
 
     actix_web::rt::spawn(async move {
         // Mixyard: every client asks for the metering, not only the first. After a restart of the
@@ -352,13 +352,13 @@ async fn websocket_meter(
         let mut msg_stream = msg_stream.aggregate_continuations();
         let close_reason = loop {
             tokio::select! {
-                changed = manager_alive.changed() => {
-                    if changed.is_ok() && !*manager_alive.borrow() {
-                        break Some(CloseReason {
-                            code: CloseCode::Restart,
-                            description: Some("PipeWire manager stopped".to_string()),
-                        });
-                    }
+                // Mixyard: any change, as a slow client can see only that the next engine is up,
+                // and that one starts without metering.
+                _ = manager_alive.changed() => {
+                    break Some(CloseReason {
+                        code: CloseCode::Restart,
+                        description: Some("PipeWire manager stopped".to_string()),
+                    });
                 }
 
                 event = next_event(&mut meter_rx) => {
