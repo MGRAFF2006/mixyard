@@ -191,12 +191,12 @@ impl IPCHandlerLocal for PipewireManager {
                 self.add_device_to_node(id, node_id).await.map(|_| Resp::Ok)
             }
 
-            Cmd::SetMicConsent(node_id, serial, name, granted) => self
-                .set_mic_consent(node_id, serial, &name, granted)
+            Cmd::SetMicConsent(node_id, listing, granted) => self
+                .set_mic_consent(node_id, listing, granted)
                 .await
                 .map(|_| Resp::Ok),
-            Cmd::SetOutputArmed(node_id, serial, name, armed) => self
-                .set_output_armed(node_id, serial, &name, armed)
+            Cmd::SetOutputArmed(node_id, listing, armed) => self
+                .set_output_armed(node_id, listing, armed)
                 .await
                 .map(|_| Resp::Ok),
 

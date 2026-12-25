@@ -6,6 +6,7 @@
 //! rather than living in one file:
 //!
 //! - [`types`] - the plain data records `Store` holds (`NodeStore`, `FilterStore`, ...)
+//! - [`cuts`] - devices whose links go ahead of the command queue
 //! - [`defaults`] - tracking/announcing the default sink & source
 //! - [`nodes`] - lifecycle of nodes we manage (create -> ready -> remove), volume/mute
 //! - [`filters`] - lifecycle of filters we manage
@@ -19,6 +20,7 @@
 //! can still reach them directly. External code only ever sees the `pub`
 //! surface re-exported below.
 
+mod cuts;
 mod defaults;
 mod endpoints;
 #[cfg(feature = "fault-injection")]
@@ -109,6 +111,8 @@ pub(crate) struct Store {
     pub(crate) failed_links: Vec<(Ulid, Ulid)>,
     // Mixyard: confirmed link groups whose device's serial changed (see managed_link_ready_check).
     pub(crate) mismatched_links: Vec<Ulid>,
+    /// Mixyard: the devices cut off now, by cut: their `object.serial` and side (see `cuts`).
+    device_cuts: HashMap<u64, (u32, crate::CutSide)>,
     /// Mixyard (#193): the sync whose `done` ends the listing of the graph at connection.
     initial_sync_seq: Option<i32>,
     /// Mixyard (#193): the devices of that listing still to be reported (see `initial`).
@@ -135,6 +139,7 @@ impl Store {
 
             matrix: None,
 
+            device_cuts: HashMap::new(),
             unmanaged_devices: HashMap::new(),
             unmanaged_device_nodes: HashMap::new(),
 

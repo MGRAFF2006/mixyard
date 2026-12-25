@@ -150,18 +150,18 @@ c_race() {
 }
 
 c_new_serial() { [ "$(pw_serial ci_hw_source)" != "$1" ]; }
-# c_grant_as KIND COMMAND DEVICE NAME OUT: send COMMAND (SetMicConsent or SetOutputArmed) with
-# the node id and serial the daemon's status lists for DEVICE, but the node name NAME (#167);
-# the daemon's answer goes to OUT. Only the name can differ from what the daemon lists.
-c_grant_as() {
-  local listed
-  listed=$(status_json | python3 -c '
+# c_listing KIND DEVICE: the id of the daemon's current listing of DEVICE.
+c_listing() {
+  status_json | python3 -c '
 import json, sys
 kind, name = sys.argv[1:3]
-d = [d for d in json.load(sys.stdin)["audio"]["devices"][kind] if d["name"] == name][0]
-print("%d,%d" % (d["node_id"], d["serial"]))' "$1" "$3") || return 1
+print([d["id"] for d in json.load(sys.stdin)["audio"]["devices"][kind] if d["name"] == name][0])' "$1" "$2"
+}
+# c_grant_as COMMAND DEVICE LISTING OUT: send COMMAND (SetMicConsent or SetOutputArmed) with
+# DEVICE's node id, but the listing id LISTING (#167, #189); the daemon's answer goes to OUT.
+c_grant_as() {
   curl -s -X POST -H 'Content-Type: application/json' \
-    --data "{\"Pipewire\":{\"$2\":[$listed,\"$4\",true]}}" "$API/api/command" > "$5"
+    --data "{\"Pipewire\":{\"$1\":[$(pw_id "$2"),\"$3\",true]}}" "$API/api/command" > "$4"
 }
 c_both_linked() {
   pwh links --to ci_hw_sink --from-owned --min-count 2 > /dev/null &&
@@ -265,10 +265,14 @@ consent_cases() {
   cli consent grant ci_hw_source
   sleep 0.5
   check "consent captures ci_hw_source again" pwh_ok c-regrant links --from ci_hw_source --min-count 2
-  local old_serial
+  local old_serial old_listing
   old_serial=$(pw_serial ci_hw_source)
+  old_listing=$(c_listing Source ci_hw_source) || fail "the daemon does not list ci_hw_source"
   fake_hw_source_unplug
   for _ in $(seq 50); do pwh_quiet c-mic-gone nodes --prop node.name=ci_hw_source --expect-count 0 && break; sleep 0.1; done
+  check "while the microphone is unplugged, Ctap is exact silence" c_silent mixyard_ctap c-unplugged
+  check "and its bridge is gone" \
+    pwh_ok c-unplugged-bridge nodes --prop node.name=mixyard.bridge-get.ci_hw_source --expect-count 0
   fake_hw_source_create
   wait_node ci_hw_source > /dev/null || fail "ci_hw_source did not come back"
   c_listed Source ci_hw_source || fail "the daemon did not list ci_hw_source again"
@@ -278,19 +282,13 @@ consent_cases() {
     pwh_ok c-changed links --from ci_hw_source --expect-count 0
   check "after the device changed, Ctap is exact silence" c_silent mixyard_ctap c-changed
   check "status: the attachment needs consent again" c_attachment Cmic 0 NeedsConsent
-  curl -s -X POST -H 'Content-Type: application/json' \
-    --data "{\"Pipewire\":{\"SetMicConsent\":[$(pw_id ci_hw_source),$old_serial,\"ci_hw_source\",true]}}" \
-    "$API/api/command" > "$CASE_OUT/c-stale-grant.json"
-  check "granting with the old device's serial is refused" grep -q 'changed since it was listed' "$CASE_OUT/c-stale-grant.json"
+  c_grant_as SetMicConsent ci_hw_source "$old_listing" "$CASE_OUT/c-stale-grant.json"
+  check "granting as listed before the device changed is refused" grep -q 'changed since it was listed' "$CASE_OUT/c-stale-grant.json"
   check "and links nothing" pwh_ok c-stale links --from ci_hw_source --expect-count 0
-  # #167: after a PipeWire restart ids and serials start over, so a client that missed it can
-  # hold the right id and serial for another device. The node name it saw must match too; the
-  # name sent is another device the daemon lists.
-  c_grant_as Source SetMicConsent ci_hw_source ci_hw_sink "$CASE_OUT/c-wrong-name-grant.json" \
-    || fail "the daemon does not list ci_hw_source"
-  check "granting with the right serial but another device's name is refused" \
-    grep -q 'changed since it was listed' "$CASE_OUT/c-wrong-name-grant.json"
-  check "and links nothing either" pwh_ok c-wrong-name links --from ci_hw_source --expect-count 0
+  c_grant_as SetMicConsent ci_hw_source "$(c_listing Target ci_hw_sink)" "$CASE_OUT/c-other-listing.json"
+  check "granting as another device's listing is refused" \
+    grep -q 'changed since it was listed' "$CASE_OUT/c-other-listing.json"
+  check "and links nothing either" pwh_ok c-other-listing links --from ci_hw_source --expect-count 0
   check "status: ci_hw_source still has no consent" c_device_flag Source ci_hw_source consented false
   cli consent grant ci_hw_source
   sleep 0.5
@@ -335,12 +333,11 @@ consent_cases() {
     pwh_ok a-disarmed links --to ci_hw_sink --expect-count 0
   check "attached but disarmed: ci_hw_sink gets exact silence" c_silent ci_hw_sink a-disarmed
   check "status: the attachment is disarmed" c_attachment Cspk 0 Disarmed
-  # #167, as for consent: arming with ci_hw_sink's id and serial but another device's name.
-  c_grant_as Target SetOutputArmed ci_hw_sink ci_hw_source "$CASE_OUT/a-wrong-name-arm.json" \
-    || fail "the daemon does not list ci_hw_sink"
-  check "arming with the right serial but another device's name is refused" \
-    grep -q 'changed since it was listed' "$CASE_OUT/a-wrong-name-arm.json"
-  check "and links nothing into ci_hw_sink" pwh_ok a-wrong-name links --to ci_hw_sink --expect-count 0
+  # As for consent: arming with ci_hw_sink's node id but another listing.
+  c_grant_as SetOutputArmed ci_hw_sink "$(c_listing Source ci_hw_source)" "$CASE_OUT/a-other-listing.json"
+  check "arming as another device's listing is refused" \
+    grep -q 'changed since it was listed' "$CASE_OUT/a-other-listing.json"
+  check "and links nothing into ci_hw_sink" pwh_ok a-other-listing links --to ci_hw_sink --expect-count 0
   check "status: ci_hw_sink is still disarmed" c_device_flag Target ci_hw_sink armed false
   cli arm ci_hw_sink
   sleep 0.5
@@ -369,6 +366,44 @@ consent_cases() {
   check "a drop and a disarm at once" c_race desc:mixyard/cspk ci_hw_sink disarm ci_hw_sink
   check "the disarmed output was not linked again" pwh_ok a-race links --to ci_hw_sink --expect-count 0
   check "ci_hw_sink gets exact silence" c_silent ci_hw_sink a-race
+
+  # Neither waits for a command before it (#160, #164): PipeWire never answers for the link into
+  # ci_hw_stuck, which holds the arm of it for 5 s.
+  pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=ci_hw_stuck
+    node.description=ci_hw_stuck media.class=Audio/Sink audio.position=[FL FR] object.linger=true }" > /dev/null
+  wait_node ci_hw_stuck > /dev/null || fail "ci_hw_stuck did not appear"
+  c_listed Target ci_hw_stuck || fail "the daemon did not list ci_hw_stuck"
+  cli node create physical-target Cstuck
+  cli node edit Cstuck attach-physical-node "$(pw_id ci_hw_stuck)"
+  cli arm ci_hw_sink
+  cli consent grant ci_hw_source
+  sleep 0.5
+  check "ci_hw_sink and ci_hw_source are linked before the stuck arm" c_both_linked
+  local stuck revoke disarm
+  "$BIN/mixyard-client" arm ci_hw_stuck > "$CASE_OUT/a-stuck.log" 2>&1 &
+  stuck=$!
+  sleep 0.5
+  C_T0=$(date +%s%3N)
+  "$BIN/mixyard-client" disarm ci_hw_sink > "$CASE_OUT/a-stuck-disarm.log" 2>&1 &
+  disarm=$!
+  "$BIN/mixyard-client" consent revoke ci_hw_source > "$CASE_OUT/a-stuck-revoke.log" 2>&1 &
+  revoke=$!
+  check "a disarm unlinks ci_hw_sink within ${C_DEADLINE_MS} ms, though another arm is stuck" c_unlinked_within "" ci_hw_sink
+  check "and a revoke ci_hw_source" c_unlinked_within ci_hw_source ""
+  check "while that arm still waits" kill -0 "$stuck"
+  expect_fail "the stuck arm fails" wait "$stuck"
+  check "the disarm and the revoke are then handled" wait "$disarm" "$revoke"
+  check "status: ci_hw_sink is disarmed" c_device_flag Target ci_hw_sink armed false
+  sleep 1
+  check "neither device was linked again" pwh_ok a-stuck-after links --to ci_hw_sink --expect-count 0
+  check "nor the microphone" pwh_ok a-stuck-after-mic links --from ci_hw_source --expect-count 0
+  cli arm ci_hw_sink
+  sleep 0.5
+  check "a later arm links ci_hw_sink again" pwh_ok a-stuck-again links --to ci_hw_sink --from-owned --min-count 2
+  cli consent grant ci_hw_source
+  cli disarm ci_hw_sink
+  cli node edit Cstuck remove
+  pw-cli destroy "$(pw_id ci_hw_stuck)" > /dev/null
 
   # An output that comes back is a new device: it is disarmed.
   pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=ci_hw_out2
@@ -408,8 +443,12 @@ print(next(n["id"] for n in json.load(sys.stdin)["nodes"] if str(n["id"]) != sys
     sh -c '"$1" node edit Ctwin attach-physical-node "$2" > "$3" 2>&1' _ "$BIN/mixyard-client" "$second" "$refusal"
   check "the refusal says why" grep -q "More than one device is named" "$refusal"
   cli node edit Ctwin remove
-  c_grant_as Target SetOutputArmed ci_hw_out2 ci_hw_out2 "$CASE_OUT/a-twin-arm.json" || fail "the daemon does not list ci_hw_out2"
-  check "nor can either be armed while both are there" grep -q "More than one output is named" "$CASE_OUT/a-twin-arm.json"
+  local twin
+  for twin in "$first" "$second"; do
+    expect_fail "nor can node $twin be armed while both are there" \
+      sh -c '"$1" arm "$2" > "$3" 2>&1' _ "$BIN/mixyard-client" "$twin" "$refusal"
+    check "and the refusal says why" grep -q "More than one output is named" "$refusal"
+  done
   pw-cli destroy "$first" > /dev/null
   sleep 1
   check "with the armed one gone, the other stays silent" pwh_ok a-twin-left links --to ci_hw_out2 --expect-count 0
