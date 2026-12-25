@@ -51,6 +51,10 @@ them; their output lists it under `blocked`. `apply`, `set`, `mute` and
 under it, so two of them never interleave and the draft that is reviewed is
 the one applied; a second one waits and says so. `mixyard profiles` and other
 writers to the daemon (its web UI, `mixyard-client`) do not take the lock.
+Each of their steps runs only while the engine's profile is still the one it
+was planned on. If the web UI changes it in between, `apply` plans the rest
+again; so does a live change, which stops with `engine-differs` if the engine
+now differs elsewhere (the new draft is saved then).
 
 ### Who owns the desired state
 

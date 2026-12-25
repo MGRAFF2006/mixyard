@@ -269,6 +269,27 @@ EOF
     "steps.0.subject=cli-b -> cli-mix" steps.1.action=absent replacedLayoutSavedAs=null
   check "status after the re-apply matches the desired draft" my_expect status-reapplied matchesDesired=true
 
+  # A command decided on an older profile does not run (#184); on the current one it does.
+  cli_run_at() {
+    curl -s -X POST -H 'Content-Type: application/json' --data "{\"PipewireAt\":[$1,{\"CreateMix\":\"$2\"}]}" \
+      "$API/api/command"
+  }
+  cli_profile_revision() {
+    curl -s "$API/api/get-devices" | python3 -c 'import json, sys; print(json.load(sys.stdin)["audio"]["profile_revision"])'
+  }
+  local at
+  at=$(cli_profile_revision)
+  cli mix set-send-gain cli-b cli-mix -21
+  check "a command for the profile before a change made elsewhere does not run" \
+    test "$(cli_run_at "$at" Outdated)" = '"ProfileChanged"'
+  check "and one for the profile of now runs" \
+    grep -q '^{"PipewireAt":\[[0-9]*,{"Id":' <<< "$(cli_run_at "$(cli_profile_revision)" Current)"
+  curl -s "$API/api/get-devices" > "$CASE_OUT/run-at.json"
+  check "only the second made its mix" \
+    bash -c 'grep -q "\"Current\"" "$1" && ! grep -q "\"Outdated\"" "$1"' _ "$CASE_OUT/run-at.json"
+  cli mix delete Current
+  my_ok after-run-at apply --store "$CLI_STORE" --reviewed
+
   # With no mix of the profile left, the renamed ones go in a later pass than their sends: the
   # layout must be saved before the sends go, and nothing may change if it cannot be.
   cli mix rename cli-mix Byhand
