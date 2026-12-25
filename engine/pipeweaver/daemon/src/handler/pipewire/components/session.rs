@@ -157,7 +157,8 @@ pub(crate) trait SessionGrants {
     /// uses it.
     async fn capture_unlink(&mut self, node_id: u32, strip: Ulid) -> Result<()>;
     /// Links a physical or virtual target strip to a real output, if the output is armed; does
-    /// nothing otherwise. A link that fails disarms the output, as for [`Self::capture_link`].
+    /// nothing otherwise. A link that fails disarms the output, as for [`Self::capture_link`], and
+    /// so does a device that does not take the strip's mute and volume.
     async fn playback_link(&mut self, strip: Ulid, node_id: u32) -> Result<()>;
     /// Unlinks a target strip from a real output.
     async fn playback_unlink(&mut self, strip: Ulid, node_id: u32) -> Result<()>;
@@ -240,6 +241,13 @@ impl SessionGrants for PipewireManager {
     }
 
     async fn playback_link(&mut self, strip: Ulid, node_id: u32) -> Result<()> {
+        if self.get_node_type(strip) == Some(NodeType::PhysicalTarget)
+            && let Err(e) = self.output_track(strip, node_id)
+        {
+            warn!("Cannot bring output {node_id} to the mute and volume of {strip}: {e}");
+            self.grant_withdraw(node_id, Grant::Playback).await;
+            return Ok(());
+        }
         if !self.playback_allowed(node_id) {
             debug!(
                 "Output {} is not armed, not linking {} to it",
@@ -384,10 +392,6 @@ impl SessionGrants for PipewireManager {
         let mut result = Ok(());
         for (strip, listed) in strips {
             if listed {
-                // Not yet if another device had its name when it came.
-                if self.get_node_type(strip) == Some(NodeType::PhysicalTarget) {
-                    self.output_track(strip, node_id);
-                }
                 result = result.and(self.playback_link(strip, node_id).await);
             }
         }
