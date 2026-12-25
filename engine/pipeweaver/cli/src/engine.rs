@@ -175,27 +175,31 @@ fn back_up_layout(store: &Path, status: &DaemonStatus) -> std::io::Result<PathBu
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |t| t.as_secs());
-    let mut name = format!("engine-layout-{now}.json");
-    for n in 1.. {
-        let path = directory.join(&name);
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path);
-        match file {
-            Ok(mut file) => {
-                file.write_all(&layout)?;
-                file.sync_all()?;
-                return Ok(path);
-            }
-            Err(e) if e.kind() == ErrorKind::AlreadyExists && n < 100 => {
-                name = format!("engine-layout-{now}-{n}.json");
-            }
-            Err(e) => return Err(e),
-        }
+    // One apply runs at a time (the daemon's lock), so no other one takes the name meanwhile.
+    let path = std::iter::once(format!("engine-layout-{now}.json"))
+        .chain((1..).map(|n| format!("engine-layout-{now}-{n}.json")))
+        .map(|name| directory.join(name))
+        .find(|path| path.symlink_metadata().is_err())
+        .expect("the names do not end");
+    // Complete and on disk under its name before the engine changes.
+    let unfinished = path.with_extension("json.tmp");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&unfinished)?;
+    let written = (file.write_all(&layout))
+        .and_then(|()| file.sync_all())
+        .and_then(|()| std::fs::rename(&unfinished, &path));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&unfinished);
+        return Err(e);
     }
-    unreachable!()
+    for directory in [Some(directory.as_path()), directory.parent()] {
+        std::fs::File::open(directory.expect("the store has a parent"))?.sync_all()?;
+    }
+    Ok(path)
 }
 
 fn map(config: &Config) -> Result<Desired, CliError> {
@@ -625,11 +629,13 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     if !args.is_empty() {
         return Err(usage());
     }
-    let lock = DaemonLock::newest();
+    // Looked at before the socket, which goes first: a daemon whose socket is gone by then may
+    // still be stopping, or have ended with a failure since.
+    let running = || DaemonLock::newest().filter(|lock| !lock.ended());
+    let lock = running();
     let mut engine = match Engine::connect() {
         Ok(engine) => Some(engine),
-        // Its socket goes first: the daemon may still be stopping.
-        Err(Unavailable::NotRunning(_)) if lock.as_ref().is_some_and(|l| !l.ended()) => None,
+        Err(Unavailable::NotRunning(_)) if lock.is_some() => None,
         Err(Unavailable::NotRunning(message)) => {
             return write_json(
                 output,
@@ -639,7 +645,9 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         }
         Err(e) => return Err(not_reachable(e)),
     };
-    let Some(mut lock) = lock else {
+    // Without one, the daemon started just now or is an older version (another's old file may lie
+    // there then).
+    let Some(mut lock) = lock.or_else(running) else {
         return stop_unlocked(engine.as_mut(), output);
     };
     let started = Instant::now();
@@ -663,8 +671,9 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
             return Err(CliError::new(
                 "stop-timeout",
                 format!(
-                    "The daemon still runs after {STOP_WAIT:?}: it did not stop, or did not take \
-                     the request{answer}"
+                    "The daemon still runs after {} s: it did not stop, or did not take the \
+                     request{answer}",
+                    started.elapsed().as_secs()
                 ),
                 4,
             ));
