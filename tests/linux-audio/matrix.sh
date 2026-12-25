@@ -186,31 +186,33 @@ m_live_add() {
     pwh_ok zero-runs-live-add zero-runs --captured "$CASE_OUT/live-add.wav" --max-run 1
 }
 
-# m_loss: while Rec and Aux record, remove Charlie.
+# m_loss: while Rec, Aux and Gone (which plays only Charlie) record, remove Charlie.
 m_loss() {
   local mix
-  m_record_mixes_while loss "cli node edit Charlie remove" rec aux
+  m_record_mixes_while loss "cli node edit Charlie remove" rec aux gone
+  pwh_ok click-loss click --captured "$CASE_OUT/loss-gone.wav" --freq "$M_FREQ_charlie" \
+    --amplitude "$AMP" --ramp-ms 10 --max-ratio 2 --min-zero-frames "$RATE" --min-full-ms 500 || return 1
   # Only the sources that still sound: in the second of the loss, the lost tone's
   # end leaks into an absent-send measurement. The after-loss capture checks those.
-  # Charlie is fitted but not checked; where it stops (at once: its input goes
-  # away), up to two adjacent 10 ms blocks may glitch, on either channel.
+  # Charlie is fitted but not checked; its 10 ms fade and the short tail after it
+  # touch up to three adjacent 10 ms blocks, which may glitch on either channel.
   for mix in rec aux; do
     LEVELS_JSON+=("$CASE_OUT/levels-loss-$mix.json")
     # shellcheck disable=SC2046
     pwh_ok "levels-loss-$mix" levels --captured "$CASE_OUT/loss-$mix.wav" --rel-tol "$M_TOL" \
-      --fit "$M_FREQ_charlie" --allow-glitches 4 --glitch-span 2 \
+      --fit "$M_FREQ_charlie" --allow-glitches 6 --glitch-span 3 \
       --min-seconds "$SECONDS_PER_CAPTURE" $(m_expect "$mix" $(m_sounding "$mix" alpha bravo delta)) &&
       pwh_ok "zero-runs-loss-$mix" zero-runs --captured "$CASE_OUT/loss-$mix.wav" --max-run 1 ||
       return 1
   done
   # Negative control: 40 ms at 10 % gain on one channel, off the block grid,
-  # is more glitched blocks than one loss accounts for.
+  # is more wrong blocks than one loss accounts for.
   pwh_ok loss-dip-wav mutate --captured "$CASE_OUT/loss-rec.wav" --out "$CASE_OUT/loss-dip.wav" \
     --frame $((RATE / 2 + RATE / 200)) --frames $((RATE / 25)) --channel 1 --gain 0.1
   # shellcheck disable=SC2046
   expect_fail "levels detects a 40 ms drop of a surviving send during a loss" pwh_quiet negative-loss-dip levels \
     --captured "$CASE_OUT/loss-dip.wav" --rel-tol "$M_TOL" --fit "$M_FREQ_charlie" \
-    --allow-glitches 4 --glitch-span 2 \
+    --allow-glitches 6 --glitch-span 3 \
     --min-seconds "$SECONDS_PER_CAPTURE" $(m_expect rec $(m_sounding rec alpha bravo delta))
 }
 
@@ -427,7 +429,12 @@ matrix_cases() {
     --expect "$M_FREQ_alpha=$(db_gain 0)" --expect "$M_FREQ_bravo=0"
 
   note "== 7. losing a source leaves the other sources untouched"
-  level_check "Rec and Aux keep the other sources, with no run of zeros, while Charlie is removed" m_loss
+  cli node create virtual-target Gone
+  wait_node mixyard_gone > /dev/null || fail "mixyard_gone did not appear"
+  cli mix add-send Charlie Gone 0
+  sleep 0.5
+  level_check "Charlie fades out while it is removed; Rec and Aux keep the other sources, with no run of zeros" m_loss
+  cli node edit Gone remove
   M_DB[rec.charlie]=- M_DB[aux.charlie]=-
   level_check "after the loss, Charlie is gone from Rec and Aux" m_capture_and_check after-loss rec aux
 
@@ -444,4 +451,13 @@ matrix_cases() {
   check "Tap's left channel is a bit-exact copy of the Ramp source's at lag 0" m_lag FL
   check "Tap's right channel is a bit-exact copy of the Ramp source's at lag 0" m_lag FR
   kill "$ramp_play"; wait "$ramp_play" 2> /dev/null || true
+
+  note "== 22. above full scale: the mix is neither clipped nor limited"
+  cli mix set-send-gain Ramp Tap 6
+  pwh tone "$CASE_OUT/tone-loud.wav" --tone "$M_FREQ_alpha=0.8" --seconds $((SECONDS_PER_CAPTURE + 30)) --rate "$RATE" > /dev/null
+  play_into mixyard_ramp "$CASE_OUT/tone-loud.wav"
+  sleep 0.5
+  level_check "a tone at 0.8 through a +6 dB send leaves the mix at 1.596" capture_level mixyard_tap loud \
+    --rel-tol "$M_TOL" --expect "$M_FREQ_alpha=$(python3 -c 'print(0.8 * 10 ** (6 / 20))')"
+  kill "$PLAY_PID"; wait "$PLAY_PID" 2> /dev/null || true
 }

@@ -5,9 +5,13 @@
 #   scripts/license-inventory.sh --check   fail if it is out of date, or if an asset
 #                                          the daemon ships is missing from
 #                                          THIRD_PARTY_NOTICES.md
+#   scripts/license-inventory.sh --embedded FILE.d
+#                                          fail if a built binary embeds a file of this
+#                                          repository that THIRD_PARTY_NOTICES.md does not
+#                                          list; FILE.d is what cargo wrote next to it
 #
 # The asset check reads source text. It catches ordinary assets and include macros,
-# not source written to evade it; a compiler-based cross-check is tracked in #199.
+# not source written to evade it. The release build asks the compiler too (--embedded).
 #
 # THIRD_PARTY_LICENSES.md lists every Rust crate in the engine's dependency graph
 # for x86_64 Linux (normal and build dependencies; the root crate `mixyard` is part
@@ -41,15 +45,20 @@ die() {
 }
 
 check=0
+embedded=
 case "${1:-}" in
   "") ;;
   --check) check=1 ;;
-  *) die "usage: scripts/license-inventory.sh [--check]" ;;
+  --embedded)
+    embedded=${2:-}
+    [ -s "$embedded" ] || die "--embedded needs the .d file of a built binary"
+    ;;
+  *) die "usage: scripts/license-inventory.sh [--check | --embedded FILE.d]" ;;
 esac
 
-version=$("$CARGO_ABOUT" --version 2> /dev/null | awk '{print $2}') ||
+[ -n "$embedded" ] || version=$("$CARGO_ABOUT" --version 2> /dev/null | awk '{print $2}') ||
   die "cargo-about not found; install $ABOUT_VERSION or set CARGO_ABOUT"
-[ "$version" = "$ABOUT_VERSION" ] || die "cargo-about $version found, $ABOUT_VERSION required"
+[ -n "$embedded" ] || [ "$version" = "$ABOUT_VERSION" ] || die "cargo-about $version found, $ABOUT_VERSION required"
 
 # Every asset file the binaries embed must have a row in the "Files the daemon ships"
 # table of THIRD_PARTY_NOTICES.md:
@@ -117,6 +126,22 @@ recorded_assets() {
 }
 recorded=$(recorded_assets)
 [ -n "$recorded" ] || die "THIRD_PARTY_NOTICES.md has no rows in its \"Files the daemon ships\" table"
+if [ -n "$embedded" ]; then
+  # Besides Rust sources: the web UI's build output, and what its build watches. The check
+  # above and the npm inventory cover both.
+  files=$(sed 's/^[^:]*: //' "$embedded" | sed 's/\\ /\x01/g' | tr ' ' '\n' | tr '\001' ' ' | { grep -v '\.rs$' || true; })
+  [ -n "$files" ] || [ "$(basename "$embedded")" != mixyard-daemon.d ] || die "$embedded lists no embedded files"
+  bad=0
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    path=$(realpath -m --relative-to="$ENGINE" "$file")
+    case $path in web/* | daemon/web-content/*) continue ;; esac
+    grep -qxF -- "$path" <<< "$recorded" || { printf 'license-inventory: embedded file not listed in THIRD_PARTY_NOTICES.md: %s\n' "$path" >&2; bad=1; }
+  done <<< "$files"
+  [ $bad = 0 ] || exit 1
+  echo "license-inventory: embedded files of $(basename "$embedded" .d) are recorded"
+  exit 0
+fi
 assets=$(shipped_assets)
 missing=()
 while IFS= read -r asset; do
@@ -152,7 +177,7 @@ EOF
   node "$ROOT/scripts/licenses/crate-notices.mjs" "$rust" "$ENGINE/Cargo.toml"
   echo
   node "$ROOT/scripts/licenses/web-licenses.mjs" "$ENGINE/web"
-} > "$out"
+} | tr -d '\r' > "$out" # some packages' texts have Windows line endings
 
 # cargo-about skips crates marked `publish = false` (meant for Mixyard's own). A crate
 # from git could carry that mark too: every git crate in Cargo.lock must appear.

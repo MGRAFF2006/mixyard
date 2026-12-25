@@ -58,6 +58,12 @@ export class Websocket {
         self.#disconnect_callback = undefined
       }
 
+      // Mixyard: no answer comes any more, so nothing may go on waiting for one.
+      const waiting = Object.keys(self.#message_queue)
+      for (const id of waiting) {
+        self.#fulfill_promise(id, 'The connection to Mixyard was lost', false)
+      }
+
       self.#websocket.close()
     })
 
@@ -154,10 +160,13 @@ export class WebsocketMeter {
   #callbacks = [];
 
   connect() {
-    this.#websocket = new WebSocket(getWebsocketAddress() + "/meter");
+    if (this.#websocket !== undefined) return;
+    // Mixyard: the handlers name their own socket, as another can have taken its place by then.
+    const socket = new WebSocket(getWebsocketAddress() + "/meter");
+    this.#websocket = socket;
 
     let self = this
-    self.#websocket.addEventListener('message', function (event) {
+    socket.addEventListener('message', function (event) {
       let json = JSON.parse(event.data);
       for (const callback of self.#callbacks) {
         //console.log(callback);
@@ -167,12 +176,17 @@ export class WebsocketMeter {
       }
     });
 
-    self.#websocket.addEventListener('close', function () {
-      self.#websocket.close()
+    // Closed by the daemon (its engine started again, say): connect again if meters are wanted.
+    socket.addEventListener('close', function () {
+      if (self.#websocket !== socket) return;
+      self.#websocket = undefined;
+      setTimeout(() => {
+        if (window_visible && websocket.is_connected()) self.connect();
+      }, 1000);
     })
 
-    self.#websocket.addEventListener('error', function () {
-      self.#websocket.close()
+    socket.addEventListener('error', function () {
+      socket.close()
     })
   }
 
@@ -191,7 +205,9 @@ export class WebsocketMeter {
   }
 
   disconnect() {
-    this.#websocket?.close();
+    const socket = this.#websocket;
+    this.#websocket = undefined;
+    socket?.close();
   }
 }
 
@@ -251,8 +267,9 @@ export function runWebsocket() {
             websocket_meter.connect();
           }
         })
-      // No .catch() here — if get_status() rejects, it's because the socket
-      // closed, which already triggers on_disconnect above
+        // If get_status() rejects, it's because the socket closed, which
+        // already triggers on_disconnect above
+        .catch(() => {})
     })
     .catch(() => {
       // Only reached if connect() itself failed

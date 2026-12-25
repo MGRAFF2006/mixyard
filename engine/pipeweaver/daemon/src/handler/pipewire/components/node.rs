@@ -272,12 +272,17 @@ impl NodeManagement for PipewireManager {
         // This is complicated, it depends purely on the node type and what we're trying to do here.
 
         if let Some(node_type) = self.get_node_type(id) {
-            match node_type {
-                NodeType::PhysicalSource => self.node_remove_physical_source(id, true).await?,
-                NodeType::VirtualSource => self.node_remove_virtual_source(id, true).await?,
-                NodeType::PhysicalTarget => self.node_remove_physical_target(id, true).await?,
-                NodeType::VirtualTarget => self.node_remove_virtual_target(id, true).await?,
-            }
+            // Mixyard: a source's links go one channel at a time, so it fades out first (#172).
+            self.matrix_fade_out_source(id).await;
+            let removed = match node_type {
+                NodeType::PhysicalSource => self.node_remove_physical_source(id, true).await,
+                NodeType::VirtualSource => self.node_remove_virtual_source(id, true).await,
+                NodeType::PhysicalTarget => self.node_remove_physical_target(id, true).await,
+                NodeType::VirtualTarget => self.node_remove_virtual_target(id, true).await,
+            };
+            // If it could not be removed, its sends sound again with the sync after the command.
+            self.matrix.faded_out = None;
+            removed?;
         }
         Ok(())
     }

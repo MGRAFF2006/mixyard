@@ -12,6 +12,7 @@ use crate::handler::pipewire::components::physical::PhysicalDevices;
 use crate::handler::pipewire::components::session::{Grants, SessionGrants, device_cuts_through};
 use crate::handler::pipewire::components::volume::VolumeManager;
 use crate::handler::pipewire::ipc::IPCHandler;
+use crate::handler::pipewire::revision::Revision;
 use crate::handler::primary_worker::WorkerMessage::{ManagerStopped, TransientChange};
 use crate::handler::primary_worker::{ManagerMessage, WorkerMessage};
 use crate::servers::http_server::MeterEvent;
@@ -152,6 +153,8 @@ pub(crate) struct PipewireManager {
     pub(crate) grants: Grants,
     /// Mixyard: the foreign links the PipeWire thread last reported (`foreign.rs` there).
     pub(crate) foreign_links: ForeignLinkReport,
+    /// Mixyard: counts the changes of `profile` and `node_list` (#184).
+    revision: Revision,
 }
 
 impl PipewireManager {
@@ -200,6 +203,7 @@ impl PipewireManager {
 
             grants: Grants::default(),
             foreign_links: ForeignLinkReport::default(),
+            revision: Revision::default(),
         }
     }
 
@@ -210,9 +214,15 @@ impl PipewireManager {
         panic!("Attempted to Get Pipewire before starting");
     }
 
-    async fn get_audio_config(&self) -> AudioConfiguration {
+    fn profile_revision(&mut self) -> u64 {
+        let unwired = self.matrix.unwired(&self.profile);
+        (self.revision).of(&self.profile, &self.node_list, unwired)
+    }
+
+    async fn get_audio_config(&mut self) -> AudioConfiguration {
         AudioConfiguration {
             profile: self.profile.clone(),
+            profile_revision: self.profile_revision(),
             filter_config: self.filter_config.clone(),
             devices: {
                 let mut devices = self.node_list.clone();
@@ -464,6 +474,24 @@ impl PipewireManager {
                                     break;
                                 }
                             }
+                        }
+                        ManagerMessage::ExecuteAt(revision, command, tx) => {
+                            // Nothing else changes the profile between this look, the command
+                            // and the revision after it: this loop takes the changes one by one.
+                            if self.profile_revision() != revision {
+                                let _ = tx.send(None);
+                                continue;
+                            }
+                            let Some(result) = or_exit(&mut exit_rx, self.handle_command(command)).await else {
+                                let gone = PWCommandResponse::Err("Pipewire exited".to_string());
+                                let _ = tx.send(Some((revision, gone)));
+                                debug!("Pipewire exited while executing a command");
+                                pipewire_exited = true;
+                                break;
+                            };
+                            let response = result.unwrap_or_else(|e| PWCommandResponse::Err(e.to_string()));
+                            let after = self.profile_revision();
+                            let _ = tx.send(Some((after, response)));
                         }
                         ManagerMessage::GetAudioConfiguration(tx) => {
                             let _ = tx.send(self.get_audio_config().await);

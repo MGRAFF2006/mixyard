@@ -23,6 +23,11 @@ pub enum DaemonRequest {
 
     Daemon(DaemonCommand),
     Pipewire(APICommand),
+
+    /// Mixyard: a command that runs only while the profile is still the one of this
+    /// `AudioConfiguration::profile_revision`; else the answer is `ProfileChanged`. For a client
+    /// that decided on what it read, while others (the web UI) may change the profile (#184).
+    PipewireAt(u64, APICommand),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,6 +44,10 @@ pub enum DaemonResponse {
     Patch(Patch),
     Status(DaemonStatus),
     Pipewire(PWCommandResponse),
+    /// Mixyard: the answer to a `PipewireAt` that ran, with the profile's revision after it.
+    PipewireAt(u64, PWCommandResponse),
+    /// Mixyard: a `PipewireAt` did not run, the profile has changed since that revision.
+    ProfileChanged,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -161,11 +170,19 @@ pub enum PWCommandResponse {
 pub struct DaemonStatus {
     pub config: DaemonConfig,
     pub audio: AudioConfiguration,
+    /// Mixyard: grows with each patch sent, which sets it too. A client that has just read the
+    /// status leaves out a patch with a serial it already has.
+    #[serde(default)]
+    pub serial: u64,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct AudioConfiguration {
     pub profile: Profile,
+    /// Mixyard: grows whenever `profile` changes a device appears, goes or is replaced, or a
+    /// strip loses or gets its link to the mixes. Not repeated by a daemon started later.
+    #[serde(default)]
+    pub profile_revision: u64,
     pub filter_config: HashMap<Ulid, FilterConfig>,
     pub devices: EnumMap<DeviceType, Vec<PhysicalDevice>>,
 

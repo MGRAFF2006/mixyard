@@ -11,14 +11,15 @@ This archive holds three programs:
 - `mixyard-client`: low-level engine commands.
 
 > **Preview.** Tested only in headless virtual PipeWire sessions, not yet on
-> real hardware. Parts of the audio path are not real-time safe, so dropouts
-> can happen. Do not rely on it for a live show.
+> real hardware. Dropouts can happen, especially under load. Do not rely on
+> it for a live show.
 
 ## Requirements
 
-Linux on x86_64 with PipeWire 1.0.5 or newer and WirePlumber, the default on
-current GNOME and KDE desktops (Ubuntu 24.04, Debian 13, Fedora). Nothing
-else is needed to run the binaries.
+Linux on x86_64 with glibc 2.39 or newer, PipeWire 1.0.5 or newer and
+WirePlumber: the default on current GNOME and KDE desktops (Ubuntu 24.04,
+Debian 13, Fedora). Nothing else is needed to run the binaries. `ldd --version`
+and `pipewire --version` show what you have.
 
 ## Start
 
@@ -35,8 +36,8 @@ The daemon keeps running in this terminal; leave it open. Open
 <http://127.0.0.1:6498>. Mixyard adds only its own virtual devices to your
 session; it uses none of your real microphones or outputs until you attach
 and allow them, and never changes your default devices. Stop it with Ctrl-C
-here or `mixyard stop`; that removes everything it created. Closing the
-terminal kills it without that cleanup.
+here, with `mixyard stop` or by closing the terminal; that removes everything
+it created.
 
 The commands below go in a **second terminal**. If `~/.local/bin` is not on
 your `PATH` there (`command -v mixyard` prints nothing), run

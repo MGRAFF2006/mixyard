@@ -25,10 +25,12 @@ impl IPCHandler for PipewireManager {
     async fn handle_command(&mut self, command: Cmd) -> Result<Resp, Error> {
         // An output hears nothing of a send that was removed or turned down just before (#184):
         // its fade ends first. Without the matrix's word for that, the output stays as it is.
-        if matches!(
-            command,
-            Cmd::SetTargetMix(..) | Cmd::AttachPhysicalNode(..) | Cmd::SetOutputArmed(_, _, true)
-        ) {
+        let waits = match command {
+            Cmd::SetTargetMix(target, mix) => !self.plays(target, mix),
+            Cmd::AttachPhysicalNode(..) | Cmd::SetOutputArmed(_, _, true) => true,
+            _ => false,
+        };
+        if waits {
             self.matrix_wait_fade().await?;
         }
         let muted_before = self.synced_device_mutes();
@@ -53,16 +55,23 @@ fn profile_err(e: String) -> Error {
 
 trait IPCHandlerLocal {
     async fn handle_command_inner(&mut self, command: Cmd) -> Result<Resp, Error>;
+    /// The target is on this mix and linked to it: there is nothing to switch.
+    fn plays(&self, target: Ulid, mix: Ulid) -> bool;
     async fn set_target_mix(&mut self, target: Ulid, mix: Ulid) -> Result<(), Error>;
     async fn delete_mix(&mut self, mix: Ulid) -> Result<(), Error>;
 }
 
 impl IPCHandlerLocal for PipewireManager {
+    fn plays(&self, target: Ulid, mix: Ulid) -> bool {
+        self.profile.target_mix(target) == Some(mix) && self.matrix.target_wired(target)
+    }
+
     async fn set_target_mix(&mut self, target: Ulid, mix: Ulid) -> Result<(), Error> {
+        if self.plays(target, mix) {
+            // Mixyard: no error, as it may be another client that wired it just now.
+            return Ok(());
+        }
         if self.profile.target_mix(target) == Some(mix) {
-            if self.matrix.target_wired(target) {
-                bail!("Target already plays this mix");
-            }
             // A switch whose rollback also failed left the target unwired on
             // this mix: asking for the mix again wires it.
             return self.matrix_attach_target(target).await;

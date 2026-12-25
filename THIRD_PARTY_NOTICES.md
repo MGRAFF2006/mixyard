@@ -165,6 +165,7 @@ listed here with its origin and license. `scripts/license-inventory.sh --check`
 fails on one that is not, on a symlink under `web/` (Vite would follow it), and
 on an `include_dir!` other than the UI's build output. The check reads source
 text: it catches ordinary assets and includes, not code written to evade it.
+The release build also checks the files the compiler says it embedded.
 
 | File (in `engine/pipeweaver/`) | Origin | License |
 | --- | --- | --- |

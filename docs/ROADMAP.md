@@ -122,8 +122,8 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       leaving targets that WirePlumber restores after Mixyard restarts.
 - [ ] No Mixyard sink as the fallback default while no other output exists
       (accepted for 0.1; suite case 11 checks the fallback and that a real sink
-      wins back; the compiled-in gates and cases 1, 9 and 10 check that Mixyard
-      writes no default, #155; a protocol-level check is #154). Investigate a
+      wins back, and the daemon's PipeWire protocol log shows that Mixyard
+      writes no default, #154, #155). Investigate a
       WirePlumber policy snippet or other priority settings; the sinks stay
       visible in sound settings.
 - [x] Other local users cannot use the control API or open the UI: the daemon
