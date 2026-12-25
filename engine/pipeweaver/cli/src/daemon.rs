@@ -9,6 +9,7 @@ use pipeweaver_ipc::commands::{
     APICommand, DaemonCommand, DaemonRequest, DaemonResponse, DaemonStatus, PWCommandResponse,
 };
 use std::io::ErrorKind;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::runtime::Runtime;
@@ -63,8 +64,17 @@ impl Engine {
                 socket.display()
             ))
         };
-        if !socket.exists() {
-            return Err(not_running());
+        // Only a socket that is not there means no daemon; one that cannot be looked at may
+        // well have a daemon behind it.
+        match socket.symlink_metadata() {
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => return Err(not_running()),
+            Err(e) => {
+                return Err(Unavailable::Unreachable(format!(
+                    "Cannot look for the Mixyard daemon at {}: {e}",
+                    socket.display()
+                )));
+            }
         }
         let connected = runtime.block_on(async {
             tokio::time::timeout(COMMAND_TIMEOUT, IPCClient::connect(&socket)).await
@@ -159,14 +169,56 @@ impl Engine {
         Ok(file)
     }
 
-    /// Ask the daemon to stop. It may close the connection before it answers.
-    pub fn stop(&mut self) -> anyhow::Result<Result<(), String>> {
-        match self.request(DaemonRequest::Daemon(DaemonCommand::Stop)) {
-            Ok(DaemonResponse::Ok) => Ok(Ok(())),
-            Ok(DaemonResponse::Err(e)) => Ok(Err(e)),
-            Ok(other) => Err(anyhow!("unexpected answer to stop: {other:?}")),
-            // The daemon closes its socket as it stops; the caller checks it went away.
-            Err(_) => Ok(Ok(())),
+    /// The daemon's process, or `None` when the kernel does not say (a daemon in another PID
+    /// namespace, or no pidfd support).
+    pub fn process(&self) -> Option<DaemonProcess> {
+        let pid = self.client.peer_pid.filter(|&pid| pid > 0)?;
+        DaemonProcess::open(pid)
+    }
+
+    /// Ask the daemon to stop. It may close the connection before it answers, so an `Err` does
+    /// not mean it keeps running: the caller checks whether it went away.
+    pub fn stop(&mut self) -> anyhow::Result<()> {
+        match self.request(DaemonRequest::Daemon(DaemonCommand::Stop))? {
+            DaemonResponse::Ok => Ok(()),
+            DaemonResponse::Err(e) => Err(anyhow!(e)),
+            other => Err(anyhow!("unexpected answer to stop: {other:?}")),
         }
+    }
+}
+
+/// The daemon's process. Its socket goes as soon as it starts to stop; its devices are gone, and
+/// another daemon can start, only once the process has ended (#180).
+pub struct DaemonProcess {
+    pid: i32,
+    fd: OwnedFd,
+}
+
+impl DaemonProcess {
+    /// From here on a reused process id cannot be mistaken for this process.
+    fn open(pid: i32) -> Option<Self> {
+        // SAFETY: pidfd_open takes a process id and flags and touches no memory.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+        // SAFETY: a non-negative result is a new descriptor nothing else owns.
+        (fd >= 0).then(|| Self {
+            pid,
+            fd: unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) },
+        })
+    }
+
+    /// Whether this process still runs and is the one `engine` is connected to.
+    pub fn serves(&self, engine: &Engine) -> bool {
+        engine.client.peer_pid == Some(self.pid) && !self.ended()
+    }
+
+    /// Whether the process has ended.
+    pub fn ended(&self) -> bool {
+        let mut poll = libc::pollfd {
+            fd: self.fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `poll` is one valid pollfd and outlives the call, which does not wait.
+        unsafe { libc::poll(&mut poll, 1, 0) > 0 && poll.revents & libc::POLLIN != 0 }
     }
 }

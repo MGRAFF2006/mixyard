@@ -117,7 +117,7 @@ cargo build --locked --release
 ```
 
 `--background` starts the daemon without opening the browser. Stopping it
-(Ctrl-C, SIGTERM or `mixyard stop`) removes all of its PipeWire nodes and
+(Ctrl-C, closing its terminal, SIGTERM or `mixyard stop`) removes all of its PipeWire nodes and
 links. `mixyard stop` is accepted on the local socket only; the HTTP API and
 WebSocket refuse it. The audio
 checks are in [tests/linux-audio](../tests/linux-audio/README.md).

@@ -16,6 +16,7 @@ use crate::status;
 use mixyard::Config;
 use mixyard::profiles::{self, Edit, Snapshot, Store};
 use pipeweaver_ipc::commands::{APICommand, DaemonStatus};
+use pipeweaver_ipc::socket_path::STOP_ERROR;
 use pipeweaver_profile::{MAX_SEND_DB, MIN_SEND_DB};
 use pipeweaver_shared::DeviceType;
 use serde_json::json;
@@ -631,7 +632,8 @@ fn mute(args: &[OsString], muted: bool, output: &mut impl Write) -> Result<(), C
     }
 }
 
-/// `stop`: ask the daemon to stop and wait until its socket is gone.
+/// `stop`: ask the daemon to stop and wait until its process has ended, so that its devices are
+/// gone and another daemon can start.
 fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     if !args.is_empty() {
         return Err(usage());
@@ -647,25 +649,56 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         }
         Err(e) => return Err(not_reachable(e)),
     };
-    if let Err(message) = engine.stop().map_err(transport)? {
-        return Err(rejected(format!("The daemon refused to stop: {message}")));
-    }
     let socket = engine.socket.clone();
+    let process = engine.process();
+    let stop_error = socket.with_file_name(STOP_ERROR);
+    let _ = std::fs::remove_file(&stop_error);
+    let mut asked = engine.stop();
     drop(engine);
+    // A PipeWire manager that goes down right then ends the connection with the request unread;
+    // a new one takes it then (#180). Only if it reaches the same daemon, not its successor.
+    if asked.is_err()
+        && let Some(process) = &process
+        && let Ok(mut again) = Engine::connect()
+        && process.serves(&again)
+    {
+        asked = again.stop();
+    }
+    // The daemon may also close the connection as it stops: an error counts only if it stays.
+    let unanswered = match asked {
+        Ok(()) => String::new(),
+        Err(e) => format!(" (its answer: {e:#})"),
+    };
+    // Without a process to watch, the socket is the only sign.
+    let stopped = || match &process {
+        Some(process) => process.ended(),
+        None => (socket.symlink_metadata()).is_err_and(|e| e.kind() == ErrorKind::NotFound),
+    };
     let started = Instant::now();
-    while socket.exists() {
+    while !stopped() {
         if started.elapsed() > STOP_WAIT {
             return Err(CliError::new(
                 "stop-timeout",
                 format!(
-                    "The daemon was asked to stop, but its socket {} is still there after \
-                     {STOP_WAIT:?}: it did not stop, or did not take the request",
+                    "The daemon at {} was asked to stop, but still runs after {STOP_WAIT:?}: it \
+                     did not stop, or did not take the request{unanswered}",
                     socket.display()
                 ),
                 4,
             ));
         }
         std::thread::sleep(Duration::from_millis(100));
+    }
+    if let Ok(reason) = std::fs::read_to_string(&stop_error) {
+        let _ = std::fs::remove_file(&stop_error);
+        return Err(CliError::new(
+            "stop-failed",
+            format!(
+                "The daemon has ended, but it did not stop cleanly: {reason}. Its log has the \
+                 details. The systemd service, if it runs as one, starts it again."
+            ),
+            4,
+        ));
     }
     write_json(
         output,

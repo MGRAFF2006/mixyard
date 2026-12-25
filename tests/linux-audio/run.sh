@@ -8,7 +8,7 @@
 #   --rate HZ      graph rate (default 48000)
 #   --matrix-only  only the mix matrix and real-time cases (3-8, 17), e.g. at a second graph rate
 #
-# Order: 1, 2, 3-8 (matrix.sh), 12-15 (consent.sh), 17 (rt.sh), 9, 10, 11, 16 (cli.sh);
+# Order: 1, 2, 3-8 (matrix.sh), 12-15 (consent.sh), 17 (rt.sh), 9, 10, 11, 16 (cli.sh), 19;
 # 18 is checked at the daemon starts of cases 1 and 10.
 #
 # Runs in a private PipeWire session with fake hardware (session.sh), never in
@@ -738,3 +738,19 @@ cli_cases
 check "no Mixyard nodes or links after mixyard stop" pwh_ok no-owned-final assert-no-owned --wait 5
 pwh node-names > "$CASE_OUT/final-nodes.txt" || fail "no final node list"
 check "graph nodes back to the baseline" diff "$CASE_OUT/baseline-nodes.txt" "$CASE_OUT/final-nodes.txt"
+
+# ------------------------------------------------------------------------------
+note "== 19. closing the daemon's terminal stops it as cleanly as SIGTERM (#196)"
+DAEMON_LOG=$CASE_OUT/daemon-terminal.log
+# Not through the pwh function, whose background subshell would take the signal below.
+python3 -I "$MIXYARD_HARNESS/pwh.py" terminal --log "$DAEMON_LOG" -- "$BIN/mixyard-daemon" --background &
+DAEMON_PID=$! # the terminal; closing it is all this case does to the daemon
+wait_node mixyard_matrix > /dev/null || fail "the daemon did not start in a terminal: $(tail -5 "$DAEMON_LOG")"
+engine_up || fail "the daemon in a terminal did not answer"
+kill -USR1 "$DAEMON_PID"
+rc=0
+wait "$DAEMON_PID" || rc=$?
+DAEMON_PID=""
+check "the daemon ended with status 0 when its terminal closed (status $rc; 129 is killed by SIGHUP)" test "$rc" = 0
+check "it removed its IPC socket" test ! -e "$SOCK"
+check "no Mixyard nodes or links after the terminal closed" pwh_ok no-owned-terminal assert-no-owned --wait 5

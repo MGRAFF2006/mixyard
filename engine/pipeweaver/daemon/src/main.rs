@@ -20,11 +20,13 @@ use file_rotate::suffix::AppendCount;
 use file_rotate::{ContentLimit, FileRotate};
 use log::{LevelFilter, error, info};
 use pipeweaver_ipc::commands::{DaemonCommand, HttpSettings};
+use pipeweaver_ipc::socket_path::{STOP_ERROR, socket_path};
 use simplelog::{
     ColorChoice, CombinedLogger, ConfigBuilder, SharedLogger, TermLogger, TerminalMode, WriteLogger,
 };
 use std::env;
 use std::fs::create_dir_all;
+use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{RwLock, broadcast, mpsc, oneshot, watch};
@@ -125,6 +127,10 @@ async fn main() -> Result<()> {
     let (manager_send, manager_recv) = mpsc::channel(32);
     let (manager_alive_tx, manager_alive_rx) = watch::channel(false);
 
+    // Mixyard: SIGTERM and SIGHUP are handled from here on, before there is a socket to leave
+    // behind; a stop during the start ends the daemon as soon as the start has got that far.
+    let runtime = task::spawn(spawn_runtime(shutdown.clone())?);
+
     // Prepare the IPC Socket
     let ipc_socket = bind_socket().await;
     if let Err(e) = ipc_socket {
@@ -183,10 +189,6 @@ async fn main() -> Result<()> {
         global_settings.clone(),
     ));
 
-    // Mixyard: SIGTERM is handled from here on, also while the foreground start below waits
-    // for the engine.
-    let runtime = task::spawn(spawn_runtime(shutdown.clone()));
-
     if !args.background {
         let (tx, rx) = oneshot::channel();
         let message = DaemonMessage::RunDaemon(DaemonCommand::OpenInterface, tx);
@@ -233,7 +235,7 @@ async fn main() -> Result<()> {
         Err(e) => exit_failed(anyhow!("the primary worker failed: {}", e)),
     }
     if let Err(e) = ipc {
-        bail!("the IPC server failed: {}", e);
+        exit_failed(anyhow!("the IPC server failed: {}", e));
     }
     Ok(())
 }
@@ -247,6 +249,11 @@ const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(35);
 fn exit_failed(e: anyhow::Error) -> ! {
     error!("{:#}", e);
     log::logger().flush();
-    eprintln!("Error: {:?}", e);
+    // Not eprintln!, which panics when the terminal is gone.
+    let _ = writeln!(std::io::stderr(), "Error: {:?}", e);
+    // `mixyard stop` cannot read this process's exit status, only that it ended.
+    if let Ok(socket) = socket_path() {
+        let _ = std::fs::write(socket.with_file_name(STOP_ERROR), format!("{e:#}"));
+    }
     std::process::exit(1)
 }
