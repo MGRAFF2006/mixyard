@@ -22,8 +22,8 @@ pub const SOCKET_DIR_NAME: &str = "mixyard-daemon";
 /// Socket file name inside [`SOCKET_DIR_NAME`].
 pub const SOCKET_FILE_NAME: &str = "daemon.socket";
 
-/// Next to the socket: why the last daemon that did not stop cleanly failed. `mixyard stop` removes
-/// it before it asks, and reads it once the daemon's process has ended.
+/// Next to the socket: why the last daemon that did not stop cleanly failed. `mixyard stop` reads
+/// it once the daemon's process has ended; the next daemon removes it as it starts.
 pub const STOP_ERROR: &str = "stop-error";
 
 /// The socket path for this user, from `$XDG_RUNTIME_DIR`, after checking that the runtime

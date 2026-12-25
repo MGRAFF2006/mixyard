@@ -85,14 +85,16 @@ if not ok:
 sys.exit(0 if ok else 1)' "$1" "$2"
 }
 
-# cli_saved_layout FILE SOURCE: FILE is a private engine layout with SOURCE and a send of it.
+# cli_saved_layout FILE SOURCE [MIX]: FILE is a private engine layout with SOURCE and a send of it
+# (into MIX).
 cli_saved_layout() {
-  test "$(stat -c %a "$1")" = 600 && python3 - "$1" "$2" << 'EOF_PY'
+  test "$(stat -c %a "$1")" = 600 && python3 - "$@" << 'EOF_PY'
 import json, sys
 layout = json.load(open(sys.argv[1]))
 source = next(s for s in layout["devices"]["sources"]["virtual_devices"]
               if s["description"]["name"] == sys.argv[2])
-assert any(s["source"] == source["description"]["id"] for s in layout["sends"])
+mixes = [m["id"] for m in layout["mixes"] if m["name"] == (sys.argv[3:] or [m["name"]])[0]]
+assert any(s["source"] == source["description"]["id"] and s["mix"] in mixes for s in layout["sends"])
 EOF_PY
 }
 
@@ -208,6 +210,14 @@ EOF
   check "apply restores the send, and only it" my_expect reapply steps.0.action=set-send \
     "steps.0.subject=cli-b -> cli-mix" steps.1.action=absent replacedLayoutSavedAs=null
   check "status after the re-apply matches the desired draft" my_expect status-reapplied matchesDesired=true
+
+  # A mix that an output still plays goes in a later pass than its sends: the saved layout must
+  # be the one apply found, not what is left by then.
+  cli mix rename cli-mix Byhand
+  my_ok unplayed apply --store "$CLI_STORE" --reviewed
+  check "apply puts back a mix renamed by hand" my_expect unplayed matchesDesired=true
+  check "and saved the renamed one with its send" \
+    cli_saved_layout "$(my_field unplayed replacedLayoutSavedAs)" cli-b Byhand
 
   # Any local user can reach the HTTP API, so it must not stop the daemon.
   curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"Stop"}' \

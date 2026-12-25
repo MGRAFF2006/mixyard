@@ -33,7 +33,7 @@ control API.
 | `mute`/`unmute OUTPUT` | Mutes one output |
 | `consent grant\|revoke DEVICE` | Lets the engine capture a microphone, or stops it |
 | `arm`/`disarm DEVICE` | Lets an output device play, or stops it |
-| `stop` | Stops the daemon as SIGTERM does and waits until its process has ended: its devices are gone and a new daemon can start. (Where the kernel does not identify the process, such as a daemon in another container, it waits only for the socket to go.) A daemon that ended without a clean stop gives `stop-failed` |
+| `stop` | Stops the daemon as SIGTERM does and waits until its process has ended: its devices are gone and a new daemon can start. (Where the kernel does not identify the process, such as a daemon in another container, it waits only for the socket to go and reports `stopped: null`.) A daemon that ended without a clean stop gives `stop-failed` |
 
 `apply`, `status`, `set`, `mute` and `unmute` take `--store DIRECTORY` for the
 profile store (default: the per-user store). `DEVICE` is a PipeWire node id or
@@ -94,14 +94,16 @@ which the desktop can unmute (#185). Filters, colours, order, mute buttons,
 input trim and application assignments are not part of a profile and stay
 as they are.
 
-Before it removes a strip or mix from an engine that does not match the last
-draft (a layout built in the web UI, say), `apply` saves the engine's whole
-layout, filters included, as `engine-layout-<unix time>.json` in a directory
+Before it removes a strip or mix, `apply` saves the layout it found in the
+engine, filters included, as `engine-layout-<unix time>.json` in a directory
 next to the profile store (`~/.local/share/mixyard/profiles-replaced`) and
-reports the path as `replacedLayoutSavedAs` (otherwise `null`). To go back to it, stop the daemon,
-copy that file over `~/.config/mixyard-daemon/mixyard-profile.json` and start
-the daemon; real devices then need attaching again. If the file cannot be
-written, the engine is not changed. Only `scripts/preview.sh uninstall --purge` deletes these files.
+reports the path as `replacedLayoutSavedAs` (otherwise `null`). To go back to
+it, stop the daemon, copy that file over
+`~/.config/mixyard-daemon/mixyard-profile.json` and start the daemon; real
+devices then need attaching again. If the file cannot be written, nothing is
+removed. A change made in the web UI while `apply` runs may be in neither the
+file nor the engine. Mixyard never deletes these files, except on
+`scripts/preview.sh uninstall --purge`; delete old ones as you like.
 
 A profile that routes a microphone or feeds a recording input needs
 `--reviewed`; the check runs before anything is written or sent.

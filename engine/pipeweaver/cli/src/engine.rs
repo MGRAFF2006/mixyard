@@ -151,24 +151,13 @@ fn open_store(path: Option<PathBuf>) -> Result<Store, CliError> {
     Ok(Store::new(store_directory(path)?)?)
 }
 
-/// Whether `plan` removes strips or mixes that no `mixyard apply` put there: the engine is not in
-/// the state of the draft before this one, so it was changed in the web UI or never applied to.
-fn removes_unsaved_layout(
-    plan: &reconcile::Plan,
-    before: Option<&Desired>,
-    status: &DaemonStatus,
-) -> bool {
-    let removes = plan.steps.iter().any(|s| {
+fn removes_strips_or_mixes(plan: &reconcile::Plan) -> bool {
+    plan.steps.iter().any(|s| {
         matches!(
             s.command,
             APICommand::RemoveNode(_) | APICommand::DeleteMix(_)
         )
-    });
-    removes
-        && before.is_none_or(|before| {
-            let differs = reconcile::plan(before, status);
-            !differs.steps.is_empty() || !differs.waiting.is_empty()
-        })
+    })
 }
 
 /// Keep the engine's layout as a file the daemon can load, in `<store>-replaced`: the store's own
@@ -302,8 +291,6 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
             }),
         );
     }
-    // A draft this version cannot map counts as none: the engine is then not known to match it.
-    let before = snapshot.draft.as_ref().and_then(|c| map(c).ok());
     // The config becomes the desired draft before the engine changes.
     let (store_revision, desired) = match file {
         Some(config) => {
@@ -315,6 +302,9 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     };
 
     let mut done: Vec<Step> = Vec::new();
+    // The engine as apply found it, saved before the first pass that removes something: that
+    // can be a later one (a mix goes once no output plays it), when sends are gone already.
+    let mut found = None;
     let mut backup = None;
     let mut last = None;
     let mut previous: Option<Vec<(String, String, String)>> = None;
@@ -340,15 +330,17 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
             break;
         }
         previous = Some(this);
-        if done.is_empty() && removes_unsaved_layout(&plan, before.as_ref(), &status) {
-            let saved = back_up_layout(&directory, &status).map_err(|e| {
+        let found = found.get_or_insert(status);
+        if backup.is_none() && removes_strips_or_mixes(&plan) {
+            let saved = back_up_layout(&directory, found).map_err(|e| {
                 CliError::new(
                     "backup-failed",
                     format!(
                         "The engine holds strips or mixes this profile removes, and its layout \
-                         could not be saved next to {} first: {e}. The engine was not changed; \
-                         desired revision {} is saved.",
+                         could not be saved next to {} first: {e}. Nothing was removed; {} \
+                         earlier step(s) were applied; desired revision {} is saved.",
                         directory.display(),
+                        done.len(),
                         desired.revision
                     ),
                     4,
@@ -651,8 +643,6 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     };
     let socket = engine.socket.clone();
     let process = engine.process();
-    let stop_error = socket.with_file_name(STOP_ERROR);
-    let _ = std::fs::remove_file(&stop_error);
     let mut asked = engine.stop();
     drop(engine);
     // A PipeWire manager that goes down right then ends the connection with the request unread;
@@ -689,8 +679,17 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    if let Ok(reason) = std::fs::read_to_string(&stop_error) {
-        let _ = std::fs::remove_file(&stop_error);
+    if process.is_none() {
+        // The daemon may still be stopping, and may fail to.
+        return write_json(
+            output,
+            &json!({"schemaVersion": 1, "mode": "engine-stop", "wasRunning": true, "stopped": null,
+                "message": "The daemon took down its socket, but this system does not tell when \
+                            its process ends"}),
+        );
+    }
+    // Left in place, as another `mixyard stop` may be waiting for the same daemon.
+    if let Ok(reason) = std::fs::read_to_string(socket.with_file_name(STOP_ERROR)) {
         return Err(CliError::new(
             "stop-failed",
             format!(

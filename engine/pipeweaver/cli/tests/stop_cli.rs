@@ -64,13 +64,17 @@ impl Fixture {
         Self { root, daemon }
     }
 
-    fn stop(&self) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_mixyard"))
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mixyard"));
+        command
             .arg("stop")
             .env("XDG_RUNTIME_DIR", &self.root)
-            .env("HOME", &self.root)
-            .output()
-            .unwrap()
+            .env("HOME", &self.root);
+        command
+    }
+
+    fn stop(&self) -> Output {
+        self.command().output().unwrap()
     }
 }
 
@@ -111,17 +115,21 @@ fn stop_asks_again_when_the_engine_went_down_under_the_request() {
 }
 
 #[test]
-fn stop_reports_a_daemon_that_ended_without_stopping_cleanly() {
-    let fixture = Fixture::new("failed", "fail", &[r#""Ok""#]);
-    let output = fixture.stop();
-    assert_eq!(output.status.code(), Some(4));
-    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(error["code"], "stop-failed");
-    assert!(
-        error["message"]
-            .as_str()
+fn every_stop_reports_a_daemon_that_ended_without_stopping_cleanly() {
+    let fixture = Fixture::new("failed", "fail", &[r#""Ok""#, r#""Ok""#]);
+    let stops = [(); 2].map(|()| {
+        (fixture.command())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .unwrap()
-            .contains("the engine hung")
-    );
-    assert!(!fixture.root.join("mixyard-daemon/stop-error").exists());
+    });
+    for stop in stops {
+        let output = stop.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(4));
+        let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["code"], "stop-failed");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("the engine hung"));
+    }
 }
