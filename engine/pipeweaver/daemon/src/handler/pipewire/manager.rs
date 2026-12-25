@@ -224,6 +224,7 @@ impl PipewireManager {
             },
             attachments: self.attachment_states(),
             foreign_links: self.foreign_links.clone(),
+            unwired: self.matrix.unwired(&self.profile),
             defaults: enum_map! {
                 DeviceType::Source => match &self.default_source {
                     None => None,

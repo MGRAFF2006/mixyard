@@ -178,7 +178,15 @@ pub struct AudioConfiguration {
     pub attachments: HashMap<Ulid, Vec<AttachmentState>>,
     /// Mixyard: links other programs made to Mixyard's nodes (see the engine README).
     pub foreign_links: ForeignLinkReport,
+    /// Mixyard: strips without their link to the matrix (PipeWire refused it and a repair failed):
+    /// they carry nothing, whatever the profile says. Setting a target's mix again, or restarting
+    /// the engine, makes the link anew.
+    #[serde(default)]
+    pub unwired: Vec<Ulid>,
 }
+
+/// Mixyard: the error for a request while the audio engine is down (starting, or starting again).
+pub const ENGINE_NOT_READY: &str = "PipeWire manager is not running";
 
 /// Mixyard: whether an attached device is linked, and if not, why.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]

@@ -418,7 +418,8 @@ fn status(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         Ok(mut engine) => match engine.status() {
             Ok(status) => status::report(desired.as_ref(), &status),
             Err(e) => {
-                status::Report::unreachable("unreachable", format!("{e:#}"), desired.as_ref())
+                let reason = (e.downcast_ref()).map_or("unreachable", Unavailable::reason);
+                status::Report::unreachable(reason, format!("{e:#}"), desired.as_ref())
             }
         },
     };

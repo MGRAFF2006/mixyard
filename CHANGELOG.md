@@ -86,6 +86,11 @@ branch provides today.
   (#157). While two devices share a name, neither can be attached, armed or
   given consent; one that already plays goes on alone. An input can no longer
   be attached to an output strip, or the other way round.
+- **`mixyard status` tells more of the truth** (#183). An output or a source that
+  PipeWire refused to link to its mixes shows as a difference, not as applied,
+  and `mixyard apply` links such an output again. While the daemon runs but its
+  audio engine is starting, the reason is `engine-not-ready`, not
+  `unreachable`.
 - **The engine starts again when PipeWire goes away** in the middle of its
   start, or while it waits for PipeWire's answer, instead of waiting for ever
   (#202).

@@ -43,7 +43,7 @@ pub struct Report {
 #[derive(Debug, Serialize)]
 pub struct Daemon {
     pub running: bool,
-    /// Why it is not reachable: `not-running` or `unreachable`.
+    /// Why it has no status: `not-running`, `engine-not-ready` (it runs) or `unreachable`.
     pub reason: Option<&'static str>,
     pub message: Option<String>,
 }
@@ -97,13 +97,13 @@ pub struct ForeignLinks {
 }
 
 impl Report {
-    /// The daemon could not be reached.
+    /// The daemon could not be reached, or has no status yet.
     pub fn unreachable(reason: &'static str, message: String, desired: Option<&Desired>) -> Self {
         Self {
             schema_version: 1,
             mode: "engine-status",
             daemon: Daemon {
-                running: false,
+                running: reason == "engine-not-ready",
                 reason: Some(reason),
                 message: Some(message),
             },

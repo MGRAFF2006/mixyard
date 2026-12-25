@@ -54,7 +54,8 @@ pub struct Blocked {
 }
 
 /// Something that differs but waits for an earlier step: no room for a mix or an
-/// output yet, or an output whose mix does not exist yet.
+/// output yet, or an output whose mix does not exist yet. Or for an engine restart: a source
+/// that lost its link into the mixes (`source-not-connected`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Waiting {
     pub reason: &'static str,
@@ -290,6 +291,14 @@ pub fn plan(desired: &Desired, status: &DaemonStatus) -> Plan {
     // exists yet, one extra mix that all of them share. A target that cannot reach
     // its own mix in this pass is muted, so it never carries a mix meant for others.
     let full = !out.waiting.is_empty();
+    for strip in kept.values() {
+        if !is_target(strip.kind) && status.audio.unwired.contains(&strip.id) {
+            out.waiting.push(Waiting {
+                reason: "source-not-connected",
+                subject: strip.name.clone(),
+            });
+        }
+    }
     let parking = desired
         .mixes
         .iter()
@@ -597,7 +606,10 @@ pub fn plan(desired: &Desired, status: &DaemonStatus) -> Plan {
     // 7. Outputs move to their mix (silent, or onto what that mix will carry).
     for t in &targets {
         let current = t.strip.mix.expect("targets play a mix");
-        if t.after != current {
+        // An output cut off from the matrix (see `AudioConfiguration::unwired`) is silent; the
+        // daemon links it anew when it is told its mix again.
+        let unwired = status.audio.unwired.contains(&t.strip.id);
+        if t.after != current || unwired {
             let name_of = |m: Ulid| mix_name.get(&m).copied().unwrap_or("?");
             out.steps.push(step(
                 "set-output-mix",
@@ -898,6 +910,27 @@ mod tests {
             actions(&plan),
             vec![("remove-strip", "music"), ("create-strip", "music")]
         );
+    }
+
+    #[test]
+    fn a_strip_without_its_matrix_link_is_a_difference() {
+        let mut status = matching();
+        let devices = &status.audio.profile.devices;
+        let output = devices.targets.virtual_devices[0].description.id;
+        let source = devices.sources.virtual_devices[0].description.id;
+        status.audio.unwired = vec![output];
+        let mix = status.audio.profile.mixes[0].id;
+        let repair = plan(&desired(), &status);
+        assert_eq!(actions(&repair), vec![("set-output-mix", "stream-in")]);
+        assert_eq!(
+            repair.steps[0].command,
+            APICommand::SetTargetMix(output, mix)
+        );
+        status.audio.unwired = vec![source];
+        let cut = plan(&desired(), &status);
+        assert!(cut.steps.is_empty());
+        assert_eq!(cut.waiting[0].reason, "source-not-connected");
+        assert_eq!(cut.waiting[0].subject, "music");
     }
 
     #[test]

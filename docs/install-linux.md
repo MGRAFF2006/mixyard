@@ -350,16 +350,16 @@ desktop session, not over `sudo` or `su`. Check the session with
 `systemctl --user start pipewire.socket pipewire.service wireplumber.service`.
 The daemon keeps retrying and connects once PipeWire is there.
 
-**`mixyard status` says `not-running` or `unreachable`.** `not-running`
+**`mixyard status` says `not-running`, `engine-not-ready` or `unreachable`.** `not-running`
 means nothing listens on the daemon's socket
 (`$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket`): it is not started, or it
 crashed and left the socket file behind. That stale file does no harm; the
 next `mixyard-daemon` start removes it by itself, so start the daemon again
-(the service restarts after a crash on its own). `unreachable` means the
-daemon could not be asked: most often it runs but its audio engine is not up
-(it is starting or resetting, so wait a few seconds and ask again, or
-PipeWire is not running, previous item), but also when `XDG_RUNTIME_DIR` is
-not set or the socket does not answer. `daemon.message` in the output says
+(the service restarts after a crash on its own). `engine-not-ready` means the
+daemon runs but its audio engine is not up: it is starting or resetting, so
+wait a few seconds and ask again, or PipeWire is not running (previous item).
+`unreachable` means the daemon could not be asked, such as when
+`XDG_RUNTIME_DIR` is not set or the socket does not answer. `daemon.message` in the output says
 which. If it stays so, check `pgrep -a mixyard-daemon` and the log.
 
 **A second `mixyard-daemon` exits at once.** One already runs; the second asks
