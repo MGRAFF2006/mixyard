@@ -17,7 +17,7 @@ use pipeweaver_profile::{
     DeviceDescription, MAX_MIX_NAME_LENGTH, MAX_MIXES, MAX_SOURCES, PhysicalSourceDevice,
     PhysicalTargetDevice, VirtualSourceDevice, VirtualTargetDevice,
 };
-use pipeweaver_shared::{Colour, NodeType, OrderGroup};
+use pipeweaver_shared::{Colour, DeviceType, NodeType, OrderGroup};
 use ulid::Ulid;
 
 type GroupList = EnumMap<OrderGroup, Vec<Ulid>>;
@@ -718,6 +718,9 @@ impl NodeManagementLocal for PipewireManager {
         if let Some(devices) = self.physical_target.get(&id) {
             // Detach from the Volume Filter to the Physical Node
             for device in devices.clone() {
+                // Mixyard: a volume sync still waiting for this device's echo would swallow its
+                // next change.
+                self.pending_volume_syncs.remove(&device);
                 self.link_remove_filter_to_unmanaged(id, device).await?;
             }
         }
@@ -788,9 +791,8 @@ impl NodeManagementLocal for PipewireManager {
         let error = anyhow!("Unable to Locate Node: {}", id);
         let device = self.get_virtual_target_mut(id).ok_or(error)?;
         for device in device.attached_devices.clone() {
-            let pw_node = self.locate_node(device);
-            if let Some(node) = pw_node {
-                self.link_remove_node_to_unmanaged(id, node.node_id).await?;
+            for node_id in self.devices_named(&device.name, DeviceType::Target) {
+                self.link_remove_node_to_unmanaged(id, node_id).await?;
             }
         }
 

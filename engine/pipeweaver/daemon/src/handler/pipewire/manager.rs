@@ -499,8 +499,10 @@ impl PipewireManager {
                             }
                             continue;
                         }
-                    } else if !loaded_profile {
-                        // Profile hasn't been loaded yet, queue this for after it has.
+                    } else if !loaded_profile && msg != PipewireReceiver::Exited {
+                        // Profile hasn't been loaded yet, queue this for after it has. Mixyard:
+                        // not the end of the connection, or no clock would ever come and the
+                        // engine would neither start nor be started again.
                         requeue.push(msg.clone());
                         continue;
                     }

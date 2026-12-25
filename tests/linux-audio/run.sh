@@ -660,6 +660,19 @@ check "the attached synced strip mutes ci_hw_sink" pwh_ok sync-muted controls ci
 cli node edit Speakers set-target-mute-state unmuted
 for _ in $(seq 30); do pwh_ok sync-unmuted controls ci_hw_sink --expect-mute false 2> /dev/null && break; sleep 0.1; done
 check "the attached synced strip unmutes ci_hw_sink" pwh_ok sync-unmuted controls ci_hw_sink --expect-mute false
+# A renamed strip is built anew; it must keep its device (#185).
+cli node edit Speakers rename Boxen
+sleep 0.5
+check "a renamed synced strip is still linked into ci_hw_sink" \
+  pwh_ok hw-sink-renamed links --to ci_hw_sink --from-owned --expect-count 4
+cli node edit Boxen set-target-mute-state muted
+for _ in $(seq 30); do pwh_ok sync-renamed-muted controls ci_hw_sink --expect-mute true 2> /dev/null && break; sleep 0.1; done
+check "a renamed synced strip mutes ci_hw_sink" pwh_ok sync-renamed-muted controls ci_hw_sink --expect-mute true
+cli node edit Boxen set-target-mute-state unmuted
+for _ in $(seq 30); do pwh_ok sync-renamed-unmuted controls ci_hw_sink --expect-mute false 2> /dev/null && break; sleep 0.1; done
+check "and unmutes it" pwh_ok sync-renamed-unmuted controls ci_hw_sink --expect-mute false
+cli node edit Boxen rename Speakers
+sleep 0.5
 cli node edit Speakers remove-physical-node 0
 sleep 0.5
 check "detaching ci_hw_sink from Speakers leaves Speakers2 linked" \

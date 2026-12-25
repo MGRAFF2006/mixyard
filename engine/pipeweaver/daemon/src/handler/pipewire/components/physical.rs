@@ -8,7 +8,7 @@ use crate::handler::primary_worker::WorkerMessage;
 use anyhow::{Result, anyhow, bail};
 use log::debug;
 use pipeweaver_ipc::commands::PhysicalDevice;
-use pipeweaver_pipewire::{DeviceNode, PipewireMessage};
+use pipeweaver_pipewire::{DeviceNode, MediaClass, PipewireMessage};
 use pipeweaver_profile::PhysicalDeviceDescriptor;
 use pipeweaver_shared::{DeviceType, MuteState, NodeType};
 use tokio::sync::mpsc::Sender;
@@ -25,6 +25,11 @@ const MATCH_BY_DESCRIPTION: bool = false;
 /// equal. Two nodes without a name are not the same device.
 fn same_node_name(attached: &Option<String>, node: &Option<String>) -> bool {
     matches!((attached, node), (Some(a), Some(n)) if a == n)
+}
+
+/// Mixyard: whether a strip still lists the device `removed` named, under another description.
+fn still_listed(attached: &[PhysicalDeviceDescriptor], removed: &PhysicalDeviceDescriptor) -> bool {
+    (attached.iter()).any(|device| same_node_name(&device.name, &removed.name))
 }
 
 // TODO: This file *REALLY* needs some work :D
@@ -55,6 +60,14 @@ pub(crate) trait PhysicalDevices {
     async fn set_device_mute(&mut self, node_id: Ulid, muted: bool) -> Result<()>;
 
     fn locate_node(&self, descriptor: PhysicalDeviceDescriptor) -> Option<&DeviceNode>;
+
+    /// Mixyard: every device an attachment with this node name stands for. Usually one; two
+    /// devices can share a name, and then hotplug attaches both.
+    fn devices_named(&self, name: &Option<String>, direction: DeviceType) -> Vec<u32>;
+    /// Mixyard: records that a physical output strip has this device. A strip that syncs mute
+    /// and volume sends them to the devices recorded here, so every way a device joins a strip
+    /// (attach, hotplug, rename) goes through this.
+    fn output_track(&mut self, strip: Ulid, node_id: u32);
 }
 
 impl PhysicalDevices for PipewireManager {
@@ -127,6 +140,11 @@ impl PhysicalDevices for PipewireManager {
         for node_id in matched {
             match node_type {
                 NodeType::PhysicalSource => self.capture_link(node_id, id).await?,
+                NodeType::PhysicalTarget => {
+                    // A renamed strip starts without any (upstream left it so).
+                    self.output_track(id, node_id);
+                    self.playback_link(id, node_id).await?;
+                }
                 _ => self.playback_link(id, node_id).await?,
             }
         }
@@ -183,11 +201,7 @@ impl PhysicalDevices for PipewireManager {
                         self.playback_link(device.description.id, node.node_id)
                             .await?;
 
-                        if let Some(devices) = self.physical_target.get_mut(&device.description.id)
-                            && !devices.contains(&node.node_id)
-                        {
-                            devices.push(node.node_id);
-                        }
+                        self.output_track(device.description.id, node.node_id);
 
                         let mut descriptor = dev.clone();
                         descriptor.description = node.description.clone();
@@ -235,11 +249,7 @@ impl PhysicalDevices for PipewireManager {
                         self.playback_link(device.description.id, node.node_id)
                             .await?;
 
-                        if let Some(devices) = self.physical_target.get_mut(&device.description.id)
-                            && !devices.contains(&node.node_id)
-                        {
-                            devices.push(node.node_id);
-                        }
+                        self.output_track(device.description.id, node.node_id);
 
                         debug!("Updating Profile Node to Name: {:?}", node.name);
                         let mut descriptor = dev.clone();
@@ -428,6 +438,17 @@ impl PhysicalDevices for PipewireManager {
         if node.name.is_none() {
             bail!("This PipeWire node has no node.name, so it cannot be attached");
         }
+        // Mixyard: for the same reason, a name two devices share does not say which one is meant.
+        let direction = match node_type {
+            NodeType::PhysicalSource => DeviceType::Source,
+            _ => DeviceType::Target,
+        };
+        if self.devices_named(&node.name, direction).len() > 1 {
+            bail!(
+                "More than one device is named {:?}, so it cannot be attached",
+                node.name.as_deref().unwrap_or_default()
+            );
+        }
 
         match node_type {
             NodeType::PhysicalSource => {
@@ -441,12 +462,9 @@ impl PhysicalDevices for PipewireManager {
                     bail!("Device is already attached to this node");
                 }
 
-                device.attached_devices.push(new_node.clone());
+                device.attached_devices.push(new_node);
                 // Mixyard: the attachment is recorded; audio flows only with consent.
-                let pw_node = self.locate_node(new_node).map(|node| node.node_id);
-                if let Some(node_id) = pw_node {
-                    self.capture_link(node_id, id).await?;
-                }
+                self.capture_link(node_id, id).await?;
             }
             NodeType::PhysicalTarget => {
                 let new_node = PhysicalDeviceDescriptor {
@@ -470,7 +488,7 @@ impl PhysicalDevices for PipewireManager {
                     bail!("Device is already attached to this node");
                 }
 
-                device.attached_devices.push(new_node.clone());
+                device.attached_devices.push(new_node);
                 if sync {
                     // Adjust the volume if needed first..
                     let volume = device.volume;
@@ -487,17 +505,8 @@ impl PhysicalDevices for PipewireManager {
                 }
 
                 // Mixyard: the attachment is recorded; audio flows only while armed.
-                let pw_node = self.locate_node(new_node).map(|node| node.node_id);
-                if let Some(node_id) = pw_node {
-                    // Mixyard: track it as hotplug does, so a strip that syncs mute and
-                    // volume with its devices reaches this one too (upstream did not).
-                    if let Some(devices) = self.physical_target.get_mut(&id)
-                        && !devices.contains(&node_id)
-                    {
-                        devices.push(node_id);
-                    }
-                    self.playback_link(id, node_id).await?;
-                }
+                self.output_track(id, node_id);
+                self.playback_link(id, node_id).await?;
             }
             NodeType::VirtualTarget => {
                 let device = self.get_virtual_target_mut(id).ok_or(error)?;
@@ -511,11 +520,8 @@ impl PhysicalDevices for PipewireManager {
                     bail!("Device is already attached to this node");
                 }
 
-                device.attached_devices.push(new_node.clone());
-                let pw_node = self.locate_node(new_node).map(|node| node.node_id);
-                if let Some(node_id) = pw_node {
-                    self.playback_link(id, node_id).await?;
-                }
+                device.attached_devices.push(new_node);
+                self.playback_link(id, node_id).await?;
             }
             _ => bail!("Node is not a Physical Node"),
         }
@@ -535,10 +541,10 @@ impl PhysicalDevices for PipewireManager {
                 }
 
                 let descriptor = device.attached_devices.remove(vec_index);
-
-                // Attempt to locate this node in our list
-                let pw_node = self.locate_node(descriptor).map(|node| node.node_id);
-                if let Some(node_id) = pw_node {
+                if still_listed(&device.attached_devices, &descriptor) {
+                    return Ok(());
+                }
+                for node_id in self.devices_named(&descriptor.name, DeviceType::Source) {
                     // Unlinks it from this strip, and drops the bridge once no strip uses it.
                     self.capture_unlink(node_id, id).await?;
                 }
@@ -550,10 +556,10 @@ impl PhysicalDevices for PipewireManager {
                 }
 
                 let descriptor = device.attached_devices.remove(vec_index);
-
-                // Attempt to locate this node in our list
-                let pw_node = self.locate_node(descriptor).map(|node| node.node_id);
-                if let Some(node_id) = pw_node {
+                if still_listed(&device.attached_devices, &descriptor) {
+                    return Ok(());
+                }
+                for node_id in self.devices_named(&descriptor.name, DeviceType::Target) {
                     // Mixyard: stop tracking the device for this strip too, so a strip
                     // that syncs volume and mute with its devices no longer controls one
                     // it has let go (upstream kept it in the list).
@@ -570,10 +576,10 @@ impl PhysicalDevices for PipewireManager {
                 }
 
                 let descriptor = device.attached_devices.remove(vec_index);
-
-                // Attempt to locate this node in our list
-                let pw_node = self.locate_node(descriptor).map(|node| node.node_id);
-                if let Some(node_id) = pw_node {
+                if still_listed(&device.attached_devices, &descriptor) {
+                    return Ok(());
+                }
+                for node_id in self.devices_named(&descriptor.name, DeviceType::Target) {
                     self.playback_unlink(id, node_id).await?;
                 }
             }
@@ -635,6 +641,24 @@ impl PhysicalDevices for PipewireManager {
         }
 
         None
+    }
+
+    fn devices_named(&self, name: &Option<String>, direction: DeviceType) -> Vec<u32> {
+        (self.device_nodes.values())
+            .filter(|node| {
+                node.node_class == MediaClass::Duplex
+                    || (node.node_class == MediaClass::Source) == (direction == DeviceType::Source)
+            })
+            .filter(|node| same_node_name(name, &node.name))
+            .map(|node| node.node_id)
+            .collect()
+    }
+
+    fn output_track(&mut self, strip: Ulid, node_id: u32) {
+        let devices = self.physical_target.entry(strip).or_default();
+        if !devices.contains(&node_id) {
+            devices.push(node_id);
+        }
     }
 }
 

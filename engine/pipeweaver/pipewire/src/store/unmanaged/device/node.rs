@@ -58,7 +58,11 @@ impl Store {
     }
 
     pub fn add_pending_device_sync(&mut self, seq: i32, id: u32) {
-        self.pending_device_syncs.insert(seq, id);
+        // Mixyard: with its serial, as PipeWire reuses ids.
+        if let Some(node) = self.unmanaged_device_nodes.get(&id) {
+            self.pending_device_syncs
+                .insert(seq, (id, node.object_serial));
+        }
     }
 
     pub fn unmanaged_node_port_count_update(&mut self, id: u32, in_count: u32, out_count: u32) {

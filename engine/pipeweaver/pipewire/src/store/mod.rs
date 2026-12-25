@@ -100,7 +100,7 @@ pub(crate) struct Store {
 
     // Pending Stuff
     pub(crate) pending_link_syncs: Vec<PendingLinkSync>,
-    pub(crate) pending_device_syncs: HashMap<i32, u32>,
+    pub(crate) pending_device_syncs: HashMap<i32, (u32, u32)>,
     /// Mixyard: device nodes Mixyard unmuted whose report PipeWire has not
     /// sent yet, and when the unmute was sent.
     pub(crate) pending_unmutes: HashMap<u32, std::time::Instant>,

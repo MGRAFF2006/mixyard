@@ -137,6 +137,19 @@ pub enum PipewireInternalMessage {
 
     DestroyUnmanagedLinks(u32, oneshot::Sender<Result<()>>),
     Quit(bool, oneshot::Sender<Result<()>>),
+    /// The PipeWire thread has ended (see [`Ended`]).
+    Ended,
+}
+
+/// Mixyard: tells the message loop that the PipeWire thread has ended, also after a panic.
+/// PipeWire's channel keeps taking messages when nothing reads them any more, so whoever waited
+/// for an answer to one would wait for ever, and the engine could neither restart nor stop.
+struct Ended(Sender);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        let _ = self.0.send(PipewireInternalMessage::Ended);
+    }
 }
 
 /// Mixyard: a device route, by its route device (the node's profile port) and
@@ -205,7 +218,11 @@ impl PipewireRunner {
         let (start_tx, start_rx) = oneshot::channel();
 
         // Next, spawn up the pipewire mainloop in a separate thread
-        let pipewire_handle = thread::spawn(|| run_pw_main_loop(pw_rx, start_tx, callback_tx));
+        let ended = Ended(tx.clone());
+        let pipewire_handle = thread::spawn(move || {
+            let _ended = ended;
+            run_pw_main_loop(pw_rx, start_tx, callback_tx)
+        });
 
         // Await a response from that thread to indicate we're ready to handle messages
         loop {
@@ -393,28 +410,22 @@ impl Drop for PipewireRunner {
     }
 }
 
-// Maps messages from an mpsc::channel to a pipewire::channel
+// Maps messages from an mpsc::channel to a pipewire::channel. Mixyard: until the PipeWire thread
+// has ended; the messages it did not take go with the channels then, which fails their waits.
 fn run_message_loop(receiver: Receiver, sender: PWSender) {
     loop {
         match receiver.recv() {
             Ok(PipewireInternalMessage::Quit(send, incoming_tx)) => {
-                if send {
-                    let (tx, rx) = oneshot::channel();
-                    let _ = sender.send(PipewireInternalMessage::Quit(send, tx));
-                    let _ = rx.recv();
-                    let _ = incoming_tx.send(Ok(()));
+                if !send {
+                    break;
                 }
-                break;
+                let _ = sender.send(PipewireInternalMessage::Quit(send, incoming_tx));
             }
+            Ok(PipewireInternalMessage::Ended) => break,
             Ok(message) => {
                 let _ = sender.send(message);
             }
-            Err(_) => {
-                let (tx, rx) = oneshot::channel();
-                let _ = sender.send(PipewireInternalMessage::Quit(true, tx));
-                let _ = rx.recv();
-                break;
-            }
+            Err(_) => break,
         }
     }
     info!("[PW-LIB] Message Loop Stopped");
@@ -758,4 +769,30 @@ pub struct ApplicationNode {
 
     pub process_name: String,
     pub name: String,
+}
+
+#[cfg(test)]
+mod message_loop_tests {
+    use super::*;
+
+    #[test]
+    fn waits_end_with_the_pipewire_thread() {
+        let (pw_tx, _pw_rx) = pipewire::channel::channel();
+        let (tx, rx) = mpsc::channel();
+        let ended = Ended(tx.clone());
+        let messages = thread::spawn(|| run_message_loop(rx, pw_tx));
+
+        // Taken by nobody: the PipeWire thread is on its way out.
+        let (answer, waiting) = oneshot::channel();
+        tx.send(PipewireInternalMessage::DestroyUnmanagedLinks(1, answer))
+            .unwrap();
+        let (answer, quitting) = oneshot::channel();
+        tx.send(PipewireInternalMessage::Quit(true, answer))
+            .unwrap();
+        drop(_pw_rx);
+        drop(ended);
+        messages.join().unwrap();
+        assert!(waiting.recv_timeout(Duration::from_secs(5)).is_err());
+        assert!(quitting.recv_timeout(Duration::from_secs(5)).is_err());
+    }
 }

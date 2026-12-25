@@ -216,7 +216,7 @@ c_misdirected() {
   check "$strip: ci_hw_victim gets exact silence" c_silent ci_hw_victim "$label-after"
   # The failed link withdraws the decoy's arming, as any failed link to a real device does.
   check "$strip: arming reports the failed link" \
-    grep -q "ci_hw_decoy\") failed, so it was disarmed again" "$CASE_OUT/$label-arm.log"
+    grep -q "ci_hw_decoy\" failed, so it was disarmed again" "$CASE_OUT/$label-arm.log"
   check "$strip: status says ci_hw_decoy is disarmed" c_device_flag Target ci_hw_decoy armed false
   check "$strip: nothing is linked into ci_hw_decoy" pwh_ok "$label-decoy" links --to ci_hw_decoy --expect-count 0
   cli node edit "$strip" remove
@@ -426,6 +426,27 @@ consent_cases() {
   pwh_ok f-mic-unlink unlink ci_hw_source mixyard_bravo || fail "could not unlink ci_hw_source -> mixyard_bravo"
   sleep 0.5
   check "once gone, it is no longer reported" c_foreign links ci_hw_source mixyard_bravo -
+  # A patchbay already plays Mon into the output that is about to be armed: PipeWire allows one
+  # link between two ports, and the one the user made stays (#157).
+  local theirs
+  cli node edit Mon attach-physical-node "$(pw_id ci_hw_sink)"
+  pwh_ok f-out-link link mixyard_mon ci_hw_sink --monitor || fail "could not link mixyard_mon -> ci_hw_sink"
+  sleep 0.5
+  theirs=$(c_link_ids mixyard_mon ci_hw_sink)
+  expect_fail "arming an output another program already links is refused" \
+    sh -c '"$1" arm ci_hw_sink > "$2" 2>&1' _ "$BIN/mixyard-client" "$CASE_OUT/f-out-arm.log"
+  check "the refusal names the other program's link" \
+    grep -q "Another program already links Mixyard to it" "$CASE_OUT/f-out-arm.log"
+  check "that link is untouched" test "$(c_link_ids mixyard_mon ci_hw_sink)" = "$theirs"
+  check "status: ci_hw_sink is disarmed" c_device_flag Target ci_hw_sink armed false
+  pwh_ok f-out-unlink unlink mixyard_mon ci_hw_sink || fail "could not unlink mixyard_mon -> ci_hw_sink"
+  sleep 0.5
+  cli arm ci_hw_sink
+  sleep 0.5
+  check "with the link gone, arming links Mon into ci_hw_sink" \
+    pwh_ok f-out-armed links --from mixyard_mon --to ci_hw_sink --expect-count 2
+  cli node edit Mon remove-physical-node 0
+  cli disarm ci_hw_sink
 
   note "== 15. link endpoints: a link that lands on another device is destroyed (#163)"
   # The daemon's fault hook (run.sh) asks PipeWire for ci_hw_victim's ports whenever Mixyard links

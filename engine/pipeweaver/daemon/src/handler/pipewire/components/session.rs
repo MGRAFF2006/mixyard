@@ -315,7 +315,7 @@ impl SessionGrants for PipewireManager {
         if result.is_ok() && !self.capture_allowed(node_id) {
             bail!(
                 "Linking {:?} failed, so its consent was withdrawn",
-                node.name
+                node.name.as_deref().unwrap_or_default()
             );
         }
         result
@@ -373,7 +373,19 @@ impl SessionGrants for PipewireManager {
         }
         // A link that failed disarmed the output again (see playback_link).
         if result.is_ok() && !self.playback_allowed(node_id) {
-            bail!("Linking {:?} failed, so it was disarmed again", node.name);
+            // The likely reason: PipeWire allows one link between two ports, and another
+            // program's is left alone.
+            let foreign = (self.foreign_links.links.iter()).any(|link| link.to_node == node_id);
+            bail!(
+                "Linking {:?} failed, so it was disarmed again{}",
+                node.name.as_deref().unwrap_or_default(),
+                if foreign {
+                    ". Another program already links Mixyard to it: remove that link (in a \
+                     patchbay, for example), then arm it again"
+                } else {
+                    ""
+                }
+            );
         }
         result
     }
