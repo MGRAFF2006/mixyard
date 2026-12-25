@@ -166,6 +166,10 @@ impl ManagedMatrix {
         let ramp = u64::from(RAMP_MS) * 1_000_000;
         let published = control.published();
         self.waiting.retain_mut(|waiter| {
+            // Whoever asked has given up.
+            if waiter.done.as_ref().is_none_or(Sender::is_closed) {
+                return false;
+            }
             if waiter.mark.is_none() && published {
                 waiter.mark = Some(control.mark());
             }
