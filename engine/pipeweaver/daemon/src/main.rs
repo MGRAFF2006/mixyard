@@ -126,6 +126,10 @@ async fn main() -> Result<()> {
     let (manager_send, manager_recv) = mpsc::channel(32);
     let (manager_alive_tx, manager_alive_rx) = watch::channel(false);
 
+    // Mixyard: SIGTERM and SIGHUP are handled from here on, before there is a socket to leave
+    // behind; a stop during the start ends the daemon as soon as the start has got that far.
+    let runtime = task::spawn(spawn_runtime(shutdown.clone())?);
+
     // Prepare the IPC Socket
     let ipc_socket = bind_socket().await;
     if let Err(e) = ipc_socket {
@@ -183,10 +187,6 @@ async fn main() -> Result<()> {
         config_dir,
         global_settings.clone(),
     ));
-
-    // Mixyard: SIGTERM and SIGHUP are handled from here on, also while the foreground start below
-    // waits for the engine.
-    let runtime = task::spawn(spawn_runtime(shutdown.clone()));
 
     if !args.background {
         let (tx, rx) = oneshot::channel();

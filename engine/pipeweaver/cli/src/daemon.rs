@@ -10,8 +10,7 @@ use pipeweaver_ipc::commands::{
 };
 use std::io::ErrorKind;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 use tokio::runtime::Runtime;
 use ulid::Ulid;
@@ -170,118 +169,56 @@ impl Engine {
         Ok(file)
     }
 
+    /// The daemon's process, or `None` when the kernel does not say (a daemon in another PID
+    /// namespace, or no pidfd support).
+    pub fn process(&self) -> Option<DaemonProcess> {
+        let pid = self.client.peer_pid.filter(|&pid| pid > 0)?;
+        DaemonProcess::open(pid)
+    }
+
     /// Ask the daemon to stop. It may close the connection before it answers, so an `Err` does
     /// not mean it keeps running: the caller checks whether it went away.
-    pub fn stop(&mut self) -> anyhow::Result<Result<(), String>> {
-        match self.request(DaemonRequest::Daemon(DaemonCommand::Stop)) {
-            Ok(DaemonResponse::Ok) => Ok(Ok(())),
-            Ok(DaemonResponse::Err(e)) => Ok(Err(e)),
-            Ok(other) => Err(anyhow!("unexpected answer to stop: {other:?}")),
-            Err(e) => Err(e),
+    pub fn stop(&mut self) -> anyhow::Result<()> {
+        match self.request(DaemonRequest::Daemon(DaemonCommand::Stop))? {
+            DaemonResponse::Ok => Ok(()),
+            DaemonResponse::Err(e) => Err(anyhow!(e)),
+            other => Err(anyhow!("unexpected answer to stop: {other:?}")),
         }
     }
 }
 
 /// The daemon's process. Its socket goes as soon as it starts to stop; its devices are gone, and
 /// another daemon can start, only once the process has ended (#180).
-pub struct DaemonProcess(OwnedFd);
+pub struct DaemonProcess {
+    pid: i32,
+    fd: OwnedFd,
+}
 
 impl DaemonProcess {
-    /// The process listening on `socket`, or `None` when the kernel does not say (a daemon in
-    /// another PID namespace, or no pidfd support). Take it while the daemon is known to run:
-    /// from then on a reused process id cannot be mistaken for it.
-    pub fn listening_on(socket: &Path) -> Option<Self> {
-        let stream = UnixStream::connect(socket).ok()?;
-        let mut peer = libc::ucred {
-            pid: 0,
-            uid: 0,
-            gid: 0,
-        };
-        let mut len = size_of::<libc::ucred>() as libc::socklen_t;
-        // SAFETY: `peer` and `len` outlive the call, and `len` is the size of `peer`.
-        let read = unsafe {
-            libc::getsockopt(
-                stream.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                (&raw mut peer).cast(),
-                &mut len,
-            )
-        };
-        if read != 0 || peer.pid <= 0 {
-            return None;
-        }
+    /// From here on a reused process id cannot be mistaken for this process.
+    fn open(pid: i32) -> Option<Self> {
         // SAFETY: pidfd_open takes a process id and flags and touches no memory.
-        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, peer.pid, 0) };
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
         // SAFETY: a non-negative result is a new descriptor nothing else owns.
-        (fd >= 0).then(|| Self(unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) }))
+        (fd >= 0).then(|| Self {
+            pid,
+            fd: unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) },
+        })
+    }
+
+    /// Whether this process still runs and is the one `engine` is connected to.
+    pub fn serves(&self, engine: &Engine) -> bool {
+        engine.client.peer_pid == Some(self.pid) && !self.ended()
     }
 
     /// Whether the process has ended.
     pub fn ended(&self) -> bool {
         let mut poll = libc::pollfd {
-            fd: self.0.as_raw_fd(),
+            fd: self.fd.as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
         };
         // SAFETY: `poll` is one valid pollfd and outlives the call, which does not wait.
         unsafe { libc::poll(&mut poll, 1, 0) > 0 && poll.revents & libc::POLLIN != 0 }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::DaemonProcess;
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-
-    /// A process that removes its socket and then takes a moment to end, as the daemon does.
-    const LISTENER: &str = "
-import os, socket, sys
-s = socket.socket(socket.AF_UNIX)
-s.bind(sys.argv[1])
-s.listen()
-print('ready', flush=True)
-sys.stdin.readline()
-os.unlink(sys.argv[1])
-print('unlinked', flush=True)
-sys.stdin.readline()
-";
-
-    #[test]
-    fn a_daemon_has_ended_only_once_its_process_is_gone() {
-        let dir = std::env::temp_dir().join(format!("mixyard-cli-stop-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let socket = dir.join("daemon.socket");
-        assert!(DaemonProcess::listening_on(&socket).is_none());
-
-        let mut child = Command::new("python3")
-            .args(["-I", "-c", LISTENER])
-            .arg(&socket)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        assert_eq!(lines.next().unwrap().unwrap(), "ready");
-        let process = DaemonProcess::listening_on(&socket).expect("the listener's process");
-        assert!(!process.ended());
-
-        use std::io::Write;
-        writeln!(stdin).unwrap();
-        assert_eq!(lines.next().unwrap().unwrap(), "unlinked");
-        assert!(!socket.exists());
-        assert!(!process.ended(), "the socket is gone, the process is not");
-
-        writeln!(stdin).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !process.ended() {
-            assert!(Instant::now() < deadline, "the end was not seen");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        child.wait().unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

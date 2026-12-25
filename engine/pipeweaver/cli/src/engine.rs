@@ -8,7 +8,7 @@
 //! change only it, so `status` shows them as differences and the next `apply`
 //! replaces them.
 
-use crate::daemon::{DaemonProcess, Engine, Unavailable};
+use crate::daemon::{Engine, Unavailable};
 use crate::mapping::{self, Desired, db_to_gain};
 use crate::offline::{CliError, read_json, write_json};
 use crate::reconcile::{self, Step};
@@ -561,24 +561,23 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         Err(e) => return Err(not_reachable(e)),
     };
     let socket = engine.socket.clone();
-    let process = DaemonProcess::listening_on(&socket);
-    // The daemon may close the connection as it stops: an error counts only if it stays. A
-    // PipeWire manager that goes down right then closes it too, with the request unread; a new
-    // connection takes it then (#180), and a daemon that is stopping no longer listens.
+    let process = engine.process();
     let mut asked = engine.stop();
+    drop(engine);
+    // A PipeWire manager that goes down right then ends the connection with the request unread;
+    // a new one takes it then (#180). Only if it reaches the same daemon, not its successor.
     if asked.is_err()
-        && let Ok(mut engine) = Engine::connect()
+        && let Some(process) = &process
+        && let Ok(mut again) = Engine::connect()
+        && process.serves(&again)
     {
-        asked = engine.stop();
+        asked = again.stop();
     }
+    // The daemon may also close the connection as it stops: an error counts only if it stays.
     let unanswered = match asked {
-        Ok(Ok(())) => String::new(),
-        Ok(Err(message)) => {
-            return Err(rejected(format!("The daemon refused to stop: {message}")));
-        }
+        Ok(()) => String::new(),
         Err(e) => format!(" (its answer: {e:#})"),
     };
-    drop(engine);
     // Without a process to watch, the socket is the only sign.
     let stopped = || match &process {
         Some(process) => process.ended(),
