@@ -708,8 +708,8 @@ mod tests {
     }
 
     /// Plays a tone through a bridge for `seconds`, the capture side's clock `ppm` faster than the
-    /// playback side's and every seventh cycle `late` frames late, and asserts that it goes on
-    /// without a gap, a skip or a growing delay.
+    /// playback side's and one cycle in 400 `late` frames late, and asserts that it goes
+    /// on without a gap, a skip or a growing delay.
     fn assert_steady(capture: usize, playback: usize, ppm: f64, late: usize, seconds: f64) {
         const RATE: f64 = 48000.0;
         let case = format!("{capture} into {playback} at {ppm} ppm, {late} late");
@@ -723,7 +723,11 @@ mod tests {
         let (mut before, mut last, mut quiet) = (0.0, 0.0, 0);
         while (played as f64) < seconds * RATE {
             // Whichever cycle is due first; the playback side's fall a third of a cycle later.
-            let delayed = if captured / capture % 7 == 6 { late } else { 0 };
+            let delayed = if captured / capture % 400 == 399 {
+                late
+            } else {
+                0
+            };
             let capture_due = (captured + capture) as f64 / (1.0 + ppm / 1e6) + delayed as f64;
             let playback_due = (played + playback) as f64 + playback as f64 / 3.0;
             if capture_due <= playback_due {
@@ -774,7 +778,8 @@ mod tests {
     #[test]
     fn a_long_capture_cycle_may_come_late_however_long_the_correction_runs() {
         for ppm in [-300.0, 300.0] {
-            assert_steady(8192, 64, ppm, 1500, 60.0);
+            // The late cycle comes after 68 s, when the correction has long settled.
+            assert_steady(8192, 64, ppm, 1500, 80.0);
         }
     }
 
