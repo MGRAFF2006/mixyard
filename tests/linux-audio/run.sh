@@ -143,7 +143,7 @@ daemon_start() {
   store=$(mktemp -d)
   while [ "$SECONDS" -lt "$deadline" ]; do
     if status=$(timeout 5 "$BIN/mixyard" status --store "$store" 2> /dev/null) &&
-      [[ $status == *'"running": true'*'"reason": null'* ]]; then
+      [[ $status == *'"running": true'* && $status != *'"engine-not-ready"'* ]]; then
       ready=1
       break
     fi
