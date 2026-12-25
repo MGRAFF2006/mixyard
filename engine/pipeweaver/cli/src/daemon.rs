@@ -8,7 +8,10 @@ use pipeweaver_ipc::clients::ipc::IPCClient;
 use pipeweaver_ipc::commands::{
     APICommand, DaemonCommand, DaemonRequest, DaemonResponse, DaemonStatus, PWCommandResponse,
 };
-use std::io::ErrorKind;
+use pipeweaver_ipc::socket_path::{DAEMON_LOCK, DAEMON_STOPPED, socket_path};
+use std::fs::File;
+use std::io::{ErrorKind, Read};
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::runtime::Runtime;
@@ -50,8 +53,7 @@ pub struct Engine {
 
 impl Engine {
     pub fn connect() -> Result<Self, Unavailable> {
-        let socket = pipeweaver_ipc::socket_path::socket_path()
-            .map_err(|e| Unavailable::Unreachable(format!("{e:#}")))?;
+        let socket = socket_path().map_err(|e| Unavailable::Unreachable(format!("{e:#}")))?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -63,8 +65,17 @@ impl Engine {
                 socket.display()
             ))
         };
-        if !socket.exists() {
-            return Err(not_running());
+        // Only a socket that is not there means no daemon; one that cannot be looked at may
+        // well have a daemon behind it.
+        match socket.symlink_metadata() {
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => return Err(not_running()),
+            Err(e) => {
+                return Err(Unavailable::Unreachable(format!(
+                    "Cannot look for the Mixyard daemon at {}: {e}",
+                    socket.display()
+                )));
+            }
         }
         let connected = runtime.block_on(async {
             tokio::time::timeout(COMMAND_TIMEOUT, IPCClient::connect(&socket)).await
@@ -159,14 +170,57 @@ impl Engine {
         Ok(file)
     }
 
-    /// Ask the daemon to stop. It may close the connection before it answers.
-    pub fn stop(&mut self) -> anyhow::Result<Result<(), String>> {
-        match self.request(DaemonRequest::Daemon(DaemonCommand::Stop)) {
-            Ok(DaemonResponse::Ok) => Ok(Ok(())),
-            Ok(DaemonResponse::Err(e)) => Ok(Err(e)),
-            Ok(other) => Err(anyhow!("unexpected answer to stop: {other:?}")),
-            // The daemon closes its socket as it stops; the caller checks it went away.
-            Err(_) => Ok(Ok(())),
+    /// Ask the daemon to stop. It may close the connection before it answers, so an `Err` does
+    /// not mean it keeps running: the caller checks whether it went away.
+    pub fn stop(&mut self) -> anyhow::Result<()> {
+        match self.request(DaemonRequest::Daemon(DaemonCommand::Stop))? {
+            DaemonResponse::Ok => Ok(()),
+            DaemonResponse::Err(e) => Err(anyhow!(e)),
+            other => Err(anyhow!("unexpected answer to stop: {other:?}")),
+        }
+    }
+}
+
+/// The file the running daemon keeps locked until its process ends ([`DAEMON_LOCK`]). Its socket
+/// goes as soon as it starts to stop; its devices are gone, and another daemon can start, only
+/// once the process has ended (#180).
+pub struct DaemonLock {
+    file: File,
+    path: PathBuf,
+}
+
+impl DaemonLock {
+    /// The lock of the newest daemon, running or not; `None` if there is none (no daemon yet, or
+    /// one from before this file).
+    pub fn newest() -> Option<Self> {
+        let path = socket_path().ok()?.with_file_name(DAEMON_LOCK);
+        let file = File::open(&path).ok()?;
+        Some(Self { file, path })
+    }
+
+    /// Whether no other daemon has started since.
+    pub fn is_newest(&self) -> bool {
+        match (self.file.metadata(), std::fs::metadata(&self.path)) {
+            (Ok(own), Ok(newest)) => (own.dev(), own.ino()) == (newest.dev(), newest.ino()),
+            _ => false,
+        }
+    }
+
+    /// Whether the daemon's process has ended.
+    pub fn ended(&self) -> bool {
+        self.file.try_lock_shared().is_ok()
+    }
+
+    /// Why the daemon could not stop cleanly, once it has ended.
+    pub fn failure(&mut self) -> Option<String> {
+        let mut result = String::new();
+        if let Err(e) = self.file.read_to_string(&mut result) {
+            return Some(format!("its lock file cannot be read ({e})"));
+        }
+        match result.as_str() {
+            DAEMON_STOPPED => None,
+            "" => Some("it was killed or crashed before it was done".into()),
+            _ => Some(result),
         }
     }
 }

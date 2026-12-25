@@ -8,12 +8,15 @@ use interprocess::local_socket::{GenericFilePath, ListenerOptions, ToFsName};
 use log::{debug, info, warn};
 use pipeweaver_ipc::clients::ipc::Socket;
 use pipeweaver_ipc::commands::{DaemonCommand, DaemonRequest, DaemonResponse};
-use std::fs;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use pipeweaver_ipc::socket_path::DAEMON_LOCK;
+use std::fs::{self, File, TryLockError};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use tokio::select;
 use tokio::sync::broadcast::Sender;
 use tokio::sync::watch;
+use tokio::time::sleep;
 
 #[derive(Debug)]
 pub enum ErrorState {
@@ -98,10 +101,29 @@ async fn ipc_tidy() -> Result<()> {
     Err(ErrorState::AlreadyRunning.into())
 }
 
-pub async fn bind_socket() -> Result<LocalSocketListener> {
+/// Binds the socket and makes this daemon's [`DAEMON_LOCK`], to be kept until the process ends.
+pub async fn bind_socket() -> Result<(LocalSocketListener, File)> {
     let socket_path = get_socket_path()?;
     prepare_socket_dir(&socket_path)?;
+    // Mixyard: one daemon at a time from here to the bound socket, so that the lock file is that
+    // of the daemon that got the socket.
+    let starting = File::open(socket_path.parent().context("no socket directory")?)?;
+    lock_soon(
+        &starting,
+        File::try_lock,
+        "Another Mixyard daemon is starting",
+    )
+    .await?;
     ipc_tidy().await?;
+    let lock_path = socket_path.with_file_name(DAEMON_LOCK);
+    // A daemon that stops removes its socket first. Until its process has ended it still removes
+    // its devices and saves its profile, so this one does not start beside it. Shared: a
+    // `mixyard stop` that saw it end holds such a lock until it has written its answer.
+    if let Ok(last) = File::open(&lock_path) {
+        let busy = "The last Mixyard daemon is still stopping";
+        lock_soon(&last, File::try_lock_shared, busy).await?;
+    }
+    let lock = daemon_lock(&lock_path).context("Cannot make the daemon's lock file")?;
 
     let name = socket_path.clone().to_fs_name::<GenericFilePath>()?;
     let opts = ListenerOptions::new().name(name.clone());
@@ -110,7 +132,47 @@ pub async fn bind_socket() -> Result<LocalSocketListener> {
         .context("Cannot restrict the IPC socket to 0600")?;
 
     info!("Bound IPC Socket @ {:?}", name);
-    Ok(listener)
+    Ok((listener, lock))
+}
+
+/// Mixyard: takes a lock on `file`, for which another process may still need a while: a daemon that
+/// stops has 35 s for it. Yields while it waits, so a stop signal is heard.
+async fn lock_soon(
+    file: &File,
+    lock: impl Fn(&File) -> Result<(), TryLockError>,
+    busy: &'static str,
+) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let mut told = false;
+    loop {
+        match lock(file) {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {}
+            Err(TryLockError::WouldBlock) => bail!("{busy}"),
+            Err(TryLockError::Error(e)) => return Err(e).context("Cannot use the lock file"),
+        }
+        if !told {
+            info!("{busy}, waiting for it");
+            told = true;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Mixyard: a new file, as a `mixyard stop` may still have to read the last one.
+fn daemon_lock(path: &Path) -> std::io::Result<File> {
+    if let Err(e) = fs::remove_file(path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(e);
+    }
+    let file = (fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600))
+    .open(path)?;
+    file.lock()?;
+    Ok(file)
 }
 
 pub async fn spawn_ipc_server(

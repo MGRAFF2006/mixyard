@@ -22,6 +22,15 @@ pub const SOCKET_DIR_NAME: &str = "mixyard-daemon";
 /// Socket file name inside [`SOCKET_DIR_NAME`].
 pub const SOCKET_FILE_NAME: &str = "daemon.socket";
 
+/// Next to the socket, made anew by every daemon before it binds the socket. The daemon holds an
+/// exclusive lock on it until its process has ended, and writes why into it if it cannot stop
+/// cleanly. Whoever has the file open keeps the one of that daemon.
+pub const DAEMON_LOCK: &str = "daemon.lock";
+
+/// What a daemon that stopped cleanly writes into its [`DAEMON_LOCK`] at the end. One that could
+/// not writes the reason, and one that was killed or crashed leaves the file empty.
+pub const DAEMON_STOPPED: &str = "stopped";
+
 /// The socket path for this user, from `$XDG_RUNTIME_DIR`, after checking that the runtime
 /// directory is private to this user.
 pub fn socket_path() -> Result<PathBuf> {

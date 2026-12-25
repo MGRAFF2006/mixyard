@@ -20,12 +20,14 @@ use file_rotate::suffix::AppendCount;
 use file_rotate::{ContentLimit, FileRotate};
 use log::{LevelFilter, error, info};
 use pipeweaver_ipc::commands::{DaemonCommand, HttpSettings};
+use pipeweaver_ipc::socket_path::DAEMON_STOPPED;
 use simplelog::{
     ColorChoice, CombinedLogger, ConfigBuilder, SharedLogger, TermLogger, TerminalMode, WriteLogger,
 };
 use std::env;
-use std::fs::create_dir_all;
-use std::sync::Arc;
+use std::fs::{File, create_dir_all};
+use std::io::Write;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::{RwLock, broadcast, mpsc, oneshot, watch};
 use tokio::time;
@@ -125,8 +127,17 @@ async fn main() -> Result<()> {
     let (manager_send, manager_recv) = mpsc::channel(32);
     let (manager_alive_tx, manager_alive_rx) = watch::channel(false);
 
+    // Mixyard: SIGTERM and SIGHUP are handled from here on, before there is a socket to leave
+    // behind; a stop during the start ends the daemon as soon as the start has got that far.
+    let runtime = task::spawn(spawn_runtime(shutdown.clone())?);
+
     // Prepare the IPC Socket
-    let ipc_socket = bind_socket().await;
+    let mut stop = shutdown.clone();
+    let ipc_socket = tokio::select! {
+        bound = bind_socket() => bound,
+        // Mixyard: a stop while it waits for the last daemon to end: nothing has started yet.
+        () = stop.recv() => return Ok(()),
+    };
     if let Err(e) = ipc_socket {
         match e.downcast_ref() {
             Some(ErrorState::AlreadyRunning) => {
@@ -140,7 +151,8 @@ async fn main() -> Result<()> {
         }
     }
 
-    let ipc_socket = ipc_socket?;
+    let (ipc_socket, lock) = ipc_socket?;
+    LOCK.get_or_init(|| lock);
     let communications_handle = tokio::spawn(spawn_ipc_server(
         ipc_socket,
         manager_send.clone(),
@@ -182,10 +194,6 @@ async fn main() -> Result<()> {
         config_dir,
         global_settings.clone(),
     ));
-
-    // Mixyard: SIGTERM is handled from here on, also while the foreground start below waits
-    // for the engine.
-    let runtime = task::spawn(spawn_runtime(shutdown.clone()));
 
     if !args.background {
         let (tx, rx) = oneshot::channel();
@@ -233,7 +241,10 @@ async fn main() -> Result<()> {
         Err(e) => exit_failed(anyhow!("the primary worker failed: {}", e)),
     }
     if let Err(e) = ipc {
-        bail!("the IPC server failed: {}", e);
+        exit_failed(anyhow!("the IPC server failed: {}", e));
+    }
+    if let Some(mut lock) = LOCK.get() {
+        let _ = write!(lock, "{DAEMON_STOPPED}");
     }
     Ok(())
 }
@@ -242,11 +253,20 @@ async fn main() -> Result<()> {
 /// waits for the engine (sending it Quit, then its stop result: 15 s each).
 const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(35);
 
+/// Mixyard: this daemon's lock file ([`pipeweaver_ipc::socket_path::DAEMON_LOCK`]), held until the
+/// process ends.
+static LOCK: OnceLock<File> = OnceLock::new();
+
 /// Mixyard: report `e` as returning it from `main` would, and exit with status 1 at once,
 /// without waiting for runtime threads.
 fn exit_failed(e: anyhow::Error) -> ! {
     error!("{:#}", e);
     log::logger().flush();
-    eprintln!("Error: {:?}", e);
+    // Not eprintln!, which panics when the terminal is gone.
+    let _ = writeln!(std::io::stderr(), "Error: {:?}", e);
+    // `mixyard stop` cannot read this process's exit status, only that it ended.
+    if let Some(mut lock) = LOCK.get() {
+        let _ = write!(lock, "{e:#}");
+    }
     std::process::exit(1)
 }

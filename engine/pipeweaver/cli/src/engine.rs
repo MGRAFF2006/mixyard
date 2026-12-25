@@ -8,7 +8,7 @@
 //! change only it, so `status` shows them as differences and the next `apply`
 //! replaces them.
 
-use crate::daemon::{Engine, Unavailable};
+use crate::daemon::{DaemonLock, Engine, Unavailable};
 use crate::mapping::{self, Desired, db_to_gain};
 use crate::offline::{CliError, read_json, write_json};
 use crate::reconcile::{self, Step};
@@ -543,45 +543,92 @@ fn mute(args: &[OsString], muted: bool, output: &mut impl Write) -> Result<(), C
     }
 }
 
-/// `stop`: ask the daemon to stop and wait until its socket is gone.
+/// `stop`: ask the daemon to stop and wait until its process has ended, so that its devices are
+/// gone and another daemon can start.
 fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     if !args.is_empty() {
         return Err(usage());
     }
-    let mut engine = match Engine::connect() {
-        Ok(engine) => engine,
-        Err(Unavailable::NotRunning(message)) => {
-            return write_json(
-                output,
-                &json!({"schemaVersion": 1, "mode": "engine-stop", "wasRunning": false,
-                    "stopped": true, "message": message}),
-            );
+    // Looked at before the socket, which goes first: a daemon whose socket is gone by then may
+    // still be stopping, or have ended with a failure since.
+    let running = || DaemonLock::newest().filter(|lock| !lock.ended());
+    let (mut lock, mut engine) = loop {
+        let lock = running();
+        match (lock, Engine::connect()) {
+            (Some(lock), Ok(engine)) => break (lock, Some(engine)),
+            (Some(lock), Err(Unavailable::NotRunning(_))) => break (lock, None),
+            // A daemon started just now. Look again: a lock taken only now could already be that
+            // of the daemon after the one connected to.
+            (None, Ok(_)) if running().is_some() => {}
+            // An older version (another's old file may lie there).
+            (None, Ok(engine)) => return stop_unlocked(engine, output),
+            (None, Err(Unavailable::NotRunning(message))) => {
+                return write_json(
+                    output,
+                    &json!({"schemaVersion": 1, "mode": "engine-stop", "wasRunning": false,
+                        "stopped": true, "message": message}),
+                );
+            }
+            (_, Err(e)) => return Err(not_reachable(e)),
         }
-        Err(e) => return Err(not_reachable(e)),
     };
-    if let Err(message) = engine.stop().map_err(transport)? {
-        return Err(rejected(format!("The daemon refused to stop: {message}")));
-    }
-    let socket = engine.socket.clone();
-    drop(engine);
     let started = Instant::now();
-    while socket.exists() {
+    let mut taken = false;
+    let mut answer = String::new();
+    loop {
+        // A PipeWire manager that goes down right then ends the connection with the request
+        // unread (#180), so ask until the daemon takes it; never a daemon that started since.
+        if let Some(mut engine) = engine.take()
+            && lock.is_newest()
+        {
+            match engine.stop() {
+                Ok(()) => taken = true,
+                Err(e) => answer = format!(" (its answer: {e:#})"),
+            }
+        }
+        if lock.ended() {
+            break;
+        }
         if started.elapsed() > STOP_WAIT {
             return Err(CliError::new(
                 "stop-timeout",
                 format!(
-                    "The daemon was asked to stop, but its socket {} is still there after \
-                     {STOP_WAIT:?}: it did not stop, or did not take the request",
-                    socket.display()
+                    "The daemon still runs after {} s: it did not stop, or did not take the \
+                     request{answer}",
+                    started.elapsed().as_secs()
                 ),
                 4,
             ));
         }
         std::thread::sleep(Duration::from_millis(100));
+        if !taken {
+            engine = Engine::connect().ok();
+        }
+    }
+    if let Some(reason) = lock.failure() {
+        return Err(CliError::new(
+            "stop-failed",
+            format!(
+                "The daemon has ended, but it did not stop cleanly: {reason}. Its log has the \
+                 details. The systemd service, if it runs as one, starts it again."
+            ),
+            4,
+        ));
     }
     write_json(
         output,
         &json!({"schemaVersion": 1, "mode": "engine-stop", "wasRunning": true, "stopped": true}),
+    )
+}
+
+/// Stops a daemon from before [`DaemonLock`]: when its process ends cannot be told.
+fn stop_unlocked(mut engine: Engine, output: &mut impl Write) -> Result<(), CliError> {
+    engine.stop().map_err(transport)?;
+    write_json(
+        output,
+        &json!({"schemaVersion": 1, "mode": "engine-stop", "wasRunning": true, "stopped": null,
+            "message": "The daemon took the request. It is an older version that does not tell \
+                        when its process has ended"}),
     )
 }
 
