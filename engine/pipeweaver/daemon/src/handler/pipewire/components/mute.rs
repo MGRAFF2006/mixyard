@@ -9,6 +9,7 @@ use crate::handler::pipewire::components::filters::FilterManagement;
 use crate::handler::pipewire::components::matrix::MatrixManagement;
 use crate::handler::pipewire::components::node::NodeManagement;
 use crate::handler::pipewire::components::profile::ProfileManagement;
+use crate::handler::pipewire::components::volume::target_filter_volume;
 use crate::handler::pipewire::manager::PipewireManager;
 use anyhow::{Result, anyhow, bail};
 use log::{debug, info, warn};
@@ -215,22 +216,13 @@ impl MuteManager for PipewireManager {
             bail!("Provided Target is a Source Node");
         }
 
-        // Attempt to Grab the 'Unmuted' Volume for this Target
-        let err = anyhow!("Unable to Locate Target");
-        let profile_volume = if node_type == NodeType::PhysicalTarget {
-            self.get_physical_target(id).ok_or(err)?.volume
-        } else {
-            self.get_virtual_target(id).ok_or(err)?.volume
-        };
-
-        // Get the Current Mute state in a mutable form (we can safely unwrap here, missing nodes
-        // would have failed above)
+        // Get the Current Mute state in a mutable form
         let current_state = if node_type == NodeType::PhysicalTarget {
-            let device = self.get_physical_target_mut(id).unwrap();
-            &mut device.mute_state
+            let device = self.get_physical_target_mut(id);
+            &mut device.ok_or(anyhow!("Unable to Locate Target"))?.mute_state
         } else {
-            let device = self.get_virtual_target_mut(id).unwrap();
-            &mut device.mute_state
+            let device = self.get_virtual_target_mut(id);
+            &mut device.ok_or(anyhow!("Unable to Locate Target"))?.mute_state
         };
 
         if current_state == &state {
@@ -244,6 +236,8 @@ impl MuteManager for PipewireManager {
         if node_type == NodeType::PhysicalTarget {
             let err = anyhow!("Unable to Locate Target");
             let node = self.get_physical_target(id).ok_or(err)?;
+            self.filter_volume_set(id, target_filter_volume(node))
+                .await?;
 
             if node.sync_with_devices {
                 let state = match state {
@@ -257,12 +251,6 @@ impl MuteManager for PipewireManager {
                         let message = PipewireMessage::SetDeviceMute(*device, state);
                         self.pipewire().send_message(message)?;
                     }
-                }
-            } else {
-                // Attempt to apply the 'Muted' / 'Unmuted' volume to the filter
-                match state {
-                    MuteState::Unmuted => self.filter_volume_set(id, profile_volume).await?,
-                    MuteState::Muted => self.filter_volume_set(id, 0).await?,
                 }
             }
         } else {

@@ -89,8 +89,8 @@ its own first. When the engine is full, outputs wait muted on one old mix
 until their own fits. This covers the engine's own graph: when `apply`
 removes an application strip, the system moves the applications that played
 into it, usually to the default output. An output strip set (in the web UI)
-to sync mute and volume with its devices is muted through those devices,
-which the desktop can unmute (#185). Filters, colours, order, mute buttons,
+to sync mute and volume with its devices mutes those devices too, and
+unmuting one of them on the desktop unmutes the strip. Filters, colours, order, mute buttons,
 input trim and application assignments are not part of a profile and stay
 as they are.
 
