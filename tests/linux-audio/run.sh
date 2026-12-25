@@ -660,6 +660,19 @@ check "the attached synced strip mutes ci_hw_sink" pwh_ok sync-muted controls ci
 cli node edit Speakers set-target-mute-state unmuted
 for _ in $(seq 30); do pwh_ok sync-unmuted controls ci_hw_sink --expect-mute false 2> /dev/null && break; sleep 0.1; done
 check "the attached synced strip unmutes ci_hw_sink" pwh_ok sync-unmuted controls ci_hw_sink --expect-mute false
+# A renamed strip is built anew; it must keep its device (#185).
+cli node edit Speakers rename Boxen
+sleep 0.5
+check "a renamed synced strip is still linked into ci_hw_sink" \
+  pwh_ok hw-sink-renamed links --to ci_hw_sink --from-owned --expect-count 4
+cli node edit Boxen set-target-mute-state muted
+for _ in $(seq 30); do pwh_ok sync-renamed-muted controls ci_hw_sink --expect-mute true 2> /dev/null && break; sleep 0.1; done
+check "a renamed synced strip mutes ci_hw_sink" pwh_ok sync-renamed-muted controls ci_hw_sink --expect-mute true
+cli node edit Boxen set-target-mute-state unmuted
+for _ in $(seq 30); do pwh_ok sync-renamed-unmuted controls ci_hw_sink --expect-mute false 2> /dev/null && break; sleep 0.1; done
+check "and unmutes it" pwh_ok sync-renamed-unmuted controls ci_hw_sink --expect-mute false
+cli node edit Boxen rename Speakers
+sleep 0.5
 cli node edit Speakers remove-physical-node 0
 sleep 0.5
 check "detaching ci_hw_sink from Speakers leaves Speakers2 linked" \
@@ -673,6 +686,22 @@ cli node edit Speakers set-target-mute-state unmuted
 cli node edit Speakers2 remove
 sleep 0.5
 check "deleting Speakers2 leaves ci_hw_sink unlinked" pwh_ok hw-sink-none links --to ci_hw_sink --expect-count 0
+# A muted synced strip is silent itself, so a device that does not take the mute plays nothing.
+m_restart_players
+cli node edit Speakers attach-physical-node "$(pw_id ci_hw_sink)"
+cli node edit Speakers set-target-mute-state muted
+sleep 0.5
+pw-cli set-param "$(pw_id ci_hw_sink)" Props '{ mute: false }' > /dev/null
+sleep 0.5
+check "ci_hw_sink itself is not muted" pwh_ok sync-forced controls ci_hw_sink --expect-mute false
+check "a muted synced strip sends it exact silence" c_silent ci_hw_sink sync-strip-muted
+cli node edit Speakers set-target-mute-state unmuted
+sleep 0.5
+expect_fail "unmuted, it plays Alpha" c_silent ci_hw_sink sync-strip-unmuted
+cli node edit Speakers set-volume 40
+sleep 0.5
+cli node edit Speakers remove-physical-node 0
+m_stop_players
 
 # ------------------------------------------------------------------------------
 note "== 11. no other output: the desktop's fallback ends when a real one returns"

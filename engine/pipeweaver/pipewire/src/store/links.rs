@@ -17,7 +17,6 @@ use pipewire::keys::{
 use pipewire::link::{Link, LinkChangeMask, LinkState};
 use pipewire::properties::properties;
 use pipewire::proxy::ProxyT;
-use pipewire::registry::RegistryRc;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
@@ -44,14 +43,13 @@ impl Store {
     pub fn create_link(
         &mut self,
         core: &CoreRc,
-        registry: &RegistryRc,
         source: LinkType,
         dest: LinkType,
         sender: Sender<bool>,
         listener_store: Weak<RefCell<Store>>,
     ) -> Result<Ulid> {
         // Fetch the details of the links that need creating
-        let mut group = self.prepare_links(source, dest, sender, registry)?;
+        let mut group = self.prepare_links(source, dest, sender)?;
         #[cfg(feature = "fault-injection")]
         self.fault_misdirect(&mut group);
 
@@ -91,44 +89,14 @@ impl Store {
         source: LinkType,
         dest: LinkType,
         sender: Sender<bool>,
-        registry: &RegistryRc,
     ) -> Result<ManagedLink> {
         // First, check if a managed link already exists and remove it
         self.managed_link_remove(&source, &dest);
         let mut port_map: enum_map::EnumMap<PortLocation, Option<ManagedLinkMap>> =
             Default::default();
 
-        // Collect all the port pairs we're going to link
-        let mut port_pairs = Vec::new();
-        for port in PortLocation::iter() {
-            let (_, src_index) = self.get_port(&source, Direction::Out, port)?;
-            let (_, tgt_index) = self.get_port(&dest, Direction::In, port)?;
-            port_pairs.push((src_index.id(), tgt_index.id()));
-        }
-
-        // Find and destroy any unmanaged links between these exact ports
-        let links_to_destroy: Vec<u32> = self
-            .get_unmanaged_links()
-            .iter()
-            .filter_map(|(id, link)| {
-                let should_remove = port_pairs.iter().any(|(out_port, in_port)| {
-                    Some(link.output_port) == *out_port && Some(link.input_port) == *in_port
-                });
-                if should_remove { Some(*id) } else { None }
-            })
-            .collect();
-
-        if !links_to_destroy.is_empty() {
-            debug!(
-                "Destroying {} orphaned unmanaged links in PipeWire: {:?}",
-                links_to_destroy.len(),
-                links_to_destroy
-            );
-            for link_id in links_to_destroy {
-                registry.destroy_global(link_id);
-                self.unmanaged_link_remove(link_id);
-            }
-        }
+        // Mixyard: a link another program made between these ports stays (#157). PipeWire allows
+        // one link between two ports, so it refuses Mixyard's.
 
         // Now create the links
         for port in PortLocation::iter() {

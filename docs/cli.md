@@ -89,8 +89,9 @@ its own first. When the engine is full, outputs wait muted on one old mix
 until their own fits. This covers the engine's own graph: when `apply`
 removes an application strip, the system moves the applications that played
 into it, usually to the default output. An output strip set (in the web UI)
-to sync mute and volume with its devices is muted through those devices,
-which the desktop can unmute (#185). Filters, colours, order, mute buttons,
+to sync mute and volume with its devices mutes those devices too, and
+unmuting one of them on the desktop unmutes the strip (except for a device without
+routes, such as a card in the "Pro Audio" profile: unmute its strip). Filters, colours, order, mute buttons,
 input trim and application assignments are not part of a profile and stay
 as they are.
 
@@ -138,8 +139,9 @@ A profile that routes a microphone or feeds a recording input needs
 - `differences` are the steps `apply` would take now; `waiting` names what
   differs but needs an earlier step first (`no-room-for-mix`,
   `no-room-for-output`, `own-mix-missing`); `blocked` names desired
-  devices no step can fix (`missing-device`, `unusable-device`), also one
-  that was attached and has gone away since.
+  devices no step can fix (`missing-device`, `unusable-device`, or
+  `ambiguous-device` when two devices share the name), also one that was
+  attached and has gone away since.
 - `devices[].state`: `active`, `needs-consent`, `disarmed`, `missing`,
   `unusable`, `not-attached` or `unknown`.
 - `warnings`: `peak-above-full-scale` (a mix's unmuted sends add up to more

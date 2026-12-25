@@ -82,6 +82,16 @@ branch provides today.
 
 ### Changed
 
+- **Real devices stay under your control.** A physical output strip that syncs
+  mute and volume with its device still does so after a rename; before, its
+  mute no longer reached the device, which kept playing (#185). When arming
+  an output fails and another program links to it too, the message says so
+  (#157). While two devices share a name, neither can be attached, armed or
+  given consent; one that already plays goes on alone. An input can no longer
+  be attached to an output strip, or the other way round.
+- **The engine starts again when PipeWire goes away** in the middle of its
+  start, or while it waits for PipeWire's answer, instead of waiting for ever
+  (#202).
 - **The audio thread asks for real-time priority on PipeWire 1.0 to 1.2** (such
   as Ubuntu 24.04) too. The engine used PipeWire's client configuration
   without it there, so its audio normally ran at normal priority. It now reads
