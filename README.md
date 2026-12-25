@@ -23,7 +23,7 @@ repository only, never to Pipeweaver.
 
 | Area | Today | Not yet |
 | --- | --- | --- |
-| Linux audio engine | Virtual inputs and outputs on your PipeWire session, a mix matrix (up to 32 mixes, each source sent into each mix at −90 to +12 dB with mute, mix-minus by leaving a send out), volume and mute per source, a mix and a mute per output, Mixyard links real microphones and outputs only with consent and arming per session, feedback loops through Mixyard broken, a web UI on `127.0.0.1` and a CLI | An access token for the local API |
+| Linux audio engine | Virtual inputs and outputs on your PipeWire session, a mix matrix (up to 32 mixes, each source sent into each mix at −90 to +12 dB with mute, mix-minus by leaving a send out), volume and mute per source, a mix and a mute per output, Mixyard links real microphones and outputs only with consent and arming per session, feedback loops through Mixyard broken, a web UI on `127.0.0.1` for your user only and a CLI | A fade when an output changes its mix |
 | Routing setups | Define sources, mixes, sends and outputs in JSON; validate them, plan them against a device inventory and explain each route; apply them to the engine with `mixyard apply`, change sends live with `mixyard set` and `mute`, and see with `mixyard status` what is applied and why not | Moving applications into Mixyard devices from Mixyard (choose the output in your sound settings) |
 | Audio processing | Gain, EQ (biquads), delay, compressor, expander, FIR and channel matrices in the core library, rendered offline with real meters and latency measurement | Processing live audio |
 
