@@ -19,8 +19,10 @@ use pipeweaver_ipc::commands::{APICommand, DaemonStatus};
 use pipeweaver_profile::{MAX_SEND_DB, MIN_SEND_DB};
 use pipeweaver_shared::DeviceType;
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -138,11 +140,76 @@ fn without_double_dash(args: &[OsString], at: usize) -> Vec<OsString> {
     args
 }
 
-fn open_store(path: Option<PathBuf>) -> Result<Store, CliError> {
-    Ok(Store::new(match path {
+fn store_directory(path: Option<PathBuf>) -> Result<PathBuf, CliError> {
+    Ok(match path {
         Some(p) => p,
         None => profiles::default_directory()?,
-    })?)
+    })
+}
+
+fn open_store(path: Option<PathBuf>) -> Result<Store, CliError> {
+    Ok(Store::new(store_directory(path)?)?)
+}
+
+/// Whether applying `plan` and those of the passes after it loses strips or mixes the engine holds
+/// now. A mix can go in a later pass, once no output plays it, after its sends went in this one.
+fn loses_strips_or_mixes(desired: &Desired, status: &DaemonStatus, plan: &reconcile::Plan) -> bool {
+    let mut kept = BTreeSet::new();
+    (status.audio.profile.mixes.iter())
+        .any(|m| !desired.mixes.contains(&m.name) || !kept.insert(&m.name))
+        || (plan.steps.iter()).any(|s| matches!(s.command, APICommand::RemoveNode(_)))
+}
+
+/// Keep the engine's layout as a file the daemon can load, in `<store>-replaced`: the store's own
+/// directory may hold nothing but its data.
+fn back_up_layout(store: &Path, status: &DaemonStatus) -> std::io::Result<PathBuf> {
+    let store = std::path::absolute(store)?;
+    let mut name = store.file_name().ok_or(ErrorKind::InvalidInput)?.to_owned();
+    name.push("-replaced");
+    let directory = store.with_file_name(name);
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&directory)?;
+    // Not through a symbolic link: `preview.sh uninstall --purge` leaves such a directory alone.
+    if !directory.symlink_metadata()?.is_dir() {
+        return Err(std::io::Error::new(
+            ErrorKind::NotADirectory,
+            format!("{} is a symbolic link", directory.display()),
+        ));
+    }
+    let layout = serde_json::to_vec_pretty(&status.audio.profile)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |t| t.as_secs());
+    let names = std::iter::once(format!("engine-layout-{now}.json"))
+        .chain((1..).map(|n| format!("engine-layout-{now}-{n}.json")));
+    // Complete and on disk under its name before the engine changes.
+    let path = (names.map(|name| directory.join(name)))
+        .find_map(|path| match write_new(&path, &layout) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => None,
+            written => Some(written.map(|()| path)),
+        })
+        .expect("the names do not end")?;
+    for directory in [Some(directory.as_path()), directory.parent()] {
+        std::fs::File::open(directory.expect("the store has a parent"))?.sync_all()?;
+    }
+    Ok(path)
+}
+
+/// Writes the file `path` completely or not at all; never over another file.
+fn write_new(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    let unfinished = path.with_extension("json.tmp");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&unfinished)?;
+    let written = (file.write_all(content))
+        .and_then(|()| file.sync_all())
+        // Unlike a rename, a link does not replace a file that has the name.
+        .and_then(|()| std::fs::hard_link(&unfinished, path));
+    std::fs::remove_file(&unfinished).and(written)
 }
 
 fn map(config: &Config) -> Result<Desired, CliError> {
@@ -181,7 +248,8 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         return Err(usage());
     }
     let dry_run = opts.flags.contains(&"--dry-run");
-    let store = open_store(opts.store)?;
+    let directory = store_directory(opts.store)?;
+    let store = Store::new(&directory)?;
     let file: Option<Config> = opts
         .positional
         .first()
@@ -248,6 +316,7 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     };
 
     let mut done: Vec<Step> = Vec::new();
+    let mut backup = None;
     let mut last = None;
     let mut previous: Option<Vec<(String, String, String)>> = None;
     for _ in 0..max_passes(&desired) {
@@ -271,7 +340,23 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         if previous.as_ref() == Some(&this) {
             break;
         }
-        previous = Some(this);
+        let first = previous.replace(this).is_none();
+        if first && loses_strips_or_mixes(&desired, &status, &plan) {
+            let saved = back_up_layout(&directory, &status).map_err(|e| {
+                CliError::new(
+                    "backup-failed",
+                    format!(
+                        "The engine holds strips or mixes this profile removes, and its layout \
+                         could not be saved next to {} first: {e}. The engine was not changed; \
+                         desired revision {} is saved.",
+                        directory.display(),
+                        desired.revision
+                    ),
+                    4,
+                )
+            })?;
+            backup = Some(saved);
+        }
         for step in plan.steps {
             let result = engine
                 .run(step.command.clone())
@@ -281,12 +366,16 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
                 Err(message) => {
                     return Err(rejected(format!(
                         "The engine refused {} {} ({}): {message}. {} earlier step(s) were \
-                         applied; desired revision {} is saved; `mixyard status` shows the rest.",
+                         applied; desired revision {} is saved; `mixyard status` shows the rest.{}",
                         step.action,
                         step.subject,
                         step.detail,
                         done.len(),
-                        desired.revision
+                        desired.revision,
+                        backup.as_ref().map_or(String::new(), |p| format!(
+                            " The layout before is saved in {}.",
+                            p.display()
+                        ))
                     )));
                 }
             }
@@ -311,6 +400,7 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
             "schemaVersion": 1, "mode": "engine-apply", "dryRun": false,
             "desiredRevision": desired.revision, "storeRevision": store_revision,
             "steps": done, "blocked": report.blocked,
+            "replacedLayoutSavedAs": backup,
             "matchesDesired": report.matches_desired, "audioApplied": report.audio_applied,
             "devices": report.devices, "warnings": report.warnings, "notes": report.notes,
         }),

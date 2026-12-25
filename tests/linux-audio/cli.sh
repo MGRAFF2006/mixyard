@@ -85,6 +85,19 @@ if not ok:
 sys.exit(0 if ok else 1)' "$1" "$2"
 }
 
+# cli_saved_layout FILE SOURCE [MIX]: FILE is a private engine layout with SOURCE and a send of it
+# (into MIX).
+cli_saved_layout() {
+  test "$(stat -c %a "$1")" = 600 && python3 - "$@" << 'EOF_PY'
+import json, sys
+layout = json.load(open(sys.argv[1]))
+source = next(s for s in layout["devices"]["sources"]["virtual_devices"]
+              if s["description"]["name"] == sys.argv[2])
+mixes = [m["id"] for m in layout["mixes"] if m["name"] == (sys.argv[3:] or [m["name"]])[0]]
+assert any(s["source"] == source["description"]["id"] and s["mix"] in mixes for s in layout["sends"])
+EOF_PY
+}
+
 cli_cases() {
   note "== 16. product CLI: apply a profile, live set and mute, status, stop"
   cat > "$CASE_OUT/cli-config.json" << 'EOF'
@@ -134,6 +147,9 @@ EOF
 
   my_ok apply apply --store "$CLI_STORE" --reviewed "$CASE_OUT/cli-config.json"
   check "apply reports the engine at the desired state" my_expect apply matchesDesired=true audioApplied=true
+  # The strips it removes were made by hand, so apply keeps their layout first (#181).
+  check "apply saved the layout it replaced, Alpha and its sends included" \
+    cli_saved_layout "$(my_field apply replacedLayoutSavedAs)" Alpha
   local revision
   revision=$(my_field apply desiredRevision)
   for node in mixyard_cli-a mixyard_cli-b mixyard_cli-out mixyard_cli-out2; do
@@ -192,8 +208,29 @@ EOF
   my_ok reapply apply --store "$CLI_STORE" --reviewed
   my_ok status-reapplied status --store "$CLI_STORE"
   check "apply restores the send, and only it" my_expect reapply steps.0.action=set-send \
-    "steps.0.subject=cli-b -> cli-mix" steps.1.action=absent
+    "steps.0.subject=cli-b -> cli-mix" steps.1.action=absent replacedLayoutSavedAs=null
   check "status after the re-apply matches the desired draft" my_expect status-reapplied matchesDesired=true
+
+  # With no mix of the profile left, the renamed ones go in a later pass than their sends: the
+  # layout must be saved before the sends go, and nothing may change if it cannot be.
+  cli mix rename cli-mix Byhand
+  cli mix rename cli-other Byhand2
+  mv "$CLI_STORE-replaced" "$CLI_STORE-was"
+  touch "$CLI_STORE-replaced"
+  rc=0
+  my no-backup apply --store "$CLI_STORE" --reviewed || rc=$?
+  check "apply exits 4 when it cannot save the layout" test "$rc" = 4
+  check "and says so" grep -q backup-failed "$CASE_OUT/mixyard-no-backup.err"
+  curl -s "$API/api/get-devices" \
+    | python3 -c 'import json, sys; json.dump(json.load(sys.stdin)["audio"]["profile"], sys.stdout)' > "$CASE_OUT/no-backup.json"
+  chmod 600 "$CASE_OUT/no-backup.json"
+  check "and kept the renamed mix with its send" cli_saved_layout "$CASE_OUT/no-backup.json" cli-b Byhand
+  rm "$CLI_STORE-replaced"
+  mv "$CLI_STORE-was" "$CLI_STORE-replaced"
+  my_ok unplayed apply --store "$CLI_STORE" --reviewed
+  check "apply puts back a mix renamed by hand" my_expect unplayed matchesDesired=true
+  check "and saved the renamed ones with their sends" \
+    cli_saved_layout "$(my_field unplayed replacedLayoutSavedAs)" cli-b Byhand
 
   # Any local user can reach the HTTP API, so it must not stop the daemon.
   curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"Stop"}' \
