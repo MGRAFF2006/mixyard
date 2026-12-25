@@ -194,13 +194,14 @@ m_loss() {
     --amplitude "$AMP" --ramp-ms 10 --max-ratio 2 --min-zero-frames "$RATE" --min-full-ms 500 || return 1
   # Only the sources that still sound: in the second of the loss, the lost tone's
   # end leaks into an absent-send measurement. The after-loss capture checks those.
-  # Charlie is fitted but not checked; where it fades out, up to two adjacent 10 ms
-  # blocks may glitch, on either channel.
+  # Charlie is fitted but not checked; its 10 ms fade and the tail the resampler adds
+  # to it touch up to three adjacent 10 ms
+  # blocks, which may glitch on either channel.
   for mix in rec aux; do
     LEVELS_JSON+=("$CASE_OUT/levels-loss-$mix.json")
     # shellcheck disable=SC2046
     pwh_ok "levels-loss-$mix" levels --captured "$CASE_OUT/loss-$mix.wav" --rel-tol "$M_TOL" \
-      --fit "$M_FREQ_charlie" --allow-glitches 4 --glitch-span 2 \
+      --fit "$M_FREQ_charlie" --allow-glitches 6 --glitch-span 3 \
       --min-seconds "$SECONDS_PER_CAPTURE" $(m_expect "$mix" $(m_sounding "$mix" alpha bravo delta)) &&
       pwh_ok "zero-runs-loss-$mix" zero-runs --captured "$CASE_OUT/loss-$mix.wav" --max-run 1 ||
       return 1
@@ -212,7 +213,7 @@ m_loss() {
   # shellcheck disable=SC2046
   expect_fail "levels detects a 40 ms drop of a surviving send during a loss" pwh_quiet negative-loss-dip levels \
     --captured "$CASE_OUT/loss-dip.wav" --rel-tol "$M_TOL" --fit "$M_FREQ_charlie" \
-    --allow-glitches 4 --glitch-span 2 \
+    --allow-glitches 6 --glitch-span 3 \
     --min-seconds "$SECONDS_PER_CAPTURE" $(m_expect rec $(m_sounding rec alpha bravo delta))
 }
 
