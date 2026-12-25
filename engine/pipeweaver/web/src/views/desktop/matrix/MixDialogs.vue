@@ -10,11 +10,14 @@ export default {
 
   data() {
     return {
-      // The mix being renamed or deleted; null while creating one.
+      // Id and name, when the dialog opened, of the mix being renamed or deleted; null while
+      // creating one. A copy: a status update can turn the object in the store into another mix.
       mix: null,
       name: "",
       error: null,
       busy: false,
+      // Counts the times a dialog opened, so a late answer cannot act on the next one.
+      opened: 0,
     }
   },
 
@@ -32,9 +35,11 @@ export default {
     },
 
     open(modal, mix, name, focus, e) {
-      this.mix = mix;
+      this.mix = mix && {id: mix.id, name: mix.name};
       this.name = name;
       this.error = null;
+      this.busy = false;
+      this.opened++;
       modal.openModal(focus, e.currentTarget);
     },
 
@@ -51,16 +56,20 @@ export default {
     },
 
     send(modal, command) {
+      // The buttons stay enabled: disabling the focused one would lose the focus, and Escape.
       if (this.busy) return;
       this.busy = true;
       this.error = null;
+      const opened = this.opened;
       websocket.send_command(command).then(() => {
         // Closed meanwhile (Escape): nothing left to close.
-        if (modal.isOpen()) modal.closeModal();
+        if (opened === this.opened && modal.isOpen()) modal.closeModal();
       }, reason => {
-        this.error = typeof reason === "string" ? reason : JSON.stringify(reason);
+        if (opened === this.opened) {
+          this.error = typeof reason === "string" ? reason : JSON.stringify(reason);
+        }
       }).finally(() => {
-        this.busy = false;
+        if (opened === this.opened) this.busy = false;
       });
     },
   }
@@ -82,7 +91,7 @@ export default {
 
     <template #footer>
       <button @click="$refs.nameModal.closeModal()">Cancel</button>
-      <button :disabled="busy || !name.trim()" @click="submitName">{{ mix ? "Rename" : "Create" }}</button>
+      <button :disabled="!name.trim()" @click="submitName">{{ mix ? "Rename" : "Create" }}</button>
     </template>
   </ModalOverlay>
 
@@ -96,7 +105,7 @@ export default {
 
     <template #footer>
       <button ref="keepButton" @click="$refs.deleteModal.closeModal()">Keep</button>
-      <button :disabled="busy" @click="submitDelete">Delete</button>
+      <button @click="submitDelete">Delete</button>
     </template>
   </ModalOverlay>
 </template>
