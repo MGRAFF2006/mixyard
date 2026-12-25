@@ -223,20 +223,22 @@ pub fn report(desired: Option<&Desired>, status: &DaemonStatus) -> Report {
     }
 
     // The daemon does not use a device whose name another one has too.
-    let is_ambiguous = |name: &str| {
-        [DeviceType::Source, DeviceType::Target]
-            .iter()
-            .any(|&side| {
-                let devices = audio.devices[side].iter();
-                devices.filter(|d| d.name.as_deref() == Some(name)).count() > 1
-            })
+    let is_ambiguous = |report: &DeviceReport| {
+        let strips = strips(status);
+        let strip = strips.iter().find(|s| s.name == report.strip);
+        let side = match strip.map(|s| s.kind) {
+            Some(NodeType::PhysicalSource) => DeviceType::Source,
+            _ => DeviceType::Target,
+        };
+        let devices = audio.devices[side].iter();
+        (devices.filter(|d| d.name.as_deref() == Some(&report.device))).count() > 1
     };
     // A desired device that was attached and then went away keeps its attachment (it
     // comes back on its own), so no step fixes it either: it is blocked too.
     for d in &devices {
         let reason = match d.state {
             DeviceState::Missing => "missing-device",
-            DeviceState::Unusable if is_ambiguous(&d.device) => "ambiguous-device",
+            DeviceState::Unusable if is_ambiguous(d) => "ambiguous-device",
             DeviceState::Unusable => "unusable-device",
             _ => continue,
         };
@@ -505,6 +507,12 @@ mod tests {
         twins.audio.devices[DeviceType::Source].push(microphone);
         let twins = super::report(Some(&desired()), &twins);
         assert_eq!(twins.blocked[0].reason, "ambiguous-device");
+        // Two outputs of the microphone's name are no reason for it to be unusable.
+        let mut outputs = engine(AttachmentState::Unusable);
+        let microphone = outputs.audio.devices[DeviceType::Source][0].clone();
+        outputs.audio.devices[DeviceType::Target].extend([microphone.clone(), microphone]);
+        let outputs = super::report(Some(&desired()), &outputs);
+        assert_eq!(outputs.blocked[0].reason, "unusable-device");
     }
 
     #[test]

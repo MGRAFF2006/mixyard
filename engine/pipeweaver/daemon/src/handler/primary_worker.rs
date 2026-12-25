@@ -253,7 +253,10 @@ impl PrimaryWorker {
                 }
                 select! {
                     Some(message) = message_receiver.recv() => {
-                        match self.handle_message(&command_sender, message).await {
+                        // Mixyard (#202): the engine may block on a full queue of notifications
+                        // before it answers, so they are taken meanwhile.
+                        let handled = self.handle_message(&command_sender, message);
+                        match while_noting(handled, &mut worker_receiver, &mut unread).await {
                             MessageResult::UpdateState => {
                                 // Mixyard (#193): read at the top of the next turn.
                                 unread.changed = true;
@@ -266,13 +269,9 @@ impl PrimaryWorker {
                                 // We should fetch the 'latest' profile from the PipeWire runner.
                                 // Mixyard: bounded, so a stalled engine still gets the stop below
                                 // (and its deadline); the last status is saved instead.
-                                if time::timeout(
-                                    ENGINE_STOP_TIMEOUT,
-                                    self.update_status(&command_sender, false),
-                                )
-                                .await
-                                .is_err()
-                                {
+                                let read = self.update_status(&command_sender, false);
+                                let read = while_noting(read, &mut worker_receiver, &mut unread);
+                                if time::timeout(ENGINE_STOP_TIMEOUT, read).await.is_err() {
                                     warn!("[PrimaryWorker] No status from the engine before the reset");
                                 }
 
@@ -290,10 +289,10 @@ impl PrimaryWorker {
                                 // so no other command reaches (and blocks on) a stopping engine.
                                 // Other requests wait in their queue for the new engine.
                                 let stopped = time::timeout(ENGINE_STOP_TIMEOUT, async {
-                                    while let Some(message) = worker_receiver.recv().await {
-                                        if matches!(message, WorkerMessage::ManagerStopped) {
-                                            break;
-                                        }
+                                    while !unread.stopped
+                                        && let Some(message) = worker_receiver.recv().await
+                                    {
+                                        unread.note(message);
                                     }
                                 })
                                 .await;
@@ -309,6 +308,9 @@ impl PrimaryWorker {
                                 break;
                             }
                             MessageResult::None => {}
+                        }
+                        if unread.stopped {
+                            break;
                         }
                     }
 
