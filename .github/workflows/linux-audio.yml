@@ -1,6 +1,7 @@
 name: Linux audio engine
 # The PipeWire engine in engine/pipeweaver (Mixyard's fork of Pipeweaver): lint and unit tests,
 # and the headless audio acceptance suite (tests/linux-audio) on two PipeWire versions.
+# Nightly, or by hand, also on the newest PipeWire and as a 30 minute soak.
 # GitHub-hosted runners only. Job names are stable so they can be required checks.
 # Each audio lane builds the engine itself: no job hands binaries to another through artifacts
 # or caches (both reachable from outside), because Mixyard publishes no binaries before its
@@ -192,6 +193,84 @@ jobs:
       if: failure()
       with:
         name: linux-audio-pipewire-1-4
+        # The test signals are regenerated on every run; leave them out (captures stay).
+        path: |
+          linux-audio-out/
+          !linux-audio-out/**/low.wav
+          !linux-audio-out/**/tone-*.wav
+          !linux-audio-out/**/ramp.wav
+          !linux-audio-out/**/hard-cut.wav
+          !linux-audio-out/**/*-fade.wav
+          !linux-audio-out/**/zero-cut*.wav
+          !linux-audio-out/**/mon-*.wav
+        retention-days: 14
+
+  # Nightly and by hand only: a new PipeWire release must not fail unrelated PRs.
+  audio-pipewire-newest:
+    name: 'Linux audio: newest PipeWire (Debian unstable)'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - *build-deps
+    - *rust
+    - *node
+    - *rust-cache
+    - *build
+    - name: Audio acceptance suite (debian:sid container)
+      # Not pinned: this lane is there to meet the newest release. It has no secrets, a read-only
+      # token it is not given, and the checkout read-only.
+      run: |
+        summary_dir=$(dirname "$GITHUB_STEP_SUMMARY")
+        mkdir -p linux-audio-out
+        docker run --rm --ulimit rtprio=95 -v "$GITHUB_WORKSPACE:/src:ro" -w /src \
+          -v "$GITHUB_WORKSPACE/linux-audio-out:/src/linux-audio-out" \
+          -v "$summary_dir:$summary_dir" \
+          -e GITHUB_ACTIONS -e GITHUB_STEP_SUMMARY -e CAPTURE_SECONDS \
+          debian:sid bash -c 'tests/linux-audio/install-deps.sh &&
+            tests/linux-audio/run.sh --bin engine/pipeweaver/target/release --out linux-audio-out --seconds "$CAPTURE_SECONDS"'
+    - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      if: failure()
+      with:
+        name: linux-audio-pipewire-newest
+        # The test signals are regenerated on every run; leave them out (captures stay).
+        path: |
+          linux-audio-out/
+          !linux-audio-out/**/low.wav
+          !linux-audio-out/**/tone-*.wav
+          !linux-audio-out/**/ramp.wav
+          !linux-audio-out/**/hard-cut.wav
+          !linux-audio-out/**/*-fade.wav
+          !linux-audio-out/**/zero-cut*.wav
+          !linux-audio-out/**/mon-*.wav
+        retention-days: 14
+
+  soak:
+    name: 'Linux audio: 30 minute soak'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - *build-deps
+    - *rust
+    - *node
+    - *rust-cache
+    - *build
+    - run: tests/linux-audio/install-deps.sh
+    - name: Soak
+      run: |
+        sudo prlimit --pid $$ --rtprio=95:95
+        tests/linux-audio/run.sh --bin engine/pipeweaver/target/release --out linux-audio-out --soak 30
+    - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      if: failure()
+      with:
+        name: linux-audio-soak
         # The test signals are regenerated on every run; leave them out (captures stay).
         path: |
           linux-audio-out/

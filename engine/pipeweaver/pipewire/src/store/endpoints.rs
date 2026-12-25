@@ -11,7 +11,7 @@ use super::{ManagedLink, ManagedLinkMap, PortLocation, PortRef, Store};
 use crate::LinkType;
 use crate::endpoints::{ActualEnds, DeviceEnd, Wanted, WantedEnd, misdirected};
 use crate::registry::link::RegistryLink;
-use log::warn;
+use log::{debug, warn};
 use pipewire::registry::RegistryRc;
 use std::collections::HashSet;
 use strum::IntoEnumIterator;
@@ -61,10 +61,15 @@ impl Store {
         if !misdirected(candidates, &actual, is_mixyard, serial_of) {
             return;
         }
-        warn!(
-            "Destroying link {id}: it joins {actual:?}, which is not a port link Mixyard asked \
-             for (candidates {candidates:?})"
-        );
+        if candidates.is_empty() {
+            // Its group was dropped before PipeWire announced it, which destroys it too.
+            debug!("Destroying link {id}, which Mixyard no longer wants");
+        } else {
+            warn!(
+                "Destroying link {id}: it joins {actual:?}, which is not a port link Mixyard \
+                 asked for (candidates {candidates:?})"
+            );
+        }
         registry.destroy_global(id);
         // Not destroyed twice, and left out of the foreign-link rules until PipeWire confirms.
         self.foreign.destroyed.insert(id);

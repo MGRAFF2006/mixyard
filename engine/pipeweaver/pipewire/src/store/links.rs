@@ -454,12 +454,13 @@ impl Store {
     /// error, so a stereo group can never be confirmed with one side missing.
     /// Whether `pw_id` was such a link.
     pub fn pending_link_removed(&mut self, pw_id: u32) -> bool {
-        let found = self.pending_link_syncs.iter().find_map(|pending| {
-            pending
-                .bound_ids
-                .iter()
+        let found = self.pending_link_syncs.iter_mut().find_map(|pending| {
+            let link = (pending.bound_ids.iter())
                 .find(|&(_, &bound)| bound == pw_id)
-                .map(|(&link, _)| (pending.parent_id, link))
+                .map(|(&link, _)| link)?;
+            // PipeWire may give the id to another link before the failure is handled.
+            pending.bound_ids.remove(&link);
+            Some((pending.parent_id, link))
         });
         if let Some(failed) = found {
             warn!(
