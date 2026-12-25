@@ -72,9 +72,9 @@ pub(crate) fn joins(
 }
 
 /// Whether a link global of Mixyard's with these ends must be destroyed: it touches a node that
-/// is not Mixyard's, or was meant to, and it is none of `candidates`. The candidates are the port links it may
-/// be: the one PipeWire reported bound to this id, or, while no port link is known to be bound
-/// to it, every port link Mixyard requested and PipeWire has not bound yet.
+/// is not Mixyard's, or was meant to, and it is none of `candidates`. The candidates are the
+/// port links it may be: the one PipeWire reported bound to this id, or, while no port link is
+/// known to be bound to it, every port link Mixyard requested and PipeWire has not bound yet.
 pub(crate) fn misdirected(
     candidates: &[Wanted],
     actual: &ActualEnds,

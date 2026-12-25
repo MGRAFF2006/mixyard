@@ -194,7 +194,8 @@ m_loss() {
     --amplitude "$AMP" --ramp-ms 10 --max-ratio 2 --min-zero-frames "$RATE" --min-full-ms 500 || return 1
   # Only the sources that still sound: in the second of the loss, the lost tone's
   # end leaks into an absent-send measurement. The after-loss capture checks those.
-  # Charlie is fitted but not checked; where it fades out, up to two adjacent 10 ms blocks may glitch, on either channel.
+  # Charlie is fitted but not checked; where it fades out, up to two adjacent 10 ms
+  # blocks may glitch, on either channel.
   for mix in rec aux; do
     LEVELS_JSON+=("$CASE_OUT/levels-loss-$mix.json")
     # shellcheck disable=SC2046
