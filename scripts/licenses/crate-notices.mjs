@@ -150,7 +150,7 @@ const repo = resolve(dirname(manifest), "..", "..");
 const members = new Set(metadata.workspace_members);
 const vendored = metadata.packages
   .filter((p) => p.source === null && !members.has(p.id) && dirname(p.manifest_path) !== repo)
-  .sort((a, b) => a.name.localeCompare(b.name));
+  .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 const aboutToml = readFileSync(new URL("about.toml", import.meta.url), "utf8");
 const accepted = new Set(
   [...aboutToml.match(/^accepted = \[([^\]]*)\]/m)[1].matchAll(/^\s*"([^"]+)"/gm)].map((m) => m[1]),

@@ -437,8 +437,9 @@ the service `journalctl --user -u mixyard-daemon`.
   is right, `TS` means the thread runs at normal priority. On PipeWire 1.0 to
   1.2, Mixyard follows overrides in `~/.config/pipewire/client-rt.conf.d`, not
   `client.conf.d`, as other real-time clients do.
-- **No latency claim.** Mixyard adds no buffering of its own in tests, but
-  it has not been measured on real devices or under load.
+- **No latency claim.** In tests the mixes add no buffering of their own. A
+  microphone goes through a small buffer, as it runs on its own clock. Neither
+  has been measured on real devices or under load.
 - **Linux only.** Windows and macOS have no audio engine yet.
 - **No access control on the local API.** Any program or user on your
   computer that can reach `127.0.0.1:6498` can control Mixyard.

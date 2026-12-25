@@ -42,7 +42,7 @@ for (const [path, entry] of Object.entries(lock.packages)) {
   const texts = files.map((f) => ({ file: f, text: readFileSync(join(dir, f), "utf8").trimEnd() }));
   packages.push({ name, version: manifest.version, license, repository: manifest.homepage ?? "", texts });
 }
-packages.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.version.localeCompare(b.version)));
+packages.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.version < b.version ? -1 : a.version > b.version ? 1 : 0));
 
 if (problems.length > 0) {
   for (const p of problems) console.error(`web-licenses: ${p}`);
