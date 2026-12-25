@@ -43,7 +43,9 @@ branch provides today.
   [install guide](docs/install-linux.md) covers the packages per
   distribution and a first setup from
   [`examples/starter.json`](examples/starter.json): mixes, a microphone with
-  consent, armed headphones and live changes with `mixyard`.
+  consent, armed headphones and live changes with `mixyard`. It also has a
+  first mix in the web UI without real devices, and says how to go back to the
+  first-start layout.
 - **Clean stops.** Closing the terminal `mixyard-daemon` runs in stops it as
   Ctrl-C does, removing its devices and socket, instead of killing it (a
   daemon started with `nohup` keeps running) (#196). `mixyard stop` returns
@@ -58,6 +60,8 @@ branch provides today.
   `THIRD_PARTY_NOTICES.md` covers upstream code, images and the system
   libraries the binaries link. The release archive carries both, a quick
   start for the packaged binaries and `starter.json` (#186, #187).
+- **Mix management in the web UI.** The Mixes tab creates, renames and deletes
+  mixes; one that an output plays cannot be deleted.
 - **Mix matrix in the Linux engine.** Up to 32 mixes from up to 64 sources,
   rendered in one PipeWire filter in the engine daemon. Each source has a send
   into each mix, with a level from −90 to +12 dB and a mute; a source without
@@ -73,8 +77,7 @@ branch provides today.
   and sends can be managed with `mixyard-client mix …` and the control API;
   the web UI shows a source × mix grid, a mix choice per target and a meter
   per mix. Each new target gets a new mix, which stays when the target is
-  removed; the web UI cannot delete mixes yet, so after 32 mixes new targets
-  fail until `mixyard-client mix delete` removes unused ones
+  removed; at 32 mixes new targets fail until you delete unused ones
   ([decision](docs/foundation-decision.md#mix-matrix-one-engine-filter-for-all-mixes-2026-12-11)).
 
 ### Changed

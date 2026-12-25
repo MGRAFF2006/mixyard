@@ -182,33 +182,34 @@ fn back_up_layout(store: &Path, status: &DaemonStatus) -> std::io::Result<PathBu
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |t| t.as_secs());
-    // One apply runs at a time (the daemon's lock), so no other one takes the name meanwhile.
-    let path = std::iter::once(format!("engine-layout-{now}.json"))
-        .chain((1..).map(|n| format!("engine-layout-{now}-{n}.json")))
-        .map(|name| directory.join(name))
-        .find(|path| {
-            path.symlink_metadata().is_err()
-                && path.with_extension("json.tmp").symlink_metadata().is_err()
-        })
-        .expect("the names do not end");
+    let names = std::iter::once(format!("engine-layout-{now}.json"))
+        .chain((1..).map(|n| format!("engine-layout-{now}-{n}.json")));
     // Complete and on disk under its name before the engine changes.
+    let path = (names.map(|name| directory.join(name)))
+        .find_map(|path| match write_new(&path, &layout) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => None,
+            written => Some(written.map(|()| path)),
+        })
+        .expect("the names do not end")?;
+    for directory in [Some(directory.as_path()), directory.parent()] {
+        std::fs::File::open(directory.expect("the store has a parent"))?.sync_all()?;
+    }
+    Ok(path)
+}
+
+/// Writes the file `path` completely or not at all; never over another file.
+fn write_new(path: &Path, content: &[u8]) -> std::io::Result<()> {
     let unfinished = path.with_extension("json.tmp");
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(&unfinished)?;
-    let written = (file.write_all(&layout))
+    let written = (file.write_all(content))
         .and_then(|()| file.sync_all())
-        .and_then(|()| std::fs::rename(&unfinished, &path));
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&unfinished);
-        return Err(e);
-    }
-    for directory in [Some(directory.as_path()), directory.parent()] {
-        std::fs::File::open(directory.expect("the store has a parent"))?.sync_all()?;
-    }
-    Ok(path)
+        // Unlike a rename, a link does not replace a file that has the name.
+        .and_then(|()| std::fs::hard_link(&unfinished, path));
+    std::fs::remove_file(&unfinished).and(written)
 }
 
 fn map(config: &Config) -> Result<Desired, CliError> {
@@ -641,23 +642,25 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     // Looked at before the socket, which goes first: a daemon whose socket is gone by then may
     // still be stopping, or have ended with a failure since.
     let running = || DaemonLock::newest().filter(|lock| !lock.ended());
-    let lock = running();
-    let mut engine = match Engine::connect() {
-        Ok(engine) => Some(engine),
-        Err(Unavailable::NotRunning(_)) if lock.is_some() => None,
-        Err(Unavailable::NotRunning(message)) => {
-            return write_json(
-                output,
-                &json!({"schemaVersion": 1, "mode": "engine-stop", "wasRunning": false,
-                    "stopped": true, "message": message}),
-            );
+    let (mut lock, mut engine) = loop {
+        let lock = running();
+        match (lock, Engine::connect()) {
+            (Some(lock), Ok(engine)) => break (lock, Some(engine)),
+            (Some(lock), Err(Unavailable::NotRunning(_))) => break (lock, None),
+            // A daemon started just now. Look again: a lock taken only now could already be that
+            // of the daemon after the one connected to.
+            (None, Ok(_)) if running().is_some() => {}
+            // An older version (another's old file may lie there).
+            (None, Ok(engine)) => return stop_unlocked(engine, output),
+            (None, Err(Unavailable::NotRunning(message))) => {
+                return write_json(
+                    output,
+                    &json!({"schemaVersion": 1, "mode": "engine-stop", "wasRunning": false,
+                        "stopped": true, "message": message}),
+                );
+            }
+            (_, Err(e)) => return Err(not_reachable(e)),
         }
-        Err(e) => return Err(not_reachable(e)),
-    };
-    // Without one, the daemon started just now or is an older version (another's old file may lie
-    // there then).
-    let Some(mut lock) = lock.or_else(running) else {
-        return stop_unlocked(engine.as_mut(), output);
     };
     let started = Instant::now();
     let mut taken = false;
@@ -709,10 +712,8 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
 }
 
 /// Stops a daemon from before [`DaemonLock`]: when its process ends cannot be told.
-fn stop_unlocked(engine: Option<&mut Engine>, output: &mut impl Write) -> Result<(), CliError> {
-    if let Some(engine) = engine {
-        engine.stop().map_err(transport)?;
-    }
+fn stop_unlocked(mut engine: Engine, output: &mut impl Write) -> Result<(), CliError> {
+    engine.stop().map_err(transport)?;
     write_json(
         output,
         &json!({"schemaVersion": 1, "mode": "engine-stop", "wasRunning": true, "stopped": null,
