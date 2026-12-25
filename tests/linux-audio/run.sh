@@ -715,6 +715,7 @@ expect_fail "unmuted, it plays Alpha" c_silent ci_hw_sink sync-strip-unmuted
 cli node edit Speakers set-volume 40
 sleep 0.5
 cli node edit Speakers remove-physical-node 0
+m_stop_players
 
 # ------------------------------------------------------------------------------
 note "== 11. no other output: the desktop's fallback ends when a real one returns"
