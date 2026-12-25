@@ -278,7 +278,7 @@ purge_store() {
   if [ -d "$replaced" ] && ! symlink_in_path "$replaced"; then
     # Only names that apply gives: engine-layout-<unix time>[-<n>].json.
     find "$replaced" -mindepth 1 -maxdepth 1 -type f -regextype posix-extended \
-      -regex '.*/engine-layout-[0-9]{10,}(-[0-9]+)?\.json(\.tmp)?' -delete
+      -regex '.*/engine-layout-[1-9][0-9]{9,}(-[1-9][0-9]*)?\.json(\.tmp)?' -delete
     rmdir -- "$replaced" 2> /dev/null && say "Deleted $replaced" ||
       say "Kept $replaced: it holds files that are not Mixyard's; delete it yourself"
   fi
