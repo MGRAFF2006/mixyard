@@ -11,11 +11,12 @@ SOAK_MAX_XRUNS_PER_MINUTE=6 # pw-top's ERR over every node; a shared runner has 
 # and a source are made, renamed and deleted, an output changes its mix, a UI opens and closes.
 soak_round() {
   local n=$1 src pids=() ids=()
+  rm -f "$CASE_OUT/soak-meters"
   for src in $M_SOURCES; do
     play_into "mixyard_$src" "$CASE_OUT/tone-$src.wav"
     pids+=("$PLAY_PID")
   done
-  timeout 8 curl -sN -o /dev/null -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H "Origin: $API" \
+  timeout 8 curl -sN -o "$CASE_OUT/soak-meters" -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H "Origin: $API" \
     -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: c29hazEyMzQ1Njc4OTAxMg==' "$API/api/websocket/meter" &
   ids+=("$!")
   cli mix set-send-gain Alpha Mon $((-(n % 20)))
@@ -36,6 +37,7 @@ soak_round() {
   sleep 1
   kill "${pids[@]}" 2> /dev/null || true
   wait "${pids[@]}" "${ids[@]}" 2> /dev/null || true
+  grep -aq '"percent"' "$CASE_OUT/soak-meters" || fail "round $n: the UI's connection got no meters"
 }
 
 # soak_objects: the daemon's threads and open files while nothing plays and no UI is open. In use
@@ -58,7 +60,7 @@ soak_case() {
     [ "${M_DB[$key]}" = - ] || cli mix add-send "$(title "${key#*.}")" "$(title "${key%%.*}")" "${M_DB[$key]}"
   done
   # Not through pwh: a function runs in a subshell, and killing that leaves the sampler behind.
-  python3 -I "$MIXYARD_HARNESS/pwh.py" sample-loop --out "$CASE_OUT/soak-samples.jsonl" --interval 10 --pid "daemon=$DAEMON_PID" &
+  python3 -I "$MIXYARD_HARNESS/pwh.py" sample-loop --out "$CASE_OUT/soak-samples.jsonl" --interval 2 --pid "daemon=$DAEMON_PID" &
   sampler=$!
   n=0
   end=$((SECONDS + duration))

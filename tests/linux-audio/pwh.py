@@ -1277,7 +1277,7 @@ def cmd_versions(args):
 # ---------------------------------------------------------------- soak sampling
 
 def xruns():
-    """Sum of pw-top's ERR column (driver xruns plus follower errors), last iteration."""
+    """pw-top's ERR column (driver xruns or follower errors) per node id, last iteration."""
     text = subprocess.run(["pw-top", "-b", "-n", "2"], capture_output=True, text=True, timeout=20).stdout
     blocks, current = [], None
     for line in text.splitlines():
@@ -1291,7 +1291,7 @@ def xruns():
             current[int(cols[1])] = int(cols[err])
     if not blocks:
         raise ValueError("pw-top printed no table: " + text[:200])
-    return sum(blocks[-1].values())
+    return blocks[-1]
 
 
 def rss_kib(pid):
@@ -1312,20 +1312,24 @@ def parse_pids(items):
 
 def cmd_sample(args):
     pids = parse_pids(args.pid)
-    row = {"t": round(time.monotonic(), 3), "xruns": xruns()}
+    row = {"t": round(time.monotonic(), 3), "xruns": sum(xruns().values())}
     row.update({f"rss_kib.{n}": rss_kib(p) for n, p in pids.items()})
     return out({"check": "sample", **row}, True)
 
 
 def cmd_sample_loop(args):
-    """Appends one JSON sample per interval to --out until killed."""
+    """Appends one JSON sample per interval to --out until killed. Its xruns are those since the
+    sample before, counted per node: a node that goes takes its counter with it."""
     pids = parse_pids(args.pid)
+    counted = {}
     start = time.monotonic()
     with open(args.out, "a") as f:
         while True:
             row = {"t": round(time.monotonic() - start, 3)}
             try:
-                row["xruns"] = xruns()
+                errors = xruns()
+                row["xruns"] = sum(max(0, n - counted.get(node, 0)) for node, n in errors.items())
+                counted = errors
                 row.update({f"rss_kib.{n}": rss_kib(p) for n, p in pids.items()})
             except (OSError, ValueError, subprocess.SubprocessError) as e:
                 row["error"] = str(e)
@@ -1344,7 +1348,7 @@ def cmd_soak_check(args):
     if len(steady) < 2:
         return out({**res, "error": "fewer than 2 steady samples"}, False)
     res["duration_s"] = steady[-1]["t"] - steady[0]["t"]
-    res["xruns"] = steady[-1]["xruns"] - steady[0]["xruns"]
+    res["xruns"] = sum(r["xruns"] for r in steady[1:])
     growth = {}
     for key in steady[0]:
         if key.startswith("rss_kib."):
@@ -1681,6 +1685,48 @@ def ws_frames(sock, until):
             yield payload.decode()
         elif opcode == 8:
             return
+
+
+def cmd_ws_switch(args):
+    """Sends one command per NAME=on|off over one connection to the daemon's API WebSocket, --gap
+    seconds apart and without waiting for the replies, as a UI does: on or off arms or disarms an
+    output, or grants or revokes a microphone. Every one must be answered within --timeout."""
+    import base64
+    import socket
+    import urllib.request
+    base = f"http://127.0.0.1:{args.port}"
+    with urllib.request.urlopen(base + "/api/get-devices", timeout=5) as reply:
+        devices = json.load(reply)["audio"]["devices"]
+    commands = []
+    for item in args.switch:
+        name, _, state = item.partition("=")
+        kind, device = next((k, d) for k in ("Source", "Target") for d in devices[k] if d["name"] == name)
+        verb = "SetMicConsent" if kind == "Source" else "SetOutputArmed"
+        commands.append({"Pipewire": {verb: [device["node_id"], device["id"], state == "on"]}})
+    sock = socket.create_connection(("127.0.0.1", args.port), timeout=5)
+    key = base64.b64encode(os.urandom(16)).decode()
+    sock.sendall((f"GET /api/websocket HTTP/1.1\r\nHost: 127.0.0.1:{args.port}\r\nOrigin: {base}\r\n"
+                  f"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+                  "Sec-WebSocket-Version: 13\r\n\r\n").encode())
+    head = b""
+    while b"\r\n\r\n" not in head:
+        head += sock.recv(1) or sys.exit("connection closed during the upgrade")
+    if b" 101 " not in head.split(b"\r\n")[0]:
+        return out({"check": "ws-switch", "error": head.split(b"\r\n")[0].decode()}, False)
+    for i, command in enumerate(commands):
+        if i:
+            time.sleep(args.gap)
+        payload = json.dumps({"id": i, "data": command}).encode()
+        # A text frame, masked as a client's must be (with zeros: the payload as it is).
+        sock.sendall(struct.pack(">BBH", 0x81, 0x80 | 126, len(payload)) + bytes(4) + payload)
+    replies = {}
+    for text in ws_frames(sock, time.monotonic() + args.timeout):
+        reply = json.loads(text)
+        if reply["id"] < len(commands):
+            replies[reply["id"]] = reply["data"]
+        if len(replies) == len(commands):
+            break
+    return out({"check": "ws-switch", "replies": replies}, len(replies) == len(commands))
 
 
 def cmd_meter_ws(args):
@@ -2057,6 +2103,13 @@ def main():
     p.add_argument("--max-overrun", type=float,
                    help="seconds the last reply may come after the deadline (default: any)")
     p.set_defaults(fn=cmd_hammer)
+
+    p = sub.add_parser("ws-switch", help="arm, disarm, grant and revoke over one API WebSocket")
+    p.add_argument("switch", nargs="+", metavar="NAME=on|off")
+    p.add_argument("--gap", type=float, default=0.5)
+    p.add_argument("--timeout", type=float, default=15)
+    p.add_argument("--port", type=int, default=6498)
+    p.set_defaults(fn=cmd_ws_switch)
 
     p = sub.add_parser("meter-ws", help="meter events for a node from the meter WebSocket")
     p.add_argument("--port", type=int, default=6498)

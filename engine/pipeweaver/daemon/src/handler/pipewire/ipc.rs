@@ -24,13 +24,12 @@ pub(crate) trait IPCHandler {
 impl IPCHandler for PipewireManager {
     async fn handle_command(&mut self, command: Cmd) -> Result<Resp, Error> {
         // An output hears nothing of a send that was removed or turned down just before (#184):
-        // its fade ends first.
+        // its fade ends first. Without the matrix's word for that, the output stays as it is.
         if matches!(
             command,
             Cmd::SetTargetMix(..) | Cmd::AttachPhysicalNode(..) | Cmd::SetOutputArmed(_, _, true)
-        ) && let Err(e) = self.matrix_wait_fade().await
-        {
-            warn!("Not waiting for the end of a fade: {e}");
+        ) {
+            self.matrix_wait_fade().await?;
         }
         let muted_before = self.synced_device_mutes();
         let response = self.handle_command_inner(command).await;
