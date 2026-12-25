@@ -15,12 +15,14 @@ use crate::reconcile::{self, Step};
 use crate::status;
 use mixyard::Config;
 use mixyard::profiles::{self, Edit, Snapshot, Store};
-use pipeweaver_ipc::commands::{APICommand, DaemonStatus};
+use pipeweaver_ipc::commands::{APICommand, DaemonStatus, PhysicalDevice};
 use pipeweaver_profile::{MAX_SEND_DB, MIN_SEND_DB};
 use pipeweaver_shared::DeviceType;
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -138,11 +140,66 @@ fn without_double_dash(args: &[OsString], at: usize) -> Vec<OsString> {
     args
 }
 
-fn open_store(path: Option<PathBuf>) -> Result<Store, CliError> {
-    Ok(Store::new(match path {
+fn store_directory(path: Option<PathBuf>) -> Result<PathBuf, CliError> {
+    Ok(match path {
         Some(p) => p,
         None => profiles::default_directory()?,
-    })?)
+    })
+}
+
+fn open_store(path: Option<PathBuf>) -> Result<Store, CliError> {
+    Ok(Store::new(store_directory(path)?)?)
+}
+
+/// Whether applying `plan` and those of the passes after it loses strips or mixes the engine holds
+/// now. A mix can go in a later pass, once no output plays it, after its sends went in this one.
+fn loses_strips_or_mixes(desired: &Desired, status: &DaemonStatus, plan: &reconcile::Plan) -> bool {
+    let mut kept = BTreeSet::new();
+    (status.audio.profile.mixes.iter())
+        .any(|m| !desired.mixes.contains(&m.name) || !kept.insert(&m.name))
+        || (plan.steps.iter()).any(|s| matches!(s.command, APICommand::RemoveNode(_)))
+}
+
+/// Keep the engine's layout as a file the daemon can load, in `<store>-replaced`: the store's own
+/// directory may hold nothing but its data.
+fn back_up_layout(store: &Path, status: &DaemonStatus) -> std::io::Result<PathBuf> {
+    let store = std::path::absolute(store)?;
+    let mut name = store.file_name().ok_or(ErrorKind::InvalidInput)?.to_owned();
+    name.push("-replaced");
+    let directory = store.with_file_name(name);
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&directory)?;
+    let layout = serde_json::to_vec_pretty(&status.audio.profile)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |t| t.as_secs());
+    // One apply runs at a time (the daemon's lock), so no other one takes the name meanwhile.
+    let path = std::iter::once(format!("engine-layout-{now}.json"))
+        .chain((1..).map(|n| format!("engine-layout-{now}-{n}.json")))
+        .map(|name| directory.join(name))
+        .find(|path| path.symlink_metadata().is_err())
+        .expect("the names do not end");
+    // Complete and on disk under its name before the engine changes.
+    let unfinished = path.with_extension("json.tmp");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&unfinished)?;
+    let written = (file.write_all(&layout))
+        .and_then(|()| file.sync_all())
+        .and_then(|()| std::fs::rename(&unfinished, &path));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&unfinished);
+        return Err(e);
+    }
+    for directory in [Some(directory.as_path()), directory.parent()] {
+        std::fs::File::open(directory.expect("the store has a parent"))?.sync_all()?;
+    }
+    Ok(path)
 }
 
 fn map(config: &Config) -> Result<Desired, CliError> {
@@ -181,7 +238,8 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         return Err(usage());
     }
     let dry_run = opts.flags.contains(&"--dry-run");
-    let store = open_store(opts.store)?;
+    let directory = store_directory(opts.store)?;
+    let store = Store::new(&directory)?;
     let file: Option<Config> = opts
         .positional
         .first()
@@ -248,6 +306,7 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     };
 
     let mut done: Vec<Step> = Vec::new();
+    let mut backup = None;
     let mut last = None;
     let mut previous: Option<Vec<(String, String, String)>> = None;
     for _ in 0..max_passes(&desired) {
@@ -271,7 +330,23 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         if previous.as_ref() == Some(&this) {
             break;
         }
-        previous = Some(this);
+        let first = previous.replace(this).is_none();
+        if first && loses_strips_or_mixes(&desired, &status, &plan) {
+            let saved = back_up_layout(&directory, &status).map_err(|e| {
+                CliError::new(
+                    "backup-failed",
+                    format!(
+                        "The engine holds strips or mixes this profile removes, and its layout \
+                         could not be saved next to {} first: {e}. The engine was not changed; \
+                         desired revision {} is saved.",
+                        directory.display(),
+                        desired.revision
+                    ),
+                    4,
+                )
+            })?;
+            backup = Some(saved);
+        }
         for step in plan.steps {
             let result = engine
                 .run(step.command.clone())
@@ -281,12 +356,16 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
                 Err(message) => {
                     return Err(rejected(format!(
                         "The engine refused {} {} ({}): {message}. {} earlier step(s) were \
-                         applied; desired revision {} is saved; `mixyard status` shows the rest.",
+                         applied; desired revision {} is saved; `mixyard status` shows the rest.{}",
                         step.action,
                         step.subject,
                         step.detail,
                         done.len(),
-                        desired.revision
+                        desired.revision,
+                        backup.as_ref().map_or(String::new(), |p| format!(
+                            " The layout before is saved in {}.",
+                            p.display()
+                        ))
                     )));
                 }
             }
@@ -311,6 +390,7 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
             "schemaVersion": 1, "mode": "engine-apply", "dryRun": false,
             "desiredRevision": desired.revision, "storeRevision": store_revision,
             "steps": done, "blocked": report.blocked,
+            "replacedLayoutSavedAs": backup,
             "matchesDesired": report.matches_desired, "audioApplied": report.audio_applied,
             "devices": report.devices, "warnings": report.warnings, "notes": report.notes,
         }),
@@ -338,7 +418,8 @@ fn status(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         Ok(mut engine) => match engine.status() {
             Ok(status) => status::report(desired.as_ref(), &status),
             Err(e) => {
-                status::Report::unreachable("unreachable", format!("{e:#}"), desired.as_ref())
+                let reason = (e.downcast_ref()).map_or("unreachable", Unavailable::reason);
+                status::Report::unreachable(reason, format!("{e:#}"), desired.as_ref())
             }
         },
     };
@@ -632,12 +713,12 @@ fn stop_unlocked(engine: Option<&mut Engine>, output: &mut impl Write) -> Result
     )
 }
 
-/// A real device by PipeWire node id or `node.name`: its node id, serial and name.
-fn find_device(
-    status: &DaemonStatus,
+/// A real device by PipeWire node id or `node.name`.
+fn find_device<'a>(
+    status: &'a DaemonStatus,
     side: DeviceType,
     device: &str,
-) -> Result<(u32, u32, String), CliError> {
+) -> Result<&'a PhysicalDevice, CliError> {
     let devices = &status.audio.devices[side];
     let by_name = devices.iter().find(|d| d.name.as_deref() == Some(device));
     let by_id = device
@@ -659,20 +740,18 @@ fn find_device(
         }
         (a, b) => a.or(b),
     };
-    found
-        .map(|d| (d.node_id, d.serial, d.name.clone().unwrap_or_default()))
-        .ok_or_else(|| {
-            let kind = if side == DeviceType::Source {
-                "input"
-            } else {
-                "output"
-            };
-            CliError::new(
-                "no-such-device",
-                format!("The daemon lists no {kind} device {device:?}"),
-                3,
-            )
-        })
+    found.ok_or_else(|| {
+        let kind = if side == DeviceType::Source {
+            "input"
+        } else {
+            "output"
+        };
+        CliError::new(
+            "no-such-device",
+            format!("The daemon lists no {kind} device {device:?}"),
+            3,
+        )
+    })
 }
 
 fn device_command(
@@ -684,19 +763,19 @@ fn device_command(
 ) -> Result<(), CliError> {
     let mut engine = Engine::connect().map_err(not_reachable)?;
     let status = engine.status().map_err(transport)?;
-    let (node_id, serial, name) = find_device(&status, side, device)?;
+    let found = find_device(&status, side, device)?;
     let command = if side == DeviceType::Source {
-        APICommand::SetMicConsent(node_id, serial, name.clone(), on)
+        APICommand::SetMicConsent(found.node_id, found.id, on)
     } else {
-        APICommand::SetOutputArmed(node_id, serial, name.clone(), on)
+        APICommand::SetOutputArmed(found.node_id, found.id, on)
     };
     if let Err(message) = engine.run(command).map_err(transport)? {
         return Err(rejected(message));
     }
     write_json(
         output,
-        &json!({"schemaVersion": 1, "mode": mode, "device": name, "nodeId": node_id,
-            "serial": serial, "enabled": on,
+        &json!({"schemaVersion": 1, "mode": mode, "device": found.name, "nodeId": found.node_id,
+            "serial": found.serial, "enabled": on,
             "until": "the audio engine restarts or the device goes away"}),
     )
 }
@@ -758,7 +837,6 @@ mod tests {
 
     #[test]
     fn a_device_is_found_by_node_id_or_name_and_an_ambiguous_selector_is_refused() {
-        use pipeweaver_ipc::commands::PhysicalDevice;
         let mut status = DaemonStatus::default();
         for (node_id, name) in [(42, "mic.node"), (7, "42")] {
             status.audio.devices[DeviceType::Source].push(PhysicalDevice {
@@ -768,8 +846,8 @@ mod tests {
             });
         }
         let found = |selector: &str| find_device(&status, DeviceType::Source, selector);
-        assert_eq!(found("mic.node").unwrap().0, 42);
-        assert_eq!(found("7").unwrap().0, 7);
+        assert_eq!(found("mic.node").unwrap().node_id, 42);
+        assert_eq!(found("7").unwrap().node_id, 7);
         // "42" is mic.node's id and the other device's node.name.
         assert_eq!(found("42").unwrap_err().code, "ambiguous-device");
         assert_eq!(found("nope").unwrap_err().code, "no-such-device");

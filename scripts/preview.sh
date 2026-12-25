@@ -91,8 +91,19 @@ STORE=$DATA_HOME/mixyard/profiles
 AUTOSTART_FILES=("$CONFIG_HOME/autostart/io.mixyard.daemon.desktop"
   "$CONFIG_HOME/autostart/io.mixyard.daemon.mixyard.desktop")
 
-# version_ge A B: version A is at least B (numeric dotted versions).
-version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]; }
+# version_ge A B: A (MAJOR.MINOR.PATCH, also with a suffix) is at least the release B. A
+# prerelease (1.95.0-beta) is older than its release; anything else is not a version.
+version_ge() {
+  local least i
+  [[ $1 =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)([-+].*)?$ ]] || return 1
+  IFS=. read -r -a least <<< "$2"
+  for i in 0 1 2; do
+    ((10#${BASH_REMATCH[i + 1]} == least[i])) && continue
+    ((10#${BASH_REMATCH[i + 1]} > least[i]))
+    return
+  done
+  [[ ${BASH_REMATCH[4]} != -* ]]
+}
 
 distro_id() {
   local id="" id_like=""
@@ -126,9 +137,9 @@ check_build_tools() {
   if ! command -v cargo > /dev/null || ! command -v rustc > /dev/null; then
     problem "Rust is missing. Install it with rustup: https://rustup.rs (then open a new terminal)"
   else
-    v=$(rustc --version | awk '{print $2}')
-    version_ge "${v%%-*}" "$MIN_RUST" ||
-      problem "Rust $v is too old (need $MIN_RUST or newer). With rustup: rustup update stable"
+    v=$(rustc --version 2> /dev/null | awk '{print $2}') || v=""
+    version_ge "$v" "$MIN_RUST" ||
+      problem "Rust ${v:-(rustc --version fails)} is too old (need $MIN_RUST or newer). With rustup: rustup update stable"
   fi
   command -v clang > /dev/null || problem "clang is missing: $(pkg_hint clang clang)"
   if ! command -v pkg-config > /dev/null; then
@@ -136,17 +147,17 @@ check_build_tools() {
   elif ! pkg-config --exists libpipewire-0.3; then
     problem "PipeWire's development files are missing: $(pkg_hint libpipewire-0.3-dev pipewire-devel)"
   else
-    v=$(pkg-config --modversion libpipewire-0.3)
+    v=$(pkg-config --modversion libpipewire-0.3) || v=""
     version_ge "$v" "$MIN_PIPEWIRE" ||
-      problem "libpipewire-0.3 $v is too old (need $MIN_PIPEWIRE or newer); Mixyard does not support this distribution release"
+      problem "libpipewire-0.3 ${v:-(version unknown)} is too old (need $MIN_PIPEWIRE or newer); Mixyard does not support this distribution release"
   fi
   if ! command -v node > /dev/null || ! command -v npm > /dev/null; then
     problem "Node.js and npm are missing. Install Node.js 24 (see docs/install-linux.md)"
   else
-    v=$(node --version)
+    v=$(node --version 2> /dev/null) || v=""
     v=${v#v}
     if ! { version_ge "$v" "$MIN_NODE_22" || { version_ge "$v" "$MIN_NODE_20" && [ "${v%%.*}" = 20 ]; }; }; then
-      problem "Node.js $v is too old (need $MIN_NODE_20 or newer in the 20 series, or $MIN_NODE_22 or newer; 24 recommended, see docs/install-linux.md)"
+      problem "Node.js ${v:-(node --version fails)} is too old (need $MIN_NODE_20 or newer in the 20 series, or $MIN_NODE_22 or newer; 24 recommended, see docs/install-linux.md)"
     fi
   fi
 }
@@ -157,7 +168,7 @@ check_session() {
     problem "PipeWire is not installed: $(pkg_hint 'pipewire pipewire-bin wireplumber' 'pipewire pipewire-utils wireplumber')"
     return 0
   fi
-  v=$(pipewire --version | sed -n 's/^Linked with libpipewire //p')
+  v=$(pipewire --version 2> /dev/null | sed -n 's/^Linked with libpipewire //p') || v=""
   if [ -z "$v" ]; then
     problem "could not read the PipeWire version from 'pipewire --version'"
   elif ! version_ge "$v" "$MIN_PIPEWIRE"; then
@@ -201,10 +212,16 @@ cmd_build() {
   say "Building in $ENGINE (the first build takes a few minutes)..."
   # The target directory is fixed so the binaries used below are the ones just built,
   # whatever CARGO_TARGET_DIR or a cross-compile target in the environment says.
+  # Binaries of an earlier build go first: with a [build] target in a Cargo configuration file the
+  # new ones land elsewhere, and the old ones must not pass for them.
+  local bin
+  for bin in "${BINARIES[@]}"; do rm -f -- "$BUILD_DIR/$bin"; done
   (cd "$ENGINE" && env -u CARGO_BUILD_TARGET cargo build --locked --release \
     --target-dir "$ENGINE/target" --bin mixyard-daemon --bin mixyard --bin mixyard-client)
-  local bin
-  for bin in "${BINARIES[@]}"; do [ -x "$BUILD_DIR/$bin" ] || die "build did not produce $BUILD_DIR/$bin"; done
+  for bin in "${BINARIES[@]}"; do
+    [ -x "$BUILD_DIR/$bin" ] ||
+      die "build did not produce $BUILD_DIR/$bin (does a Cargo configuration set build.target?)"
+  done
   say "Built: ${BINARIES[*]} in $BUILD_DIR"
 }
 
@@ -217,7 +234,8 @@ daemon_running() {
   store=$(mktemp -d) || return 1
   status=$(timeout 5 "$1" status --store "$store" 2> /dev/null) || rc=1
   rm -rf -- "$store"
-  [ $rc = 0 ] && [[ $status == *'"running": true'* ]]
+  # Without a reason: a daemon whose engine is not ready runs too, and says so there.
+  [ $rc = 0 ] && [[ $status == *'"running": true'*'"reason": null'* ]]
 }
 
 # daemon_alive: a mixyard-daemon process of this user exists, whether or not its
@@ -234,7 +252,12 @@ daemon_alive() {
 
 # port_in_use: something accepts connections on the UI's address, which the daemon
 # needs to bind.
-port_in_use() { timeout 2 bash -c "exec 3<> /dev/tcp/127.0.0.1/$UI_PORT" 2> /dev/null; }
+# No answer in time counts as in use: only a refused connection shows a free port.
+port_in_use() {
+  local rc=0
+  timeout 2 bash -c "exec 3<> /dev/tcp/127.0.0.1/$UI_PORT" 2> /dev/null || rc=$?
+  [ $rc = 0 ] || [ $rc = 124 ]
+}
 
 refuse_if_running() {
   if daemon_alive; then
@@ -273,6 +296,15 @@ check_unit_ours() {
 # refuses such a store, it leaves one alone that has a symbolic link in its path or
 # holds anything but its own regular files; it never deletes recursively.
 purge_store() {
+  # The layouts `mixyard apply` saved before replacing them, next to the store.
+  local replaced=$STORE-replaced
+  if [ -d "$replaced" ] && ! symlink_in_path "$replaced"; then
+    # Only names that apply gives: engine-layout-<unix time>[-<n>].json.
+    find "$replaced" -mindepth 1 -maxdepth 1 -type f -regextype posix-extended \
+      -regex '.*/engine-layout-[0-9]{10,}(-[0-9]+)?\.json(\.tmp)?' -delete
+    rmdir -- "$replaced" 2> /dev/null && say "Deleted $replaced" ||
+      say "Kept $replaced: it holds files that are not Mixyard's; delete it yourself"
+  fi
   [ -e "$STORE" ] || [ -L "$STORE" ] || return 0
   local foreign
   if symlink_in_path "$STORE"; then
@@ -347,6 +379,15 @@ cmd_run() {
   exec "$BUILD_DIR/mixyard-daemon" --background
 }
 
+# service_up: the daemon answers with its engine up, and the service's process is this user's only
+# daemon, so the answer is its own and not that of another one that was started meanwhile.
+service_up() {
+  local pid
+  daemon_running "$INSTALL_DIR/mixyard" || return 1
+  pid=$(systemctl --user show -p MainPID --value "$UNIT_NAME")
+  [ "${pid:-0}" != 0 ] && [ "$(pgrep -u "$(id -u)" -x mixyard-daemon)" = "$pid" ]
+}
+
 cmd_install() {
   if ! command -v systemctl > /dev/null || ! systemctl --user show-environment > /dev/null 2>&1; then
     die "no systemd user manager here; use 'scripts/preview.sh run' instead"
@@ -409,14 +450,15 @@ EOF
   # A reinstall replaces the binary the running service uses.
   systemctl --user restart "$UNIT_NAME"
 
-  # Up means: the service's own process lives and the daemon answers with its engine up.
-  local _ pid=0
+  local _ up=0
   for _ in $(seq 60); do
-    pid=$(systemctl --user show -p MainPID --value "$UNIT_NAME")
-    [ "${pid:-0}" != 0 ] && daemon_running "$INSTALL_DIR/mixyard" && break
+    if service_up; then
+      up=1
+      break
+    fi
     sleep 0.5
   done
-  { [ "${pid:-0}" != 0 ] && systemctl --user is-active --quiet "$UNIT_NAME" && daemon_running "$INSTALL_DIR/mixyard"; } ||
+  [ $up = 1 ] ||
     die "the service did not come up. See: journalctl --user -u $UNIT_NAME -n 50"
   say ""
   say "Installed ${BINARIES[*]} in $INSTALL_DIR and started $UNIT_NAME (it starts with your session)."

@@ -92,8 +92,20 @@ into it, usually to the default output. An output strip set (in the web UI)
 to sync mute and volume with its devices is muted through those devices,
 which the desktop can unmute (#185). Filters, colours, order, mute buttons,
 input trim and application assignments are not part of a profile and stay
-as they are. A
-profile that routes a microphone or feeds a recording input needs
+as they are.
+
+Before it removes a strip or mix, `apply` saves the layout it found in the
+engine, filters included, as `engine-layout-<unix time>.json` in a directory
+next to the profile store (`~/.local/share/mixyard/profiles-replaced`) and
+reports the path as `replacedLayoutSavedAs` (otherwise `null`). To go back to
+it, stop the daemon, copy that file over
+`~/.config/mixyard-daemon/mixyard-profile.json` and start the daemon; real
+devices then need attaching again. If the file cannot be written, the engine
+is not changed. A change made in the web UI while `apply` runs may be in neither the
+file nor the engine. Mixyard never deletes these files, except on
+`scripts/preview.sh uninstall --purge`; delete old ones as you like.
+
+A profile that routes a microphone or feeds a recording input needs
 `--reviewed`; the check runs before anything is written or sent.
 
 ### `status`
@@ -116,7 +128,9 @@ profile that routes a microphone or feeds a recording input needs
 ```
 
 - `daemon.reason` is `not-running` or `unreachable` when the daemon cannot be
-  asked; `matchesDesired` is then `null`, as it is without a draft.
+  asked, and `engine-not-ready` (with `running: true`) while its audio engine
+  starts, also again after PipeWire went away; `matchesDesired` is then `null`,
+  as it is without a draft.
 - `audioApplied` is true when the engine holds the draft and every desired
   device is present. A device waiting for consent or arming does not count
   against it; it shows in `devices`.
@@ -124,7 +138,9 @@ profile that routes a microphone or feeds a recording input needs
   engine; `matchesDesired` is null then.
 - `differences` are the steps `apply` would take now; `waiting` names what
   differs but needs an earlier step first (`no-room-for-mix`,
-  `no-room-for-output`, `own-mix-missing`); `blocked` names desired
+  `no-room-for-output`, `own-mix-missing`), or an engine restart (**Restart Audio
+  Engine** in the web UI's settings): `source-not-connected` is a source PipeWire refused to
+  link into the mixes. `blocked` names desired
   devices no step can fix (`missing-device`, `unusable-device`), also one
   that was attached and has gone away since.
 - `devices[].state`: `active`, `needs-consent`, `disarmed`, `missing`,
@@ -139,7 +155,7 @@ profile that routes a microphone or feeds a recording input needs
 | 0 | done (a status or plan may still report problems; `apply` exits 0 when only `blocked` devices keep the engine from the draft, so check `matchesDesired`) |
 | 2 | usage |
 | 3 | invalid input or policy (`review-required`, `unsupported-by-engine`, `invalid-policy`, `no-such-send`, `no-such-output`, `no-such-device`, `ambiguous-device`, `no-desired-state`) |
-| 4 | I/O, or no daemon (`daemon-not-running`, `daemon-unreachable`, `stop-timeout`, `stop-failed`, `lock-failed`); after the draft was saved the message says so |
+| 4 | I/O, or no daemon (`daemon-not-running`, `daemon-unreachable`, `stop-timeout`, `stop-failed`, `lock-failed`, `backup-failed`); after the draft was saved the message says so |
 | 5 | profile store conflict |
 | 6 | the engine refused a change, or differs from the draft after `apply` (`engine-rejected`, `engine-differs`) |
 

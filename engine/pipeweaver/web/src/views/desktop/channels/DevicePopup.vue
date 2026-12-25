@@ -85,23 +85,22 @@ export default {
       let attached = this.getDevice().attached_devices;
 
       for (const [index, value] of attached.entries()) {
+        // Mixyard: by name only, as the daemon does. A description is not an identity.
         let device = undefined;
-        if (value.name !== null) {
+        if (typeof value.name === "string") {
           device = devices.find(device => value.name === device.name);
-        } else {
-          device = devices.find(device => value.description === device.description);
         }
 
         let node_id = undefined;
         let name = undefined;
         let description = undefined;
-        let serial = undefined;
+        let listing = undefined;
         let granted = false;
 
         if (device !== undefined) {
           // We have a device, grab the details from there
           node_id = device.node_id;
-          serial = device.serial;
+          listing = device.id;
           granted = is_source(this.type) ? device.consented : device.armed;
           name = device.name;
           description = device.description;
@@ -119,7 +118,7 @@ export default {
           config_id: index,
           name: name,
           description: description,
-          serial: serial,
+          listing: listing,
           granted: granted
         })
       }
@@ -182,8 +181,8 @@ export default {
     onGrantClick: function (device) {
       let name = is_source(this.type) ? "SetMicConsent" : "SetOutputArmed";
       let command = {};
-      // The daemon refuses a grant when the device's serial or node name changed since.
-      command[name] = [device.node_id, device.serial, device.name, !device.granted];
+      // The daemon refuses a grant when it lists the device anew since (another listing id).
+      command[name] = [device.node_id, device.listing, !device.granted];
       websocket.send_command(command).catch(err => {
         alert("Error: " + err);
       });

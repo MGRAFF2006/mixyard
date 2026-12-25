@@ -110,7 +110,7 @@ impl PipewireManager {
                 }
 
                 // --- Device sync ---
-                if let Some(node_id) = store_ref.pending_device_syncs.remove(&seq.raw()) {
+                if let Some((node_id, serial)) = store_ref.pending_device_syncs.remove(&seq.raw()) {
                     drop(store_ref);
 
                     // While in theory hitting this point, we SHOULD be completely ready and settled.
@@ -122,11 +122,14 @@ impl PipewireManager {
                             if let Some(store) = timer_store.upgrade() {
                                 let mut store = store.borrow_mut();
 
-                                if let Some(node) = store.unmanaged_device_nodes.get_mut(&node_id) {
+                                // Mixyard: only for the device this delay was started for; the
+                                // id may belong to another one by now, with its own delay.
+                                if let Some(node) = store.unmanaged_device_nodes.get_mut(&node_id)
+                                    && node.object_serial == serial
+                                {
                                     node.is_synced = true;
+                                    store.unmanaged_node_port_check(node_id);
                                 }
-
-                                store.unmanaged_node_port_check(node_id);
                             }
                         });
 
@@ -268,14 +271,12 @@ impl PipewireManager {
             let _ = sender.send(false);
             return Ok(());
         }
-        let parent_id = store.create_link(
-            &self.core,
-            self.registry.raw(),
-            source,
-            dest,
-            sender,
-            listener_store,
-        )?;
+        if store.link_is_cut(&source, &dest) {
+            warn!("Not linking {source:?} to {dest:?}: the device is being revoked or disarmed");
+            let _ = sender.send(false);
+            return Ok(());
+        }
+        let parent_id = store.create_link(&self.core, source, dest, sender, listener_store)?;
         store.pending_link_expect_serials(parent_id, serials);
         Ok(())
     }
@@ -502,6 +503,14 @@ pub fn run_pw_main_loop(
                 debug!("[PipeWire] Triggering Main Loop Quit");
                 let _ = result.send(Ok(()));
                 receiver_clone.quit();
+            }
+            // For the message loop only.
+            PipewireInternalMessage::Ended => {}
+            PipewireInternalMessage::CutDevice(cut, node, side) => {
+                (manager.borrow().store.borrow_mut()).device_cut(cut, node, side);
+            }
+            PipewireInternalMessage::EndDeviceCut(cut) => {
+                (manager.borrow().store.borrow_mut()).device_cut_end(cut);
             }
             PipewireInternalMessage::CreateDeviceNode(props, result) => {
                 let _ = result.send(manager.borrow_mut().create_node(props));

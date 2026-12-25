@@ -9,7 +9,7 @@ use crate::handler::pipewire::components::matrix::{MatrixManagement, MatrixState
 use crate::handler::pipewire::components::mute::MuteManager;
 pub(crate) use crate::handler::pipewire::components::mute::OwnedDeviceMutes;
 use crate::handler::pipewire::components::physical::PhysicalDevices;
-use crate::handler::pipewire::components::session::{Grants, SessionGrants};
+use crate::handler::pipewire::components::session::{Grants, SessionGrants, device_cuts_through};
 use crate::handler::pipewire::components::volume::VolumeManager;
 use crate::handler::pipewire::ipc::IPCHandler;
 use crate::handler::primary_worker::WorkerMessage::{ManagerStopped, TransientChange};
@@ -224,6 +224,7 @@ impl PipewireManager {
             },
             attachments: self.attachment_states(),
             foreign_links: self.foreign_links.clone(),
+            unwired: self.matrix.unwired(&self.profile),
             defaults: enum_map! {
                 DeviceType::Source => match &self.default_source {
                     None => None,
@@ -325,6 +326,27 @@ impl PipewireManager {
         }
     }
 
+    /// Mixyard: attaches the devices that were there when the engine started. Only once all of
+    /// them are listed is it known which names two of them share: until then the first to come
+    /// would get the volume and mute of a strip that may mean the other.
+    async fn attach_present_devices(&mut self) {
+        for direction in DeviceType::iter() {
+            for device in self.node_list[direction].clone() {
+                if !device.is_usable {
+                    continue;
+                }
+                let sender = self.worker_sender.clone();
+                let attached = match direction {
+                    DeviceType::Source => self.source_device_added(device, sender).await,
+                    DeviceType::Target => self.target_device_added(device, sender).await,
+                };
+                if let Err(e) = attached {
+                    warn!("Attaching a device present at the start failed: {e}");
+                }
+            }
+        }
+    }
+
     /// Runs the engine until it is told to stop. Mixyard: reports how it stopped (unclean if a
     /// thread it ran panicked), so the daemon can report a failed shutdown.
     pub async fn run(&mut self) -> PipewireStop {
@@ -350,7 +372,10 @@ impl PipewireManager {
         // and the shutdown deadline would otherwise wait behind them.
         let pipewire = task::block_in_place(|| PipewireRunner::new(send.clone()));
         self.pipewire = match pipewire {
-            Ok(pipewire) => Some(pipewire),
+            Ok(pipewire) => {
+                device_cuts_through(pipewire.device_cutter());
+                Some(pipewire)
+            }
             Err(e) => {
                 error!("Error Connecting to Pipewire: {}", e);
 
@@ -413,6 +438,8 @@ impl PipewireManager {
                         INITIAL_DEVICES_TIMEOUT
                     );
                     ready_waiting = false;
+                    initial_devices_reported = true;
+                    guard!(&mut exit_rx, self.attach_present_devices(), pipewire_exited);
                     self.report_ready();
                 }
                 Some(command) = self.command_receiver.recv() => {
@@ -499,8 +526,10 @@ impl PipewireManager {
                             }
                             continue;
                         }
-                    } else if !loaded_profile {
-                        // Profile hasn't been loaded yet, queue this for after it has.
+                    } else if !loaded_profile && msg != PipewireReceiver::Exited {
+                        // Profile hasn't been loaded yet, queue this for after it has. Mixyard:
+                        // not the end of the connection, or no clock would ever come and the
+                        // engine would neither start nor be started again.
                         requeue.push(msg.clone());
                         continue;
                     }
@@ -517,7 +546,10 @@ impl PipewireManager {
                         }
 
                         PipewireReceiver::InitialDevicesReported => {
-                            initial_devices_reported = true;
+                            if !initial_devices_reported {
+                                initial_devices_reported = true;
+                                guard!(&mut exit_rx, self.attach_present_devices(), pipewire_exited);
+                            }
                             if ready_waiting {
                                 debug!("Devices present at the start are reported");
                                 ready_waiting = false;
@@ -582,7 +614,7 @@ impl PipewireManager {
 
                             if is_source {
                                 self.node_list[DeviceType::Source].push(physical_node.clone());
-                                if is_usable {
+                                if is_usable && initial_devices_reported {
                                     let sender = self.worker_sender.clone();
                                     let _ = guard!(
                                         &mut exit_rx,
@@ -593,7 +625,7 @@ impl PipewireManager {
                             }
                             if is_target {
                                 self.node_list[DeviceType::Target].push(physical_node.clone());
-                                if is_usable {
+                                if is_usable && initial_devices_reported {
                                     let sender = self.worker_sender.clone();
                                     let _ = guard!(
                                         &mut exit_rx,
@@ -651,15 +683,11 @@ impl PipewireManager {
                             // Mixyard: PipeWire also reports a device whose ports changed as
                             // removed, while its node and links stay. Unlink it as a revoke or
                             // disarm would, before its grants go.
-                            if self.capture_allowed(id)
-                                && let Some(serial) = self.device_nodes.get(&id).map(|n| n.serial)
-                            {
-                                let _ = guard!(&mut exit_rx, self.set_mic_consent(id, serial, "", false), pipewire_exited);
+                            if self.capture_allowed(id) {
+                                let _ = guard!(&mut exit_rx, self.set_mic_consent(id, Ulid::nil(), false), pipewire_exited);
                             }
-                            if self.playback_allowed(id)
-                                && let Some(serial) = self.device_nodes.get(&id).map(|n| n.serial)
-                            {
-                                let _ = guard!(&mut exit_rx, self.set_output_armed(id, serial, "", false), pipewire_exited);
+                            if self.playback_allowed(id) {
+                                let _ = guard!(&mut exit_rx, self.set_output_armed(id, Ulid::nil(), false), pipewire_exited);
                             }
                             if let Some(node) = self.device_nodes.remove(&id) {
                                 // Mixyard: consent and arming end with this appearance of the device.
@@ -762,7 +790,9 @@ impl PipewireManager {
                                 }
 
                                 // Handle connection/disconnection based on usability
-                                if usable {
+                                if usable && !initial_devices_reported {
+                                    // With the others, once all are listed.
+                                } else if usable {
                                     // Device became usable, connect it
                                     match node_class {
                                         MediaClass::Source => {

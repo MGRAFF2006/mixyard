@@ -208,6 +208,29 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
+// Mixyard: a tab that outlives a daemon upgrade still runs the old code, whose commands the new
+// daemon can refuse (a revoke, for example). The page names its script by content hash, so a page
+// that no longer names the running script belongs to another build.
+let connected_before = false;
+
+async function reloadIfOutdated() {
+  if (!connected_before) {
+    connected_before = true;
+    return;
+  }
+  if (process.env.NODE_ENV === 'development') return;
+
+  const running = document.querySelector('script[type="module"][src]')?.getAttribute('src');
+  try {
+    const response = await fetch('/', {cache: 'no-store'});
+    if (response.ok && running && !(await response.text()).includes(running)) {
+      window.location.reload();
+    }
+  } catch {
+    // The daemon went away again: the next connection checks.
+  }
+}
+
 export function runWebsocket() {
   websocket
     .connect()
@@ -218,6 +241,8 @@ export function runWebsocket() {
         store.socketDisconnected()
         setTimeout(runWebsocket, 1000)
       })
+
+      reloadIfOutdated()
 
       websocket.get_status()
         .then((data) => {

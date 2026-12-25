@@ -34,7 +34,8 @@ branch provides today.
   disarmed, device missing, mix peak above full scale); `consent`, `arm` and
   `stop` reach the daemon over its private local socket. A profile that routes
   a microphone or feeds a recording input needs `--reviewed`
-  ([CLI guide](docs/cli.md)).
+  ([CLI guide](docs/cli.md)). Before `apply` removes strips or mixes, it saves
+  the engine's layout to a file the daemon can load again (#181).
 - **Linux preview from source.** `scripts/preview.sh` checks the build tools
   and the PipeWire session, builds with `--locked`, runs the daemon in a
   terminal or installs it as a systemd user service, and uninstalls it
@@ -80,9 +81,37 @@ branch provides today.
 
 - **Other users of the same computer cannot control your Mixyard** (#159).
   The web UI and the control API answer only the user who runs the daemon.
+- **"Start on login" controls the installed service** when there is one,
+  instead of adding a second start next to it, and says so when it fails
+  (#197). An open browser tab reloads itself when the daemon was upgraded, and
+  a device is matched by its name only (#190). When another program uses port
+  6498, the daemon says so. `scripts/preview.sh` tells prereleases from
+  releases, and waits for the service's own daemon (#195, #198).
+- **Real devices stay under your control.** A physical output strip that syncs
+  mute and volume with its device still does so after a rename; before, its
+  mute no longer reached the device, which kept playing (#185). When arming
+  an output fails and another program links to it too, the message says so
+  (#157). While two devices share a name, neither can be attached, armed or
+  given consent; one that already plays goes on alone. An input can no longer
+  be attached to an output strip, or the other way round.
+- **`mixyard status` tells more of the truth** (#183). An output or a source that
+  PipeWire refused to link to its mixes shows as a difference, not as applied,
+  and `mixyard apply` links such an output again. While the daemon runs but its
+  audio engine is starting, the reason is `engine-not-ready`, not
+  `unreachable`.
+- **Revoking and disarming act at once,** also while the engine is busy with
+  another device that PipeWire leaves hanging (#160, #164). A grant or arm
+  names the listing of the device the client saw, so a client that missed a
+  PipeWire restart cannot grant another device by mistake (#189). The control
+  API's `SetMicConsent` and `SetOutputArmed` now take the node id, the
+  device's `id` from the status, and on or off; `mixyard-client` and `mixyard`
+  must have the daemon's version.
+- **The engine starts again when PipeWire goes away** in the middle of its
+  start, or while it waits for PipeWire's answer, instead of waiting for ever
+  (#202).
 - **The audio thread asks for real-time priority on PipeWire 1.0 to 1.2** (such
   as Ubuntu 24.04) too. The engine used PipeWire's client configuration
-  without it there, so its audio always ran at normal priority. It now reads
+  without it there, so its audio normally ran at normal priority. It now reads
   `client-rt.conf`: overrides of yours in `client.conf.d` that Mixyard should
   follow belong in `client-rt.conf.d` on these versions.
 - **Microphone mute sync in the Linux engine** follows the matrix: with

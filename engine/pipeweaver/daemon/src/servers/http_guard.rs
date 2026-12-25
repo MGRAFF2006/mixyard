@@ -75,10 +75,7 @@ fn belongs_to(uid: u32, peer: SocketAddr, port: u16, tables: &[String]) -> bool 
         let short = format!("{}:{port:04X}", hex(ip));
         [format!("{mapped}{short}"), short]
     };
-    let (local, remote) = (
-        end(*peer.ip(), peer.port()),
-        end(Ipv4Addr::LOCALHOST, port),
-    );
+    let (local, remote) = (end(*peer.ip(), peer.port()), end(Ipv4Addr::LOCALHOST, port));
     // sl local_address rem_address st tx_queue:rx_queue tr:tm->when retrnsmt uid timeout inode
     tables.iter().flat_map(|table| table.lines()).any(|line| {
         let fields: Vec<&str> = line.split_ascii_whitespace().collect();
@@ -202,7 +199,10 @@ mod tests {
         // The daemon's own end of the same connection does not count.
         assert!(!owned(1000, 50000), "another user's connection");
         assert!(owned(1001, 50000));
-        assert!(!owned(0, 50002), "a closed connection is nobody's, not root's");
+        assert!(
+            !owned(0, 50002),
+            "a closed connection is nobody's, not root's"
+        );
         assert!(!owned(1000, 50003), "a connection to another port");
         assert!(!owned(1000, 50005), "an unknown connection");
     }

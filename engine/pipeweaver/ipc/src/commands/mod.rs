@@ -98,13 +98,13 @@ pub enum APICommand {
     RemovePhysicalNode(Ulid, usize),
 
     /// Mixyard: microphone consent for a real input, for this engine session.
-    /// Node id, then the `serial` and `name` its status shows, then granted. Granting fails
-    /// when the serial or the node name no longer matches (the device changed, or PipeWire
-    /// restarted and gave the id and serial to another device). Revoking checks neither: it
+    /// Node id, then the `id` its status shows for this listing of the device, then granted.
+    /// Granting fails when the daemon lists the node under another id now (the device changed,
+    /// or PipeWire restarted and another device has its node id). Revoking does not check: it
     /// unlinks whichever device the node id names now.
-    SetMicConsent(u32, u32, String, bool),
+    SetMicConsent(u32, Ulid, bool),
     /// Mixyard: arm or disarm a real output, like `SetMicConsent`.
-    SetOutputArmed(u32, u32, String, bool),
+    SetOutputArmed(u32, Ulid, bool),
 
     // Used for Application Routing
     SetApplicationRoute(AppDefinition, Ulid),
@@ -178,7 +178,15 @@ pub struct AudioConfiguration {
     pub attachments: HashMap<Ulid, Vec<AttachmentState>>,
     /// Mixyard: links other programs made to Mixyard's nodes (see the engine README).
     pub foreign_links: ForeignLinkReport,
+    /// Mixyard: strips without their link to the matrix (PipeWire refused it and a repair failed):
+    /// they carry nothing, whatever the profile says. Setting a target's mix again, or restarting
+    /// the engine, makes the link anew.
+    #[serde(default)]
+    pub unwired: Vec<Ulid>,
 }
+
+/// Mixyard: the error for a request while the audio engine is down (starting, or starting again).
+pub const ENGINE_NOT_READY: &str = "PipeWire manager is not running";
 
 /// Mixyard: whether an attached device is linked, and if not, why.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
