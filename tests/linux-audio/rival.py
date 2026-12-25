@@ -20,7 +20,9 @@ def read(connection):
 
 def ask(connection, message):
     connection.sendall(len(message).to_bytes(4, "big") + message)
-    return read(connection)
+    while (answer := read(connection)) is not None and answer.startswith(b'{"Patch"'):
+        pass  # the daemon sends its changes at any time; `mixyard` does not need them
+    return answer
 
 
 def change(command):
