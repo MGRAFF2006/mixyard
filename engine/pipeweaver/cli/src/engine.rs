@@ -552,23 +552,25 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     // Looked at before the socket, which goes first: a daemon whose socket is gone by then may
     // still be stopping, or have ended with a failure since.
     let running = || DaemonLock::newest().filter(|lock| !lock.ended());
-    let lock = running();
-    let mut engine = match Engine::connect() {
-        Ok(engine) => Some(engine),
-        Err(Unavailable::NotRunning(_)) if lock.is_some() => None,
-        Err(Unavailable::NotRunning(message)) => {
-            return write_json(
-                output,
-                &json!({"schemaVersion": 1, "mode": "engine-stop", "wasRunning": false,
-                    "stopped": true, "message": message}),
-            );
+    let (mut lock, mut engine) = loop {
+        let lock = running();
+        match (lock, Engine::connect()) {
+            (Some(lock), Ok(engine)) => break (lock, Some(engine)),
+            (Some(lock), Err(Unavailable::NotRunning(_))) => break (lock, None),
+            // A daemon started just now. Look again: a lock taken only now could already be that
+            // of the daemon after the one connected to.
+            (None, Ok(_)) if running().is_some() => {}
+            // An older version (another's old file may lie there).
+            (None, Ok(engine)) => return stop_unlocked(engine, output),
+            (None, Err(Unavailable::NotRunning(message))) => {
+                return write_json(
+                    output,
+                    &json!({"schemaVersion": 1, "mode": "engine-stop", "wasRunning": false,
+                        "stopped": true, "message": message}),
+                );
+            }
+            (_, Err(e)) => return Err(not_reachable(e)),
         }
-        Err(e) => return Err(not_reachable(e)),
-    };
-    // Without one, the daemon started just now or is an older version (another's old file may lie
-    // there then).
-    let Some(mut lock) = lock.or_else(running) else {
-        return stop_unlocked(engine.as_mut(), output);
     };
     let started = Instant::now();
     let mut taken = false;
@@ -620,10 +622,8 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
 }
 
 /// Stops a daemon from before [`DaemonLock`]: when its process ends cannot be told.
-fn stop_unlocked(engine: Option<&mut Engine>, output: &mut impl Write) -> Result<(), CliError> {
-    if let Some(engine) = engine {
-        engine.stop().map_err(transport)?;
-    }
+fn stop_unlocked(mut engine: Engine, output: &mut impl Write) -> Result<(), CliError> {
+    engine.stop().map_err(transport)?;
     write_json(
         output,
         &json!({"schemaVersion": 1, "mode": "engine-stop", "wasRunning": true, "stopped": null,
