@@ -331,9 +331,10 @@ if the default looks wrong.
   played into a Mixyard device move to your default output.
 - **Start over** with the first-start layout: stop the daemon, move
   `~/.config/mixyard-daemon/mixyard-profile.json` (with `XDG_CONFIG_HOME` set,
-  in `mixyard-daemon` there) somewhere safe and start the daemon again. To get your layout back, stop it and move the file back. The
-  profile you applied with `mixyard apply` is stored separately, so
-  `mixyard apply --reviewed` also brings that one back.
+  in `mixyard-daemon` there) somewhere safe and start the daemon again. To get
+  your layout back, stop it and move the file back. The profile you applied with
+  `mixyard apply` is stored separately, so `mixyard apply --reviewed` also
+  brings that one back.
 - **Start on login**: the service starts Mixyard with your session. The UI's
   "start on login" setting writes a desktop autostart entry
   (`~/.config/autostart/io.mixyard.daemon.desktop`) that does the same;
