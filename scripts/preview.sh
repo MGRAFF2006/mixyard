@@ -217,7 +217,8 @@ daemon_running() {
   store=$(mktemp -d) || return 1
   status=$(timeout 5 "$1" status --store "$store" 2> /dev/null) || rc=1
   rm -rf -- "$store"
-  [ $rc = 0 ] && [[ $status == *'"running": true'* ]]
+  # Without a reason: a daemon whose engine is not ready runs too, and says so there.
+  [ $rc = 0 ] && [[ $status == *'"running": true'*'"reason": null'* ]]
 }
 
 # daemon_alive: a mixyard-daemon process of this user exists, whether or not its
