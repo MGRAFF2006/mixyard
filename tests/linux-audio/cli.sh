@@ -269,6 +269,55 @@ EOF
     "steps.0.subject=cli-b -> cli-mix" steps.1.action=absent replacedLayoutSavedAs=null
   check "status after the re-apply matches the desired draft" my_expect status-reapplied matchesDesired=true
 
+  # A command decided on an older profile does not run (#184); on the current one it does.
+  cli_run_at() {
+    curl -s -X POST -H 'Content-Type: application/json' --data "{\"PipewireAt\":[$1,{\"CreateMix\":\"$2\"}]}" \
+      "$API/api/command"
+  }
+  cli_profile_revision() {
+    curl -s "$API/api/get-devices" | python3 -c 'import json, sys; print(json.load(sys.stdin)["audio"]["profile_revision"])'
+  }
+  local at
+  at=$(cli_profile_revision)
+  cli mix set-send-gain cli-b cli-mix -21
+  check "a command for the profile before a change made elsewhere does not run" \
+    test "$(cli_run_at "$at" Outdated)" = '"ProfileChanged"'
+  check "and one for the profile of now runs" \
+    grep -q '^{"PipewireAt":\[[0-9]*,{"Id":' <<< "$(cli_run_at "$(cli_profile_revision)" Current)"
+  curl -s "$API/api/get-devices" > "$CASE_OUT/run-at.json"
+  check "only the second made its mix" \
+    bash -c 'grep -q "\"Current\"" "$1" && ! grep -q "\"Outdated\"" "$1"' _ "$CASE_OUT/run-at.json"
+  cli mix delete Current
+  my_ok after-run-at apply --store "$CLI_STORE" --reviewed
+
+  # Another program that is always faster (rival.py, between `mixyard` and the daemon): it changes
+  # a strip's colour right before the first command, so `set` and `apply` must plan again. It also
+  # undoes the first step of `apply`, which must then run the same plan a second time.
+  local rival
+  cli_rival() { # NAME undo|leave
+    rival=$SESSION_DIR/rival-$1
+    mkdir -p -m 700 "$rival" "$rival/mixyard-daemon"
+    python3 -I "$MIXYARD_HARNESS/rival.py" "$SOCK" "$rival/mixyard-daemon/daemon.socket" "$(node_id cli-a)" "$2" \
+      > "$CASE_OUT/rival-$1.log" 2>&1 &
+    local _
+    for _ in $(seq 100); do [ -S "$rival/mixyard-daemon/daemon.socket" ] && return; sleep 0.05; done
+    fail "the rival of $1 did not start: $(cat "$CASE_OUT/rival-$1.log")"
+  }
+  cli_rival set leave
+  XDG_RUNTIME_DIR=$rival my_ok set-rival set --store "$CLI_STORE" cli-b cli-mix -10
+  my_ok status-set-rival status --store "$CLI_STORE"
+  check "set plans again when another program was faster, and gets its change in" \
+    my_expect set-rival replans=1 applied=true
+  check "and the engine holds it" my_expect status-set-rival matchesDesired=true
+  cli mix set-send-gain cli-b cli-mix -3
+  cli_rival apply undo
+  XDG_RUNTIME_DIR=$rival my_ok apply-rival apply --store "$CLI_STORE" --reviewed
+  my_ok status-apply-rival status --store "$CLI_STORE"
+  check "apply plans again too, and repeats a step another program undid" \
+    my_expect apply-rival replans=1 steps.0.action=set-send steps.1.action=set-send steps.2.action=absent
+  check "and the engine matches in the end" my_expect status-apply-rival matchesDesired=true
+  my_ok after-rival set --store "$CLI_STORE" cli-b cli-mix -20
+
   # With no mix of the profile left, the renamed ones go in a later pass than their sends: the
   # layout must be saved before the sends go, and nothing may change if it cannot be.
   cli mix rename cli-mix Byhand
@@ -335,7 +384,7 @@ EOF
   my_ok status-stopped status --store "$CLI_STORE"
   check "status without a daemon: not running, nothing applied, desired revision kept" \
     my_expect status-stopped daemon.running=false daemon.reason=not-running audioApplied=false \
-    "desiredRevision=$(my_field unmute desiredRevision)"
+    "desiredRevision=$(my_field after-rival desiredRevision)"
   my_ok stop-again stop
   check "a second mixyard stop finds no daemon and succeeds" my_expect stop-again wasRunning=false
   rc=0
@@ -344,5 +393,5 @@ EOF
   check "set without a daemon names the reason" grep -q daemon-not-running "$CASE_OUT/mixyard-set-stopped.err"
   my_ok list-stopped profiles --store "$CLI_STORE" list
   check "set without a daemon changes no draft" \
-    my_expect list-stopped "result.draftRevision=$(my_field unmute desiredRevision)"
+    my_expect list-stopped "result.draftRevision=$(my_field after-rival desiredRevision)"
 }

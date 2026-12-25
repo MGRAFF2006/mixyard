@@ -8,10 +8,10 @@
 //! change only it, so `status` shows them as differences and the next `apply`
 //! replaces them.
 
-use crate::daemon::{DaemonLock, Engine, Unavailable};
+use crate::daemon::{DaemonLock, Engine, Ran, Unavailable};
 use crate::mapping::{self, Desired, db_to_gain};
 use crate::offline::{CliError, read_json, write_json};
-use crate::reconcile::{self, Step};
+use crate::reconcile::{self, Plan, Step};
 use crate::status;
 use mixyard::Config;
 use mixyard::profiles::{self, Edit, Snapshot, Store};
@@ -82,6 +82,13 @@ fn report_lost(mut error: CliError, revision: u64, steps: usize) -> CliError {
         error.message
     );
     error
+}
+
+fn keeps_changing(revision: u64) -> CliError {
+    rejected(format!(
+        "Desired revision {revision} is saved, but another program keeps changing the engine; run \
+         `mixyard apply` once it is done"
+    ))
 }
 
 fn rejected(message: String) -> CliError {
@@ -316,10 +323,13 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     };
 
     let mut done: Vec<Step> = Vec::new();
-    let mut backup = None;
+    let mut backups: Vec<PathBuf> = Vec::new();
     let mut last = None;
     let mut previous: Option<Vec<(String, String, String)>> = None;
-    for _ in 0..max_passes(&desired) {
+    // The revision this run left the engine at. Another one means that another program changed it.
+    let mut left_at = None;
+    let (mut passes, mut replans) = (0, 0);
+    'pass: while passes < max_passes(&desired) {
         let status = engine
             .status()
             .map_err(|e| saved_but_unknown(transport(e), desired.revision))?;
@@ -331,39 +341,51 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
             }
             break;
         }
-        // The same steps again: the engine did not move (it holds no room, say).
+        let untouched = left_at == Some(status.audio.profile_revision);
+        // The same steps again, and nobody else's doing: the engine did not move (it holds no
+        // room, say).
         let this: Vec<_> = plan
             .steps
             .iter()
             .map(|s| (s.action.to_string(), s.subject.clone(), s.detail.clone()))
             .collect();
-        if previous.as_ref() == Some(&this) {
+        if untouched && previous.as_ref() == Some(&this) {
             break;
         }
-        let first = previous.replace(this).is_none();
-        if first && loses_strips_or_mixes(&desired, &status, &plan) {
+        previous = Some(this);
+        // A layout this run has not changed itself is saved before anything of it goes.
+        if !untouched && loses_strips_or_mixes(&desired, &status, &plan) {
             let saved = back_up_layout(&directory, &status).map_err(|e| {
                 CliError::new(
                     "backup-failed",
                     format!(
                         "The engine holds strips or mixes this profile removes, and its layout \
-                         could not be saved next to {} first: {e}. The engine was not changed; \
+                         could not be saved next to {} first: {e}. {} engine step(s) ran before; \
                          desired revision {} is saved.",
                         directory.display(),
+                        done.len(),
                         desired.revision
                     ),
                     4,
                 )
             })?;
-            backup = Some(saved);
+            backups.push(saved);
         }
+        let mut revision = status.audio.profile_revision;
         for step in plan.steps {
             let result = engine
-                .run(step.command.clone())
+                .run_at(&mut revision, step.command.clone())
                 .map_err(|e| saved_but_unknown(transport(e), desired.revision))?;
             match result {
-                Ok(_) => done.push(step),
-                Err(message) => {
+                Ran::Done => done.push(step),
+                // Plan again from what the engine holds now.
+                Ran::Outdated if replans < MAX_REPLANS => {
+                    replans += 1;
+                    previous = None;
+                    continue 'pass;
+                }
+                Ran::Outdated => return Err(keeps_changing(desired.revision)),
+                Ran::Refused(message) => {
                     return Err(rejected(format!(
                         "The engine refused {} {} ({}): {message}. {} earlier step(s) were \
                          applied; desired revision {} is saved; `mixyard status` shows the rest.{}",
@@ -372,7 +394,7 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
                         step.detail,
                         done.len(),
                         desired.revision,
-                        backup.as_ref().map_or(String::new(), |p| format!(
+                        backups.first().map_or(String::new(), |p| format!(
                             " The layout before is saved in {}.",
                             p.display()
                         ))
@@ -380,6 +402,8 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
                 }
             }
         }
+        left_at = Some(revision);
+        passes += 1;
     }
     let Some(status) = last else {
         return Err(CliError::new(
@@ -400,7 +424,10 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
             "schemaVersion": 1, "mode": "engine-apply", "dryRun": false,
             "desiredRevision": desired.revision, "storeRevision": store_revision,
             "steps": done, "blocked": report.blocked,
-            "replacedLayoutSavedAs": backup,
+            "replacedLayoutSavedAs": backups.first(),
+            // What other programs added meanwhile, before it went too.
+            "laterLayoutsSavedAs": backups.get(1..).unwrap_or_default(),
+            "replans": replans,
             "matchesDesired": report.matches_desired, "audioApplied": report.audio_applied,
             "devices": report.devices, "warnings": report.warnings, "notes": report.notes,
         }),
@@ -459,10 +486,66 @@ fn live_change(
     let mut config = draft(&snapshot)?.clone();
     let what = edit(&mut config)?;
     let desired = map(&config)?;
-    let status = engine.status().map_err(transport)?;
-    let plan = reconcile::plan(&desired, &status);
+    let (mut status, mut plan) = only_this_change(&mut engine, &desired, &change)?;
+    let changed = store.edit(snapshot.store_revision, Edit::Draft(config))?;
+    let revision = draft(&changed)?.revision;
+    let mut done = Vec::new();
+    let mut replans = 0;
+    'plan: loop {
+        let mut at = status.audio.profile_revision;
+        for step in plan.steps {
+            let result = engine
+                .run_at(&mut at, step.command.clone())
+                .map_err(|e| saved_but_unknown(transport(e), revision))?;
+            match result {
+                Ran::Done => done.push(step),
+                Ran::Refused(message) => {
+                    return Err(rejected(format!(
+                        "Desired revision {revision} is saved, but the engine refused {} {}: \
+                         {message}",
+                        step.action, step.subject
+                    )));
+                }
+                // Another program changed something: look again whether the rest still fits.
+                Ran::Outdated if replans < MAX_REPLANS => {
+                    replans += 1;
+                    (status, plan) = only_this_change(&mut engine, &desired, &change)
+                        .map_err(|e| saved_but_changed(e, revision))?;
+                    continue 'plan;
+                }
+                Ran::Outdated => return Err(keeps_changing(revision)),
+            }
+        }
+        break;
+    }
     // Devices no command can attach, also one that was attached and went away.
     let blocked = status::report(Some(&desired), &status).blocked;
+    let steps = done.len();
+    write_json(
+        output,
+        &json!({
+            "schemaVersion": 1, "mode": "engine-live",
+            "desiredRevision": revision, "storeRevision": changed.store_revision,
+            "change": what, "steps": done, "applied": true, "replans": replans,
+            // What no command can fix, such as a device that is not plugged in.
+            "blocked": blocked,
+        }),
+    )
+    .map_err(|e| report_lost(e, revision, steps))
+}
+
+/// How often a command plans again because another program changed the engine meanwhile, such as
+/// a level dragged in the web UI.
+const MAX_REPLANS: usize = 20;
+
+/// The engine's status and the steps to `desired`, or an error if they go beyond `change`.
+fn only_this_change(
+    engine: &mut Engine,
+    desired: &Desired,
+    change: &Change,
+) -> Result<(DaemonStatus, Plan), CliError> {
+    let status = engine.status().map_err(transport)?;
+    let plan = reconcile::plan(desired, &status);
     let other = plan
         .steps
         .iter()
@@ -488,33 +571,23 @@ fn live_change(
             6,
         ));
     }
-    let changed = store.edit(snapshot.store_revision, Edit::Draft(config))?;
-    let revision = draft(&changed)?.revision;
-    let mut done = Vec::new();
-    for step in plan.steps {
-        let result = engine
-            .run(step.command.clone())
-            .map_err(|e| saved_but_unknown(transport(e), revision))?;
-        if let Err(message) = result {
-            return Err(rejected(format!(
-                "Desired revision {revision} is saved, but the engine refused {} {}: {message}",
-                step.action, step.subject
-            )));
-        }
-        done.push(step);
+    Ok((status, plan))
+}
+
+/// The engine stopped fitting a live change after its draft was saved.
+fn saved_but_changed(e: CliError, revision: u64) -> CliError {
+    if e.code != "engine-differs" {
+        return saved_but_unknown(e, revision);
     }
-    let steps = done.len();
-    write_json(
-        output,
-        &json!({
-            "schemaVersion": 1, "mode": "engine-live",
-            "desiredRevision": revision, "storeRevision": changed.store_revision,
-            "change": what, "steps": done, "applied": true,
-            // What no command can fix, such as a device that is not plugged in.
-            "blocked": blocked,
-        }),
+    CliError::new(
+        "engine-differs",
+        format!(
+            "Desired revision {revision} is saved, but another program changed the engine before \
+             it got this change; `mixyard status` shows the differences, `mixyard apply` brings \
+             the engine to the desired profile."
+        ),
+        6,
     )
-    .map_err(|e| report_lost(e, revision, steps))
 }
 
 fn send_of<'a>(
