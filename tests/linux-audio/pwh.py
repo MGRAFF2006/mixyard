@@ -1683,6 +1683,48 @@ def ws_frames(sock, until):
             return
 
 
+def cmd_ws_switch(args):
+    """Sends one command per NAME=on|off over one connection to the daemon's API WebSocket, --gap
+    seconds apart and without waiting for the replies, as a UI does: on or off arms or disarms an
+    output, or grants or revokes a microphone. Every one must be answered within --timeout."""
+    import base64
+    import socket
+    import urllib.request
+    base = f"http://127.0.0.1:{args.port}"
+    with urllib.request.urlopen(base + "/api/get-devices", timeout=5) as reply:
+        devices = json.load(reply)["audio"]["devices"]
+    commands = []
+    for item in args.switch:
+        name, _, state = item.partition("=")
+        kind, device = next((k, d) for k in ("Source", "Target") for d in devices[k] if d["name"] == name)
+        verb = "SetMicConsent" if kind == "Source" else "SetOutputArmed"
+        commands.append({"Pipewire": {verb: [device["node_id"], device["id"], state == "on"]}})
+    sock = socket.create_connection(("127.0.0.1", args.port), timeout=5)
+    key = base64.b64encode(os.urandom(16)).decode()
+    sock.sendall((f"GET /api/websocket HTTP/1.1\r\nHost: 127.0.0.1:{args.port}\r\nOrigin: {base}\r\n"
+                  f"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+                  "Sec-WebSocket-Version: 13\r\n\r\n").encode())
+    head = b""
+    while b"\r\n\r\n" not in head:
+        head += sock.recv(1) or sys.exit("connection closed during the upgrade")
+    if b" 101 " not in head.split(b"\r\n")[0]:
+        return out({"check": "ws-switch", "error": head.split(b"\r\n")[0].decode()}, False)
+    for i, command in enumerate(commands):
+        if i:
+            time.sleep(args.gap)
+        payload = json.dumps({"id": i, "data": command}).encode()
+        # A text frame, masked as a client's must be (with zeros: the payload as it is).
+        sock.sendall(struct.pack(">BBH", 0x81, 0x80 | 126, len(payload)) + bytes(4) + payload)
+    replies = {}
+    for text in ws_frames(sock, time.monotonic() + args.timeout):
+        reply = json.loads(text)
+        if reply["id"] < len(commands):
+            replies[reply["id"]] = reply["data"]
+        if len(replies) == len(commands):
+            break
+    return out({"check": "ws-switch", "replies": replies}, len(replies) == len(commands))
+
+
 def cmd_meter_ws(args):
     """Meter events from the daemon's meter WebSocket for --seconds: the node --id
     must report at least --min-per-second times and at least --min-percent once
@@ -2057,6 +2099,13 @@ def main():
     p.add_argument("--max-overrun", type=float,
                    help="seconds the last reply may come after the deadline (default: any)")
     p.set_defaults(fn=cmd_hammer)
+
+    p = sub.add_parser("ws-switch", help="arm, disarm, grant and revoke over one API WebSocket")
+    p.add_argument("switch", nargs="+", metavar="NAME=on|off")
+    p.add_argument("--gap", type=float, default=0.5)
+    p.add_argument("--timeout", type=float, default=15)
+    p.add_argument("--port", type=int, default=6498)
+    p.set_defaults(fn=cmd_ws_switch)
 
     p = sub.add_parser("meter-ws", help="meter events for a node from the meter WebSocket")
     p.add_argument("--port", type=int, default=6498)

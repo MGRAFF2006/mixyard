@@ -401,7 +401,18 @@ consent_cases() {
   sleep 0.5
   check "a later arm links ci_hw_sink again" pwh_ok a-stuck-again links --to ci_hw_sink --from-owned --min-count 2
   cli consent grant ci_hw_source
-  cli disarm ci_hw_sink
+  sleep 0.5
+  check "ci_hw_sink and ci_hw_source are linked before the next stuck arm" c_both_linked
+  # The same from one page of the UI, whose commands share a connection.
+  pwh ws-switch ci_hw_stuck=on ci_hw_sink=off ci_hw_source=off --gap 0.3 > "$CASE_OUT/a-stuck-ws.json" &
+  stuck=$!
+  sleep 0.6
+  C_T0=$(date +%s%3N)
+  check "one UI connection: a disarm unlinks ci_hw_sink within ${C_DEADLINE_MS} ms" c_unlinked_within "" ci_hw_sink
+  check "and a revoke ci_hw_source" c_unlinked_within ci_hw_source ""
+  check "while that arm still waits" kill -0 "$stuck"
+  check "all three are then answered" wait "$stuck"
+  cli consent grant ci_hw_source
   cli node edit Cstuck remove
   pw-cli destroy "$(pw_id ci_hw_stuck)" > /dev/null
 
