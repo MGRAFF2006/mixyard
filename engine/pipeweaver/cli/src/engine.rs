@@ -563,8 +563,6 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     };
     let socket = engine.socket.clone();
     let process = engine.process();
-    let stop_error = socket.with_file_name(STOP_ERROR);
-    let _ = std::fs::remove_file(&stop_error);
     let mut asked = engine.stop();
     drop(engine);
     // A PipeWire manager that goes down right then ends the connection with the request unread;
@@ -601,8 +599,17 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    if let Ok(reason) = std::fs::read_to_string(&stop_error) {
-        let _ = std::fs::remove_file(&stop_error);
+    if process.is_none() {
+        // The daemon may still be stopping, and may fail to.
+        return write_json(
+            output,
+            &json!({"schemaVersion": 1, "mode": "engine-stop", "wasRunning": true, "stopped": null,
+                "message": "The daemon took down its socket, but this system does not tell when \
+                            its process ends"}),
+        );
+    }
+    // Left in place, as another `mixyard stop` may be waiting for the same daemon.
+    if let Ok(reason) = std::fs::read_to_string(socket.with_file_name(STOP_ERROR)) {
         return Err(CliError::new(
             "stop-failed",
             format!(

@@ -33,7 +33,7 @@ control API.
 | `mute`/`unmute OUTPUT` | Mutes one output |
 | `consent grant\|revoke DEVICE` | Lets the engine capture a microphone, or stops it |
 | `arm`/`disarm DEVICE` | Lets an output device play, or stops it |
-| `stop` | Stops the daemon as SIGTERM does and waits until its process has ended: its devices are gone and a new daemon can start. (Where the kernel does not identify the process, such as a daemon in another container, it waits only for the socket to go.) A daemon that ended without a clean stop gives `stop-failed` |
+| `stop` | Stops the daemon as SIGTERM does and waits until its process has ended: its devices are gone and a new daemon can start. (Where the kernel does not identify the process, such as a daemon in another container, it waits only for the socket to go and reports `stopped: null`.) A daemon that ended without a clean stop gives `stop-failed` |
 
 `apply`, `status`, `set`, `mute` and `unmute` take `--store DIRECTORY` for the
 profile store (default: the per-user store). `DEVICE` is a PipeWire node id or

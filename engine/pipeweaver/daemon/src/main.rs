@@ -147,6 +147,8 @@ async fn main() -> Result<()> {
     }
 
     let ipc_socket = ipc_socket?;
+    // Mixyard: an earlier daemon's failure; `mixyard stop` must not blame this one for it.
+    let _ = std::fs::remove_file(socket_path()?.with_file_name(STOP_ERROR));
     let communications_handle = tokio::spawn(spawn_ipc_server(
         ipc_socket,
         manager_send.clone(),
