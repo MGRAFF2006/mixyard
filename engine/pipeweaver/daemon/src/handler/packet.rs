@@ -4,7 +4,7 @@ use tokio::sync::mpsc::Sender;
 use tokio::sync::oneshot;
 
 use crate::handler::messaging::DaemonMessage;
-use crate::handler::pipewire::components::session::device_cut_ahead;
+pub(crate) use crate::handler::pipewire::components::session::device_cut_ahead;
 use crate::handler::primary_worker::last_status;
 use pipeweaver_ipc::commands::{DaemonRequest, DaemonResponse, PWCommandResponse};
 
