@@ -397,6 +397,7 @@ impl PipewireManager {
         // plugged in would read as missing. `INITIAL_DEVICES_TIMEOUT` bounds the wait.
         let mut initial_devices_reported = false;
         let mut ready_waiting = false;
+        let mut ready_overdue = false;
         let mut ready_deadline = Box::pin(sleep(INITIAL_DEVICES_TIMEOUT));
 
         // Wait 1 second to process volume inputs from Pipewire
@@ -432,15 +433,15 @@ impl PipewireManager {
                 biased;
                 // Mixyard (#193): first, so a steady stream of PipeWire messages cannot hold
                 // the start up past the deadline.
-                _ = ready_deadline.as_mut(), if ready_waiting => {
+                _ = ready_deadline.as_mut(), if ready_waiting && !ready_overdue => {
                     warn!(
                         "Not every device present at the start was reported within {:?}; reporting ready",
                         INITIAL_DEVICES_TIMEOUT
                     );
-                    ready_waiting = false;
-                    self.report_ready();
-                    // The answer comes after the devices already reported, so that two of one
-                    // name are both known before either is attached.
+                    // Its answer, `InitialDevicesReported`, comes after the devices already
+                    // reported, so that two of one name are both known before either is attached
+                    // or a client can arm it.
+                    ready_overdue = true;
                     if let Err(e) = self.pipewire().send_message(PipewireMessage::EndInitialDevices) {
                         warn!("Cannot end the wait for devices: {e}");
                     }

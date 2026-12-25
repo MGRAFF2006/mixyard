@@ -53,7 +53,7 @@ export default {
 
     submitDelete() {
       // DeleteMix(Ulid)
-      this.send(this.$refs.deleteModal, {"DeleteMix": this.mix.id}, () => this.$emit("deleted"));
+      this.send(this.$refs.deleteModal, {"DeleteMix": this.mix.id}, () => this.$emit("deleted", this.mix.id));
     },
 
     send(modal, command, done) {
@@ -63,9 +63,9 @@ export default {
       this.error = null;
       const opened = this.opened;
       websocket.send_command(command).then(() => {
-        // Closed meanwhile (Escape): nothing left to close.
-        if (opened !== this.opened || !modal.isOpen()) return;
-        modal.closeModal();
+        if (opened !== this.opened) return;
+        // Not if it was closed meanwhile (Escape).
+        if (modal.isOpen()) modal.closeModal();
         done?.();
       }, reason => {
         if (opened === this.opened) {
