@@ -1441,11 +1441,12 @@ def cmd_rt_audit(args):
     if args.pid is not None and ready != [args.pid]:
         res["error"] = f"the log holds processes {ready}, expected only {args.pid}"
     elif args.expect:
-        # A positive control: each KIND[=MIN] must be there.
+        # A positive control: each KIND must be there, KIND=N exactly N times.
         for item in args.expect:
-            kind, _, least = item.partition("=")
-            if counts.get(kind, 0) < int(least or 1):
-                res["error"] = f"{counts.get(kind, 0)} {kind} event(s), expected at least {least or 1}"
+            kind, _, exact = item.partition("=")
+            got = counts.get(kind, 0)
+            if got != int(exact) if exact else not got:
+                res["error"] = f"{got} {kind} event(s), expected {exact or 'some'}"
                 break
         return out(res, threads > 0 and "error" not in res)
     elif overflow:

@@ -83,7 +83,8 @@ is not seen); `sched_yield` (`parking_lot` spinning on a
 held lock); the sleep calls; pthread mutexes, rwlocks and semaphores (tried
 first, so only a lock another thread holds counts); and condition waits. It
 logs each such call made on a thread PipeWire names `data-loop`
-(`pw-data-loop` on 1.0, `data-loop.N` later), with a backtrace for a
+(`pw-data-loop` on 1.0, `data-loop.N` later) once its loop runs (PipeWire's
+`module-rt` has a new thread take a held lock before that), with a backtrace for a
 thread's first 200. Once a second it logs that each data thread is alive, so
 a check fails if it saw no data thread at all. It counts everything on the
 thread, PipeWire's own work included. Each daemon gets a fresh log, and a
