@@ -129,6 +129,9 @@ fn a_stop_that_comes_when_the_socket_is_gone_waits_too() {
 #[test]
 fn a_daemon_without_a_lock_file_is_not_called_stopped() {
     let fixture = Fixture::new("old", "old", &[r#""Ok""#]);
+    // A newer version ran here before and failed.
+    let stale = fixture.root.join("mixyard-daemon/daemon.lock");
+    std::fs::write(stale, "the engine hung").unwrap();
     let answer: Value = serde_json::from_slice(&fixture.stop().stdout).unwrap();
     assert_eq!(answer["wasRunning"], true);
     assert_eq!(answer["stopped"], Value::Null);

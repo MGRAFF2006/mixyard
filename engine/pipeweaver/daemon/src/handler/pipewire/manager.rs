@@ -325,6 +325,27 @@ impl PipewireManager {
         }
     }
 
+    /// Mixyard: attaches the devices that were there when the engine started. Only once all of
+    /// them are listed is it known which names two of them share: until then the first to come
+    /// would get the volume and mute of a strip that may mean the other.
+    async fn attach_present_devices(&mut self) {
+        for direction in DeviceType::iter() {
+            for device in self.node_list[direction].clone() {
+                if !device.is_usable {
+                    continue;
+                }
+                let sender = self.worker_sender.clone();
+                let attached = match direction {
+                    DeviceType::Source => self.source_device_added(device, sender).await,
+                    DeviceType::Target => self.target_device_added(device, sender).await,
+                };
+                if let Err(e) = attached {
+                    warn!("Attaching a device present at the start failed: {e}");
+                }
+            }
+        }
+    }
+
     /// Runs the engine until it is told to stop. Mixyard: reports how it stopped (unclean if a
     /// thread it ran panicked), so the daemon can report a failed shutdown.
     pub async fn run(&mut self) -> PipewireStop {
@@ -416,6 +437,8 @@ impl PipewireManager {
                         INITIAL_DEVICES_TIMEOUT
                     );
                     ready_waiting = false;
+                    initial_devices_reported = true;
+                    guard!(&mut exit_rx, self.attach_present_devices(), pipewire_exited);
                     self.report_ready();
                 }
                 Some(command) = self.command_receiver.recv() => {
@@ -522,7 +545,10 @@ impl PipewireManager {
                         }
 
                         PipewireReceiver::InitialDevicesReported => {
-                            initial_devices_reported = true;
+                            if !initial_devices_reported {
+                                initial_devices_reported = true;
+                                guard!(&mut exit_rx, self.attach_present_devices(), pipewire_exited);
+                            }
                             if ready_waiting {
                                 debug!("Devices present at the start are reported");
                                 ready_waiting = false;
@@ -587,7 +613,7 @@ impl PipewireManager {
 
                             if is_source {
                                 self.node_list[DeviceType::Source].push(physical_node.clone());
-                                if is_usable {
+                                if is_usable && initial_devices_reported {
                                     let sender = self.worker_sender.clone();
                                     let _ = guard!(
                                         &mut exit_rx,
@@ -598,7 +624,7 @@ impl PipewireManager {
                             }
                             if is_target {
                                 self.node_list[DeviceType::Target].push(physical_node.clone());
-                                if is_usable {
+                                if is_usable && initial_devices_reported {
                                     let sender = self.worker_sender.clone();
                                     let _ = guard!(
                                         &mut exit_rx,
@@ -767,7 +793,9 @@ impl PipewireManager {
                                 }
 
                                 // Handle connection/disconnection based on usability
-                                if usable {
+                                if usable && !initial_devices_reported {
+                                    // With the others, once all are listed.
+                                } else if usable {
                                     // Device became usable, connect it
                                     match node_class {
                                         MediaClass::Source => {
