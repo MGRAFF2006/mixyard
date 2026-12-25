@@ -124,7 +124,9 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       writes no default, #155; a protocol-level check is #154). Investigate a
       WirePlumber policy snippet or other priority settings; the sinks stay
       visible in sound settings.
-- [ ] Access token for the control API, so other local users cannot use it.
+- [x] Other local users cannot use the control API or open the UI: the daemon
+      looks up which user owns a connection (#159). No access token: it would
+      add nothing against the user's own processes.
 - [ ] Newest PipeWire release added to the audio suite.
 - [x] One product command: `mixyard` ([CLI guide](cli.md)). `apply` brings
       the engine to a Mixyard profile (sources, mixes, sends and outputs map

@@ -78,6 +78,8 @@ branch provides today.
 
 ### Changed
 
+- **Other users of the same computer cannot control your Mixyard** (#159).
+  The web UI and the control API answer only the user who runs the daemon.
 - **The audio thread asks for real-time priority on PipeWire 1.0 to 1.2** (such
   as Ubuntu 24.04) too. The engine used PipeWire's client configuration
   without it there, so its audio always ran at normal priority. It now reads

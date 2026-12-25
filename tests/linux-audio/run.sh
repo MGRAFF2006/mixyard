@@ -332,6 +332,15 @@ check "UI page forbids framing" bash -c \
 check "API responses forbid framing" bash -c \
   'curl -s -D - -o /dev/null "$1/api/get-devices" | tr -d "\r" | grep -qi "^x-frame-options: deny$"' _ "$API"
 check "loopback request without Origin is served" test "$(http_code -X POST -H 'Content-Type: application/json' --data '"Ping"' "$API/api/command")" = 200
+# Another user of this machine: `nobody`, which needs root or a sudo that asks for no password.
+as_nobody() {
+  if [ "$(id -u)" = 0 ]; then setpriv --reuid=65534 --clear-groups "$@"; else sudo -n -u '#65534' "$@"; fi
+}
+as_nobody true || fail "cannot run a command as another user"
+code=$(as_nobody curl -s -o /dev/null -w '%{http_code}' --max-time 3 "$API/api/get-devices") || true
+check "another user's request is rejected" test "$code" = 403
+code=$(as_nobody curl -s -o /dev/null -w '%{http_code}' --max-time 3 "$API/") || true
+check "also for the UI page" test "$code" = 403
 check "DNS-rebinding Host is rejected" test "$(http_code -H 'Host: rebind.example:6498' "$API/api/get-devices")" = 403
 check "Host localhost is rejected (it can name another program on ::1)" \
   test "$(http_code -H "Host: localhost:$PORT" -H "Origin: http://localhost:$PORT" "$API/api/get-devices")" = 403
