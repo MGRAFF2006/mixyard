@@ -75,7 +75,7 @@ struct AppData {
 
 pub async fn spawn_http_server(
     messenger: Messenger,
-    handle_tx: Sender<ServerHandle>,
+    handle_tx: Sender<Result<ServerHandle>>,
     broadcast_tx: tokio::sync::broadcast::Sender<PatchEvent>,
     meter_tx: tokio::sync::broadcast::Sender<MeterEvent>,
     manager_alive_rx: watch::Receiver<bool>,
@@ -108,14 +108,20 @@ pub async fn spawn_http_server(
             .service(websocket_meter)
             .default_service(web::to(default))
     })
-    .bind((settings.bind_address.clone(), settings.port));
+    .bind((settings.bind_address.clone(), settings.port))
+    .map(HttpServer::run);
 
-    if let Err(e) = server {
-        warn!("Error Running HTTP Server: {:#?}", e);
-        return;
-    }
-
-    let server = server.unwrap().run();
+    let server = match server {
+        Ok(server) => server,
+        Err(e) => {
+            let _ = handle_tx.send(Err(anyhow!(
+                "Cannot serve the interface on {}:{}: {e}. Is another program using the port?",
+                settings.bind_address,
+                settings.port
+            )));
+            return;
+        }
+    };
     info!(
         "Started {} configuration interface at http://{}:{}/",
         APP_NAME,
@@ -123,7 +129,7 @@ pub async fn spawn_http_server(
         settings.port,
     );
 
-    let _ = handle_tx.send(server.handle());
+    let _ = handle_tx.send(Ok(server.handle()));
 
     if server.await.is_ok() {
         info!("[HTTP] Stopped");

@@ -82,6 +82,12 @@ branch provides today.
 
 ### Changed
 
+- **"Start on login" controls the installed service** when there is one,
+  instead of adding a second start next to it, and says so when it fails
+  (#197). An open browser tab reloads itself when the daemon was upgraded, and
+  a device is matched by its name only (#190). When another program uses port
+  6498, the daemon says so. `scripts/preview.sh` tells prereleases from
+  releases, and waits for the service's own daemon (#195, #198).
 - **Real devices stay under your control.** A physical output strip that syncs
   mute and volume with its device still does so after a rename; before, its
   mute no longer reached the device, which kept playing (#185). When arming
@@ -89,6 +95,11 @@ branch provides today.
   (#157). While two devices share a name, neither can be attached, armed or
   given consent; one that already plays goes on alone. An input can no longer
   be attached to an output strip, or the other way round.
+- **`mixyard status` tells more of the truth** (#183). An output or a source that
+  PipeWire refused to link to its mixes shows as a difference, not as applied,
+  and `mixyard apply` links such an output again. While the daemon runs but its
+  audio engine is starting, the reason is `engine-not-ready`, not
+  `unreachable`.
 - **Revoking and disarming act at once,** also while the engine is busy with
   another device that PipeWire leaves hanging (#160, #164). A grant or arm
   names the listing of the device the client saw, so a client that missed a

@@ -85,11 +85,10 @@ export default {
       let attached = this.getDevice().attached_devices;
 
       for (const [index, value] of attached.entries()) {
+        // Mixyard: by name only, as the daemon does. A description is not an identity.
         let device = undefined;
-        if (value.name !== null) {
+        if (typeof value.name === "string") {
           device = devices.find(device => value.name === device.name);
-        } else {
-          device = devices.find(device => value.description === device.description);
         }
 
         let node_id = undefined;

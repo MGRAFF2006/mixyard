@@ -335,11 +335,11 @@ if the default looks wrong.
   your layout back, stop it and move the file back. The profile you applied with
   `mixyard apply` is stored separately, so `mixyard apply --reviewed` also
   brings that one back.
-- **Start on login**: the service starts Mixyard with your session. The UI's
-  "start on login" setting writes a desktop autostart entry
+- **Start on login**: the service starts Mixyard with your session, and the
+  UI's "Start on login" setting turns that on and off. Without the service the
+  setting writes a desktop autostart entry
   (`~/.config/autostart/io.mixyard.daemon.desktop`) that does the same;
-  `scripts/preview.sh install` removes it, so leave that setting off while the
-  service is installed, or the two race at login.
+  `scripts/preview.sh install` removes it.
 - **Uninstall**: `scripts/preview.sh uninstall` stops the daemon, removes the
   service, the binaries in `~/.local/bin` and the login autostart entry, and
   keeps your settings, profiles and logs. It deletes nothing while a
@@ -377,16 +377,16 @@ desktop session, not over `sudo` or `su`. Check the session with
 `systemctl --user start pipewire.socket pipewire.service wireplumber.service`.
 The daemon keeps retrying and connects once PipeWire is there.
 
-**`mixyard status` says `not-running` or `unreachable`.** `not-running`
+**`mixyard status` says `not-running`, `engine-not-ready` or `unreachable`.** `not-running`
 means nothing listens on the daemon's socket
 (`$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket`): it is not started, or it
 crashed and left the socket file behind. That stale file does no harm; the
 next `mixyard-daemon` start removes it by itself, so start the daemon again
-(the service restarts after a crash on its own). `unreachable` means the
-daemon could not be asked: most often it runs but its audio engine is not up
-(it is starting or resetting, so wait a few seconds and ask again, or
-PipeWire is not running, previous item), but also when `XDG_RUNTIME_DIR` is
-not set or the socket does not answer. `daemon.message` in the output says
+(the service restarts after a crash on its own). `engine-not-ready` means the
+daemon runs but its audio engine is not up: it is starting or resetting, so
+wait a few seconds and ask again, or PipeWire is not running (previous item).
+`unreachable` means the daemon could not be asked, such as when
+`XDG_RUNTIME_DIR` is not set or the socket does not answer. `daemon.message` in the output says
 which. If it stays so, check `pgrep -a mixyard-daemon` and the log.
 
 **A second `mixyard-daemon` exits at once.** One already runs; the second asks

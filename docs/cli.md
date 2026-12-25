@@ -130,7 +130,9 @@ A profile that routes a microphone or feeds a recording input needs
 ```
 
 - `daemon.reason` is `not-running` or `unreachable` when the daemon cannot be
-  asked; `matchesDesired` is then `null`, as it is without a draft.
+  asked, and `engine-not-ready` (with `running: true`) while its audio engine
+  starts, also again after PipeWire went away; `matchesDesired` is then `null`,
+  as it is without a draft.
 - `audioApplied` is true when the engine holds the draft and every desired
   device is present. A device waiting for consent or arming does not count
   against it; it shows in `devices`.
@@ -138,7 +140,9 @@ A profile that routes a microphone or feeds a recording input needs
   engine; `matchesDesired` is null then.
 - `differences` are the steps `apply` would take now; `waiting` names what
   differs but needs an earlier step first (`no-room-for-mix`,
-  `no-room-for-output`, `own-mix-missing`); `blocked` names desired
+  `no-room-for-output`, `own-mix-missing`), or an engine restart (**Restart Audio
+  Engine** in the web UI's settings): `source-not-connected` is a source PipeWire refused to
+  link into the mixes. `blocked` names desired
   devices no step can fix (`missing-device`, `unusable-device`, or
   `ambiguous-device` when two devices share the name), also one that was
   attached and has gone away since.

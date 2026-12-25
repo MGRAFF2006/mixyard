@@ -251,7 +251,7 @@ EOF
   for _ in $(seq 100); do
     if [ "$(grep -c "Restarting Pipewire Manager in" "$DAEMON_LOG" || true)" -gt "$restarts" ]; then
       my status-resetting status --store "$CLI_STORE" || true
-      [ "$(my_field status-resetting daemon.reason)" = unreachable ] && manager_down=1
+      [ "$(my_field status-resetting daemon.reason)" = engine-not-ready ] && manager_down=1
       break
     fi
     sleep 0.05

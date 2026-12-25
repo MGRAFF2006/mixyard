@@ -16,7 +16,11 @@ export default {
       return store.getConfig().auto_start;
     },
     set_autostart(e) {
-      websocket.send_daemon_command({"SetAutoStart": e.target.checked})
+      let box = e.target
+      websocket.send_daemon_command({"SetAutoStart": box.checked}).catch(err => {
+        box.checked = this.get_autostart()
+        alert("Error: " + (err['Err'] ?? err))
+      })
     },
 
     restart_audio(e) {
@@ -130,7 +134,7 @@ export default {
     <div class="flex-settings">
       <div>
         <input id="auto-start" :checked="get_autostart()" type="checkbox" @change="set_autostart"/>
-        <label for="auto-start">Auto start</label>
+        <label for="auto-start">Start on login</label>
       </div>
     </div>
     <div>

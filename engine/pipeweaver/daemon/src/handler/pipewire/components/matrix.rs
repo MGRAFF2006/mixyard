@@ -16,6 +16,7 @@ use pipeweaver_pipewire::{
     LinkType, MATRIX_MAX_MIXES, MATRIX_MAX_SOURCES, MatrixProperties, MatrixSend, MatrixShared,
     MatrixSlot, MatrixSpec, MatrixSyncRequest, PipewireMessage, oneshot,
 };
+use pipeweaver_profile::Profile;
 use pipeweaver_shared::NodeType;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -70,6 +71,28 @@ impl MatrixState {
     /// Whether a target's output link from the matrix is in place.
     pub(crate) fn target_wired(&self, id: Ulid) -> bool {
         self.target_links.contains_key(&id)
+    }
+
+    /// The strips of `profile` that are not linked to the matrix.
+    pub(crate) fn unwired(&self, profile: &Profile) -> Vec<Ulid> {
+        let devices = &profile.devices;
+        let sources = (devices
+            .sources
+            .physical_devices
+            .iter()
+            .map(|d| &d.description))
+        .chain((devices.sources.virtual_devices.iter()).map(|d| &d.description))
+        .map(|strip| strip.id)
+        .filter(|id| !self.source_links.contains_key(id));
+        let targets = (devices
+            .targets
+            .physical_devices
+            .iter()
+            .map(|d| &d.description))
+        .chain((devices.targets.virtual_devices.iter()).map(|d| &d.description))
+        .map(|strip| strip.id)
+        .filter(|id| !self.target_links.contains_key(id));
+        sources.chain(targets).collect()
     }
 
     /// Free a source slot: its sends go, and the slot waits for a sync.

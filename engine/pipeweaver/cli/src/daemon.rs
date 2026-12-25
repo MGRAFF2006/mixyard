@@ -6,7 +6,8 @@ use anyhow::{Context, anyhow};
 use pipeweaver_ipc::client::Client;
 use pipeweaver_ipc::clients::ipc::IPCClient;
 use pipeweaver_ipc::commands::{
-    APICommand, DaemonCommand, DaemonRequest, DaemonResponse, DaemonStatus, PWCommandResponse,
+    APICommand, DaemonCommand, DaemonRequest, DaemonResponse, DaemonStatus, ENGINE_NOT_READY,
+    PWCommandResponse,
 };
 use pipeweaver_ipc::socket_path::{DAEMON_LOCK, DAEMON_STOPPED, socket_path};
 use std::fs::File;
@@ -26,6 +27,9 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 pub enum Unavailable {
     /// No daemon listens on the socket.
     NotRunning(String),
+    /// The daemon runs, but its audio engine does not: it starts, or starts again after PipeWire
+    /// went away.
+    EngineNotReady,
     /// The socket's location is unsafe or unknown, or the connection failed otherwise.
     Unreachable(String),
 }
@@ -34,6 +38,7 @@ impl Unavailable {
     pub fn reason(&self) -> &'static str {
         match self {
             Self::NotRunning(_) => "not-running",
+            Self::EngineNotReady => "engine-not-ready",
             Self::Unreachable(_) => "unreachable",
         }
     }
@@ -41,9 +46,22 @@ impl Unavailable {
     pub fn message(&self) -> &str {
         match self {
             Self::NotRunning(m) | Self::Unreachable(m) => m,
+            Self::EngineNotReady => {
+                "The daemon runs, but its audio engine is not ready: it is starting, or starting \
+                 again after PipeWire went away. Try again in a few seconds; the daemon's log \
+                 says more."
+            }
         }
     }
 }
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl std::error::Error for Unavailable {}
 
 pub struct Engine {
     runtime: Runtime,
@@ -137,6 +155,9 @@ impl Engine {
     fn request_status(&mut self, request: DaemonRequest) -> anyhow::Result<DaemonStatus> {
         match self.request(request)? {
             DaemonResponse::Status(status) => Ok(status),
+            DaemonResponse::Err(e) if e == ENGINE_NOT_READY => {
+                Err(Unavailable::EngineNotReady.into())
+            }
             DaemonResponse::Err(e) => Err(anyhow!("the daemon refused its status: {e}")),
             other => Err(anyhow!("unexpected answer to a status request: {other:?}")),
         }

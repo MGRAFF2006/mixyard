@@ -7,7 +7,7 @@ use interprocess::local_socket::traits::tokio::{Listener, Stream};
 use interprocess::local_socket::{GenericFilePath, ListenerOptions, ToFsName};
 use log::{debug, info, warn};
 use pipeweaver_ipc::clients::ipc::Socket;
-use pipeweaver_ipc::commands::{DaemonCommand, DaemonRequest, DaemonResponse};
+use pipeweaver_ipc::commands::{DaemonCommand, DaemonRequest, DaemonResponse, ENGINE_NOT_READY};
 use pipeweaver_ipc::socket_path::DAEMON_LOCK;
 use std::fs::{self, File, TryLockError};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -257,7 +257,7 @@ async fn handle_connection(
                     return;
                 }
                 if !*manager_alive.borrow() {
-                    let refused = DaemonResponse::Err("PipeWire manager is not running".to_string());
+                    let refused = DaemonResponse::Err(ENGINE_NOT_READY.to_string());
                     if socket.send(refused).await.is_err() {
                         return;
                     }

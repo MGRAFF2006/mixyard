@@ -182,7 +182,7 @@ async fn main() -> Result<()> {
         manager_alive_rx.clone(),
         http_settings,
     ));
-    let http_server = httpd_rx.await?;
+    let http_server = httpd_rx.await??;
 
     let config_dir = dirs.config_dir().to_path_buf();
     let task = task::spawn(start_primary_worker(
