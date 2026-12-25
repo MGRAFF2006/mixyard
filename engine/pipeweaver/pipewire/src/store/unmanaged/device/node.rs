@@ -255,38 +255,19 @@ impl Store {
             let linear_vol = (volume as f32 / 100.0).powi(3);
             return parent.set_volume(port, route.index, route.n_channels, linear_vol);
         }
-        node.set_volume(volume)?;
-        if let Some(waiting) = self.awaiting_route(id) {
-            waiting.0 = Some(volume);
-        }
-        Ok(())
-    }
-
-    /// Mixyard: a device node without an active route (none reported yet, or a profile that has
-    /// none, such as "Pro Audio") takes volume and mute itself, as WirePlumber sets them. A route
-    /// that comes later brings its own, so it gets what is noted here.
-    fn awaiting_route(&mut self, id: u32) -> Option<&mut (Option<u8>, Option<bool>)> {
-        let node = self.unmanaged_device_nodes.get(&id)?;
-        let parent = self.unmanaged_devices.get_mut(&node.parent_id?)?;
-        Some(
-            parent
-                .awaiting_route
-                .entry(node.profile_port()?)
-                .or_default(),
-        )
+        // Mixyard: a device node without an active route (none reported yet, or a profile that has
+        // none, such as "Pro Audio") takes volume and mute itself, as WirePlumber sets them.
+        node.set_volume(volume)
     }
 
     pub fn unmanaged_node_set_mute(&mut self, id: u32, muted: bool) -> anyhow::Result<()> {
         if self.send_node_mute(id, muted)? {
             return Ok(());
         }
-        if let Some(node) = self.unmanaged_device_nodes.get(&id) {
-            node.set_mute(muted)?;
-        }
-        if let Some(waiting) = self.awaiting_route(id) {
-            waiting.1 = Some(muted);
-        }
-        Ok(())
+        let Some(node) = self.unmanaged_device_nodes.get(&id) else {
+            bail!("Node not found")
+        };
+        node.set_mute(muted)
     }
 
     /// Mixyard: set a device node's mute; whether anything was sent (a node
@@ -450,7 +431,6 @@ mod tests {
             assert!(store.unmanaged_node_set_mute(id, true).is_err());
             assert!(store.unmanaged_node_set_volume(id, 40).is_err());
         }
-        assert!(store.unmanaged_devices[&9].awaiting_route.is_empty());
     }
 
     #[test]

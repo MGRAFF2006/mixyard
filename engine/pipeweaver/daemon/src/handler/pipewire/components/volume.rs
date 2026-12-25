@@ -7,6 +7,7 @@ use crate::handler::pipewire::manager::PipewireManager;
 use anyhow::{Result, anyhow, bail};
 use log::debug;
 use pipeweaver_pipewire::{PipewireMessage, oneshot};
+use pipeweaver_profile::PhysicalTargetDevice;
 use pipeweaver_shared::{FilterValue, MuteState, NodeType};
 use ulid::Ulid;
 
@@ -244,6 +245,8 @@ impl VolumeManager for PipewireManager {
                 && mute_state != node.mute_state
             {
                 node.mute_state = mute_state;
+                let volume = target_filter_volume(node);
+                self.filter_volume_set(node_id, volume).await?;
 
                 if let Some(devices) = self.physical_target.get(&node_id) {
                     for device in devices.clone() {
@@ -404,6 +407,17 @@ impl VolumeManager for PipewireManager {
     }
 }
 
+/// Mixyard: the volume of a physical output strip's own filter. A strip that syncs with its devices
+/// leaves the volume to them. Its mute is theirs too, but the strip is silent as well, so a device
+/// that does not take the mute (or not yet) plays nothing.
+pub(crate) fn target_filter_volume(target: &PhysicalTargetDevice) -> u8 {
+    match target.mute_state {
+        MuteState::Muted => 0,
+        MuteState::Unmuted if target.sync_with_devices => 100,
+        MuteState::Unmuted => target.volume,
+    }
+}
+
 trait VolumeManagerLocal {
     async fn volume_target_load_with_mute(&self, id: Ulid, volume: u8) -> Result<()>;
 }
@@ -422,14 +436,8 @@ impl VolumeManagerLocal for PipewireManager {
         if node_type == NodeType::PhysicalTarget {
             let err = anyhow!("Unable to Locate Node");
             let node = self.get_physical_target(id).ok_or(err)?;
-            if node.sync_with_devices {
-            } else {
-                if self.get_target_mute_state(id).await? == MuteState::Muted {
-                    self.filter_volume_set(id, 0).await?;
-                } else {
-                    self.filter_volume_set(id, volume).await?;
-                }
-            }
+            self.filter_volume_set(id, target_filter_volume(node))
+                .await?;
         } else {
             // Virtual Targets use pipewire, for the mute too
             let message = PipewireMessage::SetNodeVolume(id, volume);
