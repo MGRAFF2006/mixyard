@@ -1277,7 +1277,7 @@ def cmd_versions(args):
 # ---------------------------------------------------------------- soak sampling
 
 def xruns():
-    """Sum of pw-top's ERR column (driver xruns plus follower errors), last iteration."""
+    """pw-top's ERR column (driver xruns or follower errors) per node id and name, last iteration."""
     text = subprocess.run(["pw-top", "-b", "-n", "2"], capture_output=True, text=True, timeout=20).stdout
     blocks, current = [], None
     for line in text.splitlines():
@@ -1288,10 +1288,10 @@ def xruns():
             err = cols.index("ERR")
             continue
         if current is not None and len(cols) > 8 and len(cols[0]) == 1 and cols[1].isdigit():
-            current[int(cols[1])] = int(cols[err])
+            current[int(cols[1]), cols[-1]] = int(cols[err])
     if not blocks:
         raise ValueError("pw-top printed no table: " + text[:200])
-    return sum(blocks[-1].values())
+    return blocks[-1]
 
 
 def rss_kib(pid):
@@ -1312,20 +1312,37 @@ def parse_pids(items):
 
 def cmd_sample(args):
     pids = parse_pids(args.pid)
-    row = {"t": round(time.monotonic(), 3), "xruns": xruns()}
+    row = {"t": round(time.monotonic(), 3), "xruns": sum(xruns().values())}
     row.update({f"rss_kib.{n}": rss_kib(p) for n, p in pids.items()})
     return out({"check": "sample", **row}, True)
 
 
 def cmd_sample_loop(args):
-    """Appends one JSON sample per interval to --out until killed."""
+    """Appends one JSON sample per interval to --out until killed. Its xruns are those since the
+    sample before, counted per node: a node that goes takes its counter with it. The
+    first error of a test player (pw-cat) in the first two samples it is in comes with its start,
+    and is counted apart."""
     pids = parse_pids(args.pid)
+    counted, started, seen = {}, set(), {}
     start = time.monotonic()
     with open(args.out, "a") as f:
         while True:
             row = {"t": round(time.monotonic() - start, 3)}
             try:
-                row["xruns"] = xruns()
+                errors = xruns()
+                new = {node: n - counted.get(node, 0) if n >= counted.get(node, 0) else n
+                       for node, n in errors.items()}
+                starts = [node for node in new
+                          if new[node] and seen.get(node, 0) < 2 and node not in started
+                          and node[1].startswith("harness.play.")]
+                started.update(starts)
+                seen = {node: seen.get(node, 0) + 1 for node in new}
+                for node in starts:
+                    new[node] -= 1
+                row["player_starts"] = len(starts)
+                row["xruns"] = sum(new.values())
+                row["nodes"] = [[name, n] for (_, name), n in new.items() if n]
+                counted = errors
                 row.update({f"rss_kib.{n}": rss_kib(p) for n, p in pids.items()})
             except (OSError, ValueError, subprocess.SubprocessError) as e:
                 row["error"] = str(e)
@@ -1344,7 +1361,12 @@ def cmd_soak_check(args):
     if len(steady) < 2:
         return out({**res, "error": "fewer than 2 steady samples"}, False)
     res["duration_s"] = steady[-1]["t"] - steady[0]["t"]
-    res["xruns"] = steady[-1]["xruns"] - steady[0]["xruns"]
+    res["xruns"] = sum(r["xruns"] for r in steady[1:])
+    res["player_starts"] = sum(r["player_starts"] for r in steady[1:])
+    by_name = {}
+    for name, n in (entry for r in steady[1:] for entry in r["nodes"]):
+        by_name[name] = by_name.get(name, 0) + n
+    res["xruns_by_node"] = by_name
     growth = {}
     for key in steady[0]:
         if key.startswith("rss_kib."):
@@ -1431,15 +1453,24 @@ def cmd_rt_audit(args):
                 t = int(cols[2])
                 if args.since <= t <= args.until:
                     events.append((cols[1], t, [int(x, 16) for x in cols[4:]]))
+    maps = read_maps(args.maps) if args.maps and os.path.exists(args.maps) else []
+
+    def own_loop(event):
+        # From 1.6 on PipeWire's event loop has a lock of its own, which other threads take to
+        # add or remove a source: nothing Mixyard's callbacks can hold or wait for.
+        kind, _, trace = event
+        return kind == "wait" and trace and "(libspa-support.so+" in symbolize(trace[:1], maps)[0]
+
+    loop_waits = sum(1 for event in events if own_loop(event))
+    events = [event for event in events if not own_loop(event)]
     counts = {}
     for kind, _, _ in events:
         counts[kind] = counts.get(kind, 0) + 1
     res = {"check": "rt-audit", "log": args.log, "processes": ready, "data_threads": threads,
-           "alive_reports": alive, "events": counts}
+           "alive_reports": alive, "events": counts, "pipewire_loop_waits": loop_waits}
     if events:
         # Only a thread's first 200 events carry a backtrace (rt-audit.c).
         traced = [e for e in events if e[2]]
-        maps = read_maps(args.maps) if args.maps and os.path.exists(args.maps) else []
         res["first"] = [{"kind": k, "stack": symbolize(trace, maps)[:12]} for k, _, trace in traced[:3]]
         if not traced:
             res["first"] = "no backtrace: the thread's first 200 events came before this window"
@@ -1474,6 +1505,7 @@ def cmd_terminal(args):
     def terminal():
         os.setsid()
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)  # a suite started with nohup ignores it
 
     closing = []
     signal.signal(signal.SIGUSR1, lambda *_: closing.append(True))
