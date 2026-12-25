@@ -569,6 +569,11 @@ impl NodeManagementLocal for PipewireManager {
     }
 
     async fn node_remove_physical_source(&mut self, id: Ulid, profile_remove: bool) -> Result<()> {
+        if profile_remove {
+            // Its sends go with it
+            self.matrix_fade_out_source(id).await;
+        }
+
         // So this ID represents the filter attached to one or more physical nodes, so
         // we need to first make sure nothing is connected, and if it is, remove it.
         // Mixyard: an attached device feeds this node through a capture bridge (see
@@ -632,9 +637,6 @@ impl NodeManagementLocal for PipewireManager {
         self.physical_source.remove(&id);
 
         if profile_remove {
-            // Its sends go with it
-            self.profile.forget_source(id);
-
             let device_order = self.get_device_order_group(id)?;
             Self::find_order_group_by_id(id, device_order)?.retain(|d| d != &id);
 
@@ -653,6 +655,11 @@ impl NodeManagementLocal for PipewireManager {
         // Virtual Sources are a little easier, still a bit of a repeat from the above
         // in places, but we don't have to deal with Unmanaged sources, and our node
         // connects directly to the Mix A / B volume filters
+
+        if profile_remove {
+            // Its sends go with it
+            self.matrix_fade_out_source(id).await;
+        }
 
         // Unplug the source from the matrix first
         self.matrix_detach_source(id, profile_remove).await?;
@@ -683,9 +690,6 @@ impl NodeManagementLocal for PipewireManager {
         self.node_pw_remove(id).await?;
 
         if profile_remove {
-            // Its sends go with it
-            self.profile.forget_source(id);
-
             // Remove it from the order tree
             let device_order = self.get_device_order_group(id)?;
             Self::find_order_group_by_id(id, device_order)?.retain(|d| d != &id);

@@ -186,14 +186,15 @@ m_live_add() {
     pwh_ok zero-runs-live-add zero-runs --captured "$CASE_OUT/live-add.wav" --max-run 1
 }
 
-# m_loss: while Rec and Aux record, remove Charlie.
+# m_loss: while Rec, Aux and Gone (which plays only Charlie) record, remove Charlie.
 m_loss() {
   local mix
-  m_record_mixes_while loss "cli node edit Charlie remove" rec aux
+  m_record_mixes_while loss "cli node edit Charlie remove" rec aux gone
+  pwh_ok click-loss click --captured "$CASE_OUT/loss-gone.wav" --freq "$M_FREQ_charlie" \
+    --amplitude "$AMP" --ramp-ms 10 --max-ratio 2 --min-zero-frames "$RATE" --min-full-ms 500 || return 1
   # Only the sources that still sound: in the second of the loss, the lost tone's
   # end leaks into an absent-send measurement. The after-loss capture checks those.
-  # Charlie is fitted but not checked; where it stops (at once: its input goes
-  # away), up to two adjacent 10 ms blocks may glitch, on either channel.
+  # Charlie is fitted but not checked; where it fades out, up to two adjacent 10 ms blocks may glitch, on either channel.
   for mix in rec aux; do
     LEVELS_JSON+=("$CASE_OUT/levels-loss-$mix.json")
     # shellcheck disable=SC2046
@@ -427,7 +428,12 @@ matrix_cases() {
     --expect "$M_FREQ_alpha=$(db_gain 0)" --expect "$M_FREQ_bravo=0"
 
   note "== 7. losing a source leaves the other sources untouched"
-  level_check "Rec and Aux keep the other sources, with no run of zeros, while Charlie is removed" m_loss
+  cli node create virtual-target Gone
+  wait_node mixyard_gone > /dev/null || fail "mixyard_gone did not appear"
+  cli mix add-send Charlie Gone 0
+  sleep 0.5
+  level_check "Charlie fades out while it is removed; Rec and Aux keep the other sources, with no run of zeros" m_loss
+  cli node edit Gone remove
   M_DB[rec.charlie]=- M_DB[aux.charlie]=-
   level_check "after the loss, Charlie is gone from Rec and Aux" m_capture_and_check after-loss rec aux
 

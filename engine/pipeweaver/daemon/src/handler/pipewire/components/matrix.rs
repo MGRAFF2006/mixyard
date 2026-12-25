@@ -165,6 +165,9 @@ pub(crate) trait MatrixManagement {
     async fn matrix_attach_source(&mut self, id: Ulid) -> Result<()>;
     /// Unlink a source; `free` also releases its slot (the source is gone).
     async fn matrix_detach_source(&mut self, id: Ulid, free: bool) -> Result<()>;
+    /// Drop a source's sends from the profile and wait until they have faded out, before the
+    /// source is removed: its links go one channel at a time (#172).
+    async fn matrix_fade_out_source(&mut self, id: Ulid);
     /// Relink a source after the end of its chain changed.
     async fn matrix_rewire_source(&mut self, id: Ulid) -> Result<()>;
 
@@ -308,6 +311,14 @@ impl MatrixManagement for PipewireManager {
             self.matrix.free_source(id);
         }
         Ok(())
+    }
+
+    async fn matrix_fade_out_source(&mut self, id: Ulid) {
+        self.profile.forget_source(id);
+        // The source is removed either way.
+        if let Err(e) = self.matrix_sync(true).await {
+            warn!("[Matrix] Removing source {id} without its fade: {e}");
+        }
     }
 
     async fn matrix_rewire_source(&mut self, id: Ulid) -> Result<()> {
