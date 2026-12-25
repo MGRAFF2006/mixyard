@@ -148,7 +148,8 @@ async fn websocket(
     let (response, mut session, msg_stream) = actix_ws::handle(&req, body)?;
 
     let data = app_data.read().await;
-    if !*data.manager_alive.borrow() {
+    let mut manager_alive = data.manager_alive.clone();
+    if !*manager_alive.borrow_and_update() {
         actix_web::rt::spawn(async move {
             let _ = session
                 .close(Some(CloseReason {
@@ -163,7 +164,6 @@ async fn websocket(
 
     let usb_tx = data.messenger.clone();
     let mut broadcast_rx = data.broadcast_tx.subscribe();
-    let mut manager_alive = data.manager_alive.clone();
 
     // Mixyard: requests are handled one after the other, in a task of their own, so that the loop
     // below goes on reading while one waits. What was read is handled even if the client goes away.
@@ -192,13 +192,13 @@ async fn websocket(
             // A status on its way comes before the patches that change it.
             let status_wanted_now = *status_wanted.borrow_and_update();
             tokio::select! {
-                changed = manager_alive.changed() => {
-                    if changed.is_ok() && !*manager_alive.borrow() {
-                        break Some(CloseReason {
-                            code: CloseCode::Restart,
-                            description: Some("PipeWire manager stopped".to_string()),
-                        });
-                    }
+                // Mixyard: any change, as a slow client can see only that the next engine is up,
+                // and its first state comes in no patch.
+                _ = manager_alive.changed() => {
+                    break Some(CloseReason {
+                        code: CloseCode::Restart,
+                        description: Some("PipeWire manager stopped".to_string()),
+                    });
                 }
 
                 Ok(()) = status_wanted.changed() => {}
