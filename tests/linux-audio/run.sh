@@ -341,6 +341,7 @@ done
 matrix_cases
 
 # ------------------------------------------------------------------------------
+m_restart_players
 consent_cases
 
 # ------------------------------------------------------------------------------
@@ -393,12 +394,7 @@ check "a same-model device is not attached in its twin's place" \
   pwh_ok twin-unlinked links --to ci_hw_sink_twin --expect-count 0
 check "the attached device stays linked" hw_sink_linked twin
 pw-cli destroy "$(pw_id ci_hw_sink_twin)" > /dev/null
-# The reset builds a new matrix; the players' links went with the old nodes.
-m_stop_players
-for src in alpha bravo delta; do
-  play_into "mixyard_$src" "$CASE_OUT/tone-$src.wav"
-  eval "M_PLAY_$src=\$PLAY_PID"
-done
+m_restart_players
 sleep 0.5
 bravo_muted_after_reset() {
   m_record_mixes reset-muted mon

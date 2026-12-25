@@ -3,7 +3,7 @@
 # Expects from run.sh, lib.sh and matrix.sh: RATE, SECONDS_PER_CAPTURE, CAPTURE_FRAMES, CASE_OUT,
 # BIN, API, cli, status_json, pw_id, pw_serial, recreated, engine_up, capture_level, record_start,
 # record_stop, record_frames, play_into, wait_node, check, level_check, expect_fail, pwh_ok,
-# pwh_quiet, db_gain, m_stop_players, M_TOL, M_FREQ_alpha, and from session.sh
+# pwh_quiet, db_gain, m_restart_players, M_TOL, M_FREQ_alpha, and from session.sh
 # fake_hw_source_create / fake_hw_source_unplug.
 #
 # The oracles are the graph (pw-dump) and the audio: exact zeros where nothing may arrive, and
@@ -408,12 +408,7 @@ consent_cases() {
   check "status after the reset: the output is disarmed" c_attachment Cspk 0 Disarmed
   cli node edit Cmic remove
   cli node edit Cspk remove
-  # The reset built a new matrix; the players' links went with the old nodes.
-  m_stop_players
-  for src in alpha bravo delta; do
-    play_into "mixyard_$src" "$CASE_OUT/tone-$src.wav"
-    eval "M_PLAY_$src=\$PLAY_PID"
-  done
+  m_restart_players
 
   note "== 14. foreign links: a feedback loop is broken, a deliberate link is reported"
   # Mon carries Alpha at 0 dB; Mon's monitor into Alpha closes a loop through the matrix.
