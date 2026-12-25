@@ -18,7 +18,8 @@ This archive holds three programs:
 
 Linux on x86_64 with glibc 2.39 or newer, PipeWire 1.0.5 or newer and
 WirePlumber: the default on current GNOME and KDE desktops (Ubuntu 24.04,
-Debian 13, Fedora). Nothing else is needed to run the binaries. `ldd --version`
+Debian 13, Fedora). `install.sh install` also needs a systemd user session,
+which these desktops have; `install.sh run` works without one. `ldd --version`
 and `pipewire --version` show what you have.
 
 ## Start
@@ -40,7 +41,9 @@ terminal until Ctrl-C, or until you close it, and nothing is installed.
 
 Open <http://127.0.0.1:6498>. Mixyard adds only its own virtual devices to your
 session; it uses none of your real microphones or outputs until you attach
-and allow them, and never changes your default devices. `mixyard stop` ends the
+and allow them, and never changes your default devices. (While you have no other
+output at all, your desktop may use a Mixyard device until a real one is back.)
+`mixyard stop` ends the
 daemon and removes everything it added to the session.
 
 The commands below go in a **second terminal**. If `command -v mixyard` prints

@@ -222,14 +222,14 @@ jobs:
             exit 1
           fi
         done
-        # The programs run; what the installer misses here is only the PipeWire session.
+        # The programs run, and all the installer misses here is a PipeWire session.
+        sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends pipewire pipewire-bin wireplumber
         ./install.sh --help | grep 'install.sh install'
-        if ./install.sh check 2> "$RUNNER_TEMP/check.txt"; then
-          echo "::error::install.sh found a PipeWire session on this runner"
-          exit 1
-        fi
+        rc=0
+        XDG_RUNTIME_DIR="$(mktemp -d)" ./install.sh check 2> "$RUNNER_TEMP/check.txt" || rc=$?
         cat "$RUNNER_TEMP/check.txt"
-        grep -q 'PipeWire' "$RUNNER_TEMP/check.txt"
+        [ "$rc" = 1 ]
+        grep -q 'no PipeWire session answers' "$RUNNER_TEMP/check.txt"
         if grep -q 'does not run' "$RUNNER_TEMP/check.txt"; then exit 1; fi
         # No daemon runs here: status must say so, not fail.
         XDG_RUNTIME_DIR="$(mktemp -d)" ./mixyard status --store "$RUNNER_TEMP/smoke-store" > "$RUNNER_TEMP/status.json"
@@ -276,7 +276,7 @@ jobs:
         - \`mixyard-client\`: low-level engine commands.
 
         **Not working yet**
-        - No packages for a package manager and no menu entry: \`./install.sh install\` sets Mixyard up as a service of your user.
+        - No packages for a package manager and no menu entry: \`./install.sh install\` sets Mixyard up as a systemd service of your user; \`./install.sh run\` works without systemd.
         - No Windows, macOS or mobile builds.
 
         Verify downloads against \`SHA256SUMS\`. Changes are listed in [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md). Licenses: THIRD_PARTY_NOTICES.md and THIRD_PARTY_LICENSES.md in the archive.

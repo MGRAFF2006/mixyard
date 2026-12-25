@@ -43,26 +43,24 @@ plain_path() {
   [[ $2 == *[!/]* ]] || die "$1=$2 is not supported"
 }
 
-# The directory this script is in, through symbolic links as the kernel resolved them.
+# The directory this script is in, through symbolic links, also one to the script itself.
 unset CDPATH
-plain_chars "the script's path" "${BASH_SOURCE[0]}"
-case ${BASH_SOURCE[0]} in
-  */*) HERE=${BASH_SOURCE[0]%/*}/ ;;
-  *) HERE=. ;;
-esac
 # The trailing "." keeps a final newline that command substitution would drop.
-HERE=$(cd -P -- "$HERE" && pwd -P && echo .)
+HERE=$(readlink -f -- "${BASH_SOURCE[0]}" && echo .)
 HERE=${HERE%$'\n.'}
-plain_path "this directory's path" "$HERE"
-BINARIES=(mixyard-daemon mixyard mixyard-client)
-if [ -f "$HERE/mixyard-daemon" ]; then
+if [ "${HERE##*/}" = install.sh ]; then
+  # In a release archive. Its path ends up in no file, so it may be any.
+  HERE=${HERE%/*}
   SELF=./install.sh
   ENGINE=""
   BUILD_DIR=$HERE
 else
+  HERE=${HERE%/*}
+  plain_path "the checkout's path" "${HERE%/*}"
   ENGINE=${HERE%/*}/engine/pipeweaver
   BUILD_DIR=$ENGINE/target/release
 fi
+BINARIES=(mixyard-daemon mixyard mixyard-client)
 UI_URL=http://127.0.0.1:6498
 UI_PORT=6498
 
@@ -408,6 +406,11 @@ cmd_run() {
   exec "$BUILD_DIR/mixyard-daemon" --background
 }
 
+# is_program PATH: a program of Mixyard's, and not, say, a script of the user's with its name.
+is_program() {
+  [ -f "$1" ] && [ ! -L "$1" ] && [ "$(head -c 4 -- "$1" | tr -d '\0')" = $'\x7fELF' ] && grep -q mixyard -- "$1"
+}
+
 # service_up: the daemon answers with its engine up, and the service's process is this user's only
 # daemon, so the answer is its own and not that of another one that was started meanwhile.
 service_up() {
@@ -415,6 +418,15 @@ service_up() {
   daemon_running "$INSTALL_DIR/mixyard" || return 1
   pid=$(systemctl --user show -p MainPID --value "$UNIT_NAME")
   [ "${pid:-0}" != 0 ] && [ "$(pgrep -u "$(id -u)" -x mixyard-daemon)" = "$pid" ]
+}
+
+wait_for_service() {
+  local _
+  for _ in $(seq 60); do
+    service_up && return
+    sleep 0.5
+  done
+  return 1
 }
 
 cmd_install() {
@@ -438,10 +450,27 @@ cmd_install() {
     die "cannot write a service for $INSTALL_DIR: the path contains a quote, backslash, \$ or %" ;;
   esac
 
-  mkdir -p "$INSTALL_DIR" "${unit%/*}"
   local bin
   for bin in "${BINARIES[@]}"; do
-    install -m 0755 "$BUILD_DIR/$bin" "$INSTALL_DIR/$bin"
+    if [ -e "$INSTALL_DIR/$bin" ] || [ -L "$INSTALL_DIR/$bin" ]; then
+      is_program "$INSTALL_DIR/$bin" ||
+        die "$INSTALL_DIR/$bin exists and is not a program of Mixyard's; move it away first"
+    fi
+  done
+  # An update keeps "start on login" switched off if the user did that in the UI.
+  local enable=1
+  if [ -f "$unit" ] && ! systemctl --user is-enabled --quiet "$UNIT_NAME"; then enable=0; fi
+
+  mkdir -p "$INSTALL_DIR" "${unit%/*}"
+  # All of the new programs are there before the first old one goes, which is kept until the new
+  # daemon answers.
+  for bin in "${BINARIES[@]}"; do
+    install -m 0755 "$BUILD_DIR/$bin" "$INSTALL_DIR/.$bin.new"
+  done
+  for bin in "${BINARIES[@]}"; do
+    rm -f -- "$INSTALL_DIR/.$bin.old"
+    [ ! -e "$INSTALL_DIR/$bin" ] || ln -- "$INSTALL_DIR/$bin" "$INSTALL_DIR/.$bin.old"
+    mv -f -- "$INSTALL_DIR/.$bin.new" "$INSTALL_DIR/$bin"
   done
   local tmp
   tmp=$(mktemp "${unit%/*}/.$UNIT_NAME.XXXXXX")
@@ -475,22 +504,23 @@ EOF
   fi
   # The service replaces the UI's "start on login" entry; both would race at login.
   remove_autostart
-  systemctl --user enable "$UNIT_NAME"
+  [ $enable = 0 ] || systemctl --user enable "$UNIT_NAME"
   # A reinstall replaces the binary the running service uses.
-  systemctl --user restart "$UNIT_NAME"
-
-  local _ up=0
-  for _ in $(seq 60); do
-    if service_up; then
-      up=1
-      break
+  if ! systemctl --user restart "$UNIT_NAME" || ! wait_for_service; then
+    if [ -e "$INSTALL_DIR/.mixyard-daemon.old" ]; then
+      for bin in "${BINARIES[@]}"; do
+        [ ! -e "$INSTALL_DIR/.$bin.old" ] || mv -f -- "$INSTALL_DIR/.$bin.old" "$INSTALL_DIR/$bin"
+      done
+      systemctl --user reset-failed "$UNIT_NAME" || true
+      systemctl --user restart "$UNIT_NAME" && wait_for_service &&
+        die "the new daemon did not come up, so the one before runs again. See: journalctl --user -u $UNIT_NAME -n 100"
     fi
-    sleep 0.5
-  done
-  [ $up = 1 ] ||
     die "the service did not come up. See: journalctl --user -u $UNIT_NAME -n 50"
+  fi
+  for bin in "${BINARIES[@]}"; do rm -f -- "$INSTALL_DIR/.$bin.old"; done
   say ""
-  say "Installed ${BINARIES[*]} in $INSTALL_DIR and started $UNIT_NAME (it starts with your session)."
+  say "Installed ${BINARIES[*]} in $INSTALL_DIR and started $UNIT_NAME."
+  [ $enable = 0 ] || say "It starts with your session."
   case ":$PATH:" in *":$INSTALL_DIR:"*) ;; *) say "Add $INSTALL_DIR to your PATH to run 'mixyard' directly." ;; esac
   say "Mixyard UI: $UI_URL"
 }
@@ -546,9 +576,12 @@ cmd_uninstall() {
   # that the UI's "start on login" setting writes.
   local path
   for path in "$INSTALL_DIR/mixyard-daemon" "$INSTALL_DIR/mixyard" "$INSTALL_DIR/mixyard-client"; do
-    if [ -e "$path" ]; then
+    rm -f -- "$INSTALL_DIR/.${path##*/}.new" "$INSTALL_DIR/.${path##*/}.old"
+    if is_program "$path"; then
       rm -f -- "$path"
       say "Removed $path"
+    elif [ -e "$path" ] || [ -L "$path" ]; then
+      say "Kept $path: it is not a program of Mixyard's"
     fi
   done
   remove_autostart
