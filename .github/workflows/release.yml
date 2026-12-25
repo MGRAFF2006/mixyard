@@ -54,8 +54,9 @@ jobs:
       env:
         TAG: ${{ github.ref_name }}
       run: |
-        # Cheap early check; the build job checks it again with cargo metadata.
-        version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+        # The build job checks it again, with the engine's version.
+        version="$(cargo metadata --no-deps --locked --format-version 1 \
+          | jq -r '.packages[] | select(.name == "mixyard") | .version')"
         if [[ "$TAG" != "v$version" ]]; then
           echo "::error::Tag $TAG does not match Cargo.toml version v$version"
           exit 1
@@ -148,6 +149,12 @@ jobs:
     - name: Build engine, client and mixyard CLI
       working-directory: engine/pipeweaver
       run: cargo build --release --locked
+    # What the compiler says it embedded, against THIRD_PARTY_NOTICES.md.
+    - name: Embedded files are recorded
+      run: |
+        for bin in mixyard mixyard-daemon mixyard-client; do
+          scripts/license-inventory.sh --embedded "engine/pipeweaver/target/release/$bin.d"
+        done
     - name: Package archive
       env:
         VERSION: ${{ steps.version.outputs.version }}
@@ -175,10 +182,20 @@ jobs:
         ls -l "$stage" dist
     - name: Smoke test packaged binaries
       env:
+        MAX_GLIBC: "2.39"
         VERSION: ${{ steps.version.outputs.version }}
       run: |
         set -euo pipefail
-        cd "dist/mixyard-$VERSION-$TARGET"
+        # The archive as a user gets it, not the directory it was made from.
+        (cd dist && sha256sum -c SHA256SUMS)
+        name="mixyard-$VERSION-$TARGET"
+        mkdir "$RUNNER_TEMP/unpacked"
+        tar -C "$RUNNER_TEMP/unpacked" -xzf "dist/$name.tar.gz"
+        cd "$RUNNER_TEMP/unpacked/$name"
+        for doc in README.md LICENSE CHANGELOG.md THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.md \
+          rust-std-licenses/COPYRIGHT-library.html; do
+          test -s "$doc" || { echo "::error::$doc is missing from the archive"; exit 1; }
+        done
         ./mixyard validate starter.json
         ./mixyard --help > /dev/null
         ./mixyard-client --help > /dev/null
@@ -195,6 +212,13 @@ jobs:
               *) echo "::error::$bin links $lib, which THIRD_PARTY_NOTICES.md does not list"; exit 1 ;;
             esac
           done
+          # README.md names the glibc the binaries need.
+          glibc=$(objdump -T "$bin" | grep -oP 'GLIBC_\K[0-9.]+' | sort -uV | tail -n 1)
+          echo "$bin: glibc $glibc"
+          if [ "$(printf '%s\n' "$glibc" "$MAX_GLIBC" | sort -V | tail -n 1)" != "$MAX_GLIBC" ]; then
+            echo "::error::$bin needs glibc $glibc; packaging/linux/README.md promises $MAX_GLIBC"
+            exit 1
+          fi
         done
         # No daemon runs here: status must say so, not fail.
         XDG_RUNTIME_DIR="$(mktemp -d)" ./mixyard status --store "$RUNNER_TEMP/smoke-store" > "$RUNNER_TEMP/status.json"
@@ -235,7 +259,7 @@ jobs:
         cat > "$RUNNER_TEMP/notes.md" <<EOF
         Mixyard $VERSION is an early Linux preview.
 
-        **Included** (x86_64 Linux, PipeWire 1.0 or newer)
+        **Included** (x86_64 Linux, glibc 2.39 or newer, PipeWire 1.0.5 or newer)
         - \`mixyard-daemon\`: the audio engine, with its web UI on \`http://127.0.0.1:6498\`.
         - \`mixyard\`: apply a routing profile to the engine, change sends live, check status.
         - \`mixyard-client\`: low-level engine commands.

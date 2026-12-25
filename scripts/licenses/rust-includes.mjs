@@ -11,7 +11,7 @@
 // Comments are removed by a small lexer that knows Rust's nested block comments,
 // strings, raw strings, character literals and a leading shebang line, so a doc
 // example does not count and an ordinary comment cannot hide an invocation. It is not
-// a full Rust lexer: source written to evade it can (a compiler-based check is #199).
+// a full Rust lexer: source written to evade it can (the release build also checks what the compiler embedded).
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 
