@@ -273,6 +273,13 @@ check_unit_ours() {
 # refuses such a store, it leaves one alone that has a symbolic link in its path or
 # holds anything but its own regular files; it never deletes recursively.
 purge_store() {
+  # The layouts `mixyard apply` saved before replacing them, next to the store.
+  local replaced=$STORE-replaced
+  if [ -d "$replaced" ] && ! symlink_in_path "$replaced"; then
+    rm -f -- "$replaced"/engine-layout-*.json
+    rmdir -- "$replaced" 2> /dev/null && say "Deleted $replaced" ||
+      say "Kept $replaced: it holds files that are not Mixyard's; delete it yourself"
+  fi
   [ -e "$STORE" ] || [ -L "$STORE" ] || return 0
   local foreign
   if symlink_in_path "$STORE"; then
@@ -291,7 +298,7 @@ purge_store() {
 }
 
 # purge_runtime: delete the daemon's runtime directory, which holds its socket and
-# the mixyard command's cli.lock. It leaves one alone behind a symbolic link (the
+# the mixyard command's cli.lock and a failed stop's stop-error. It leaves one alone behind a symbolic link (the
 # daemon does not use it then) or holding anything else; never deletes recursively.
 purge_runtime() {
   [[ ${XDG_RUNTIME_DIR:-} == /* ]] || return 0
@@ -302,12 +309,13 @@ purge_runtime() {
     return 0
   fi
   foreign=$(find "$dir" -mindepth 1 -maxdepth 1 \
-    ! \( -type s -name daemon.socket \) ! \( -type f -name cli.lock \) -print -quit)
+    ! \( -type s -name daemon.socket \) ! \( -type f -name cli.lock \) \
+    ! \( -type f -name stop-error \) -print -quit)
   if [ -n "$foreign" ] || [ ! -d "$dir" ]; then
     say "Skipped $dir: it holds files that are not Mixyard's; delete it yourself"
     return 0
   fi
-  rm -f -- "$dir/daemon.socket" "$dir/cli.lock"
+  rm -f -- "$dir/daemon.socket" "$dir/cli.lock" "$dir/stop-error"
   rmdir -- "$dir"
   say "Deleted $dir"
 }

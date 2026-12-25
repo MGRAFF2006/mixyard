@@ -16,11 +16,13 @@ use crate::status;
 use mixyard::Config;
 use mixyard::profiles::{self, Edit, Snapshot, Store};
 use pipeweaver_ipc::commands::{APICommand, DaemonStatus};
+use pipeweaver_ipc::socket_path::STOP_ERROR;
 use pipeweaver_profile::{MAX_SEND_DB, MIN_SEND_DB};
 use pipeweaver_shared::DeviceType;
 use serde_json::json;
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -138,11 +140,62 @@ fn without_double_dash(args: &[OsString], at: usize) -> Vec<OsString> {
     args
 }
 
-fn open_store(path: Option<PathBuf>) -> Result<Store, CliError> {
-    Ok(Store::new(match path {
+fn store_directory(path: Option<PathBuf>) -> Result<PathBuf, CliError> {
+    Ok(match path {
         Some(p) => p,
         None => profiles::default_directory()?,
-    })?)
+    })
+}
+
+fn open_store(path: Option<PathBuf>) -> Result<Store, CliError> {
+    Ok(Store::new(store_directory(path)?)?)
+}
+
+fn removes_strips_or_mixes(plan: &reconcile::Plan) -> bool {
+    plan.steps.iter().any(|s| {
+        matches!(
+            s.command,
+            APICommand::RemoveNode(_) | APICommand::DeleteMix(_)
+        )
+    })
+}
+
+/// Keep the engine's layout as a file the daemon can load, in `<store>-replaced`: the store's own
+/// directory may hold nothing but its data.
+fn back_up_layout(store: &Path, status: &DaemonStatus) -> std::io::Result<PathBuf> {
+    let store = std::path::absolute(store)?;
+    let mut name = store.file_name().ok_or(ErrorKind::InvalidInput)?.to_owned();
+    name.push("-replaced");
+    let directory = store.with_file_name(name);
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&directory)?;
+    let layout = serde_json::to_vec_pretty(&status.audio.profile)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |t| t.as_secs());
+    let mut name = format!("engine-layout-{now}.json");
+    for n in 1.. {
+        let path = directory.join(&name);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path);
+        match file {
+            Ok(mut file) => {
+                file.write_all(&layout)?;
+                file.sync_all()?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && n < 100 => {
+                name = format!("engine-layout-{now}-{n}.json");
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
 }
 
 fn map(config: &Config) -> Result<Desired, CliError> {
@@ -181,7 +234,8 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         return Err(usage());
     }
     let dry_run = opts.flags.contains(&"--dry-run");
-    let store = open_store(opts.store)?;
+    let directory = store_directory(opts.store)?;
+    let store = Store::new(&directory)?;
     let file: Option<Config> = opts
         .positional
         .first()
@@ -248,6 +302,10 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     };
 
     let mut done: Vec<Step> = Vec::new();
+    // The engine as apply found it, saved before the first pass that removes something: that
+    // can be a later one (a mix goes once no output plays it), when sends are gone already.
+    let mut found = None;
+    let mut backup = None;
     let mut last = None;
     let mut previous: Option<Vec<(String, String, String)>> = None;
     for _ in 0..max_passes(&desired) {
@@ -272,6 +330,24 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
             break;
         }
         previous = Some(this);
+        let found = found.get_or_insert(status);
+        if backup.is_none() && removes_strips_or_mixes(&plan) {
+            let saved = back_up_layout(&directory, found).map_err(|e| {
+                CliError::new(
+                    "backup-failed",
+                    format!(
+                        "The engine holds strips or mixes this profile removes, and its layout \
+                         could not be saved next to {} first: {e}. Nothing was removed; {} \
+                         earlier step(s) were applied; desired revision {} is saved.",
+                        directory.display(),
+                        done.len(),
+                        desired.revision
+                    ),
+                    4,
+                )
+            })?;
+            backup = Some(saved);
+        }
         for step in plan.steps {
             let result = engine
                 .run(step.command.clone())
@@ -281,12 +357,16 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
                 Err(message) => {
                     return Err(rejected(format!(
                         "The engine refused {} {} ({}): {message}. {} earlier step(s) were \
-                         applied; desired revision {} is saved; `mixyard status` shows the rest.",
+                         applied; desired revision {} is saved; `mixyard status` shows the rest.{}",
                         step.action,
                         step.subject,
                         step.detail,
                         done.len(),
-                        desired.revision
+                        desired.revision,
+                        backup.as_ref().map_or(String::new(), |p| format!(
+                            " The layout before is saved in {}.",
+                            p.display()
+                        ))
                     )));
                 }
             }
@@ -311,6 +391,7 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
             "schemaVersion": 1, "mode": "engine-apply", "dryRun": false,
             "desiredRevision": desired.revision, "storeRevision": store_revision,
             "steps": done, "blocked": report.blocked,
+            "replacedLayoutSavedAs": backup,
             "matchesDesired": report.matches_desired, "audioApplied": report.audio_applied,
             "devices": report.devices, "warnings": report.warnings, "notes": report.notes,
         }),
@@ -543,7 +624,8 @@ fn mute(args: &[OsString], muted: bool, output: &mut impl Write) -> Result<(), C
     }
 }
 
-/// `stop`: ask the daemon to stop and wait until its socket is gone.
+/// `stop`: ask the daemon to stop and wait until its process has ended, so that its devices are
+/// gone and another daemon can start.
 fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     if !args.is_empty() {
         return Err(usage());
@@ -559,25 +641,63 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         }
         Err(e) => return Err(not_reachable(e)),
     };
-    if let Err(message) = engine.stop().map_err(transport)? {
-        return Err(rejected(format!("The daemon refused to stop: {message}")));
-    }
     let socket = engine.socket.clone();
+    let process = engine.process();
+    let mut asked = engine.stop();
     drop(engine);
+    // A PipeWire manager that goes down right then ends the connection with the request unread;
+    // a new one takes it then (#180). Only if it reaches the same daemon, not its successor.
+    if asked.is_err()
+        && let Some(process) = &process
+        && let Ok(mut again) = Engine::connect()
+        && process.serves(&again)
+    {
+        asked = again.stop();
+    }
+    // The daemon may also close the connection as it stops: an error counts only if it stays.
+    let unanswered = match asked {
+        Ok(()) => String::new(),
+        Err(e) => format!(" (its answer: {e:#})"),
+    };
+    // Without a process to watch, the socket is the only sign.
+    let stopped = || match &process {
+        Some(process) => process.ended(),
+        None => (socket.symlink_metadata()).is_err_and(|e| e.kind() == ErrorKind::NotFound),
+    };
     let started = Instant::now();
-    while socket.exists() {
+    while !stopped() {
         if started.elapsed() > STOP_WAIT {
             return Err(CliError::new(
                 "stop-timeout",
                 format!(
-                    "The daemon was asked to stop, but its socket {} is still there after \
-                     {STOP_WAIT:?}: it did not stop, or did not take the request",
+                    "The daemon at {} was asked to stop, but still runs after {STOP_WAIT:?}: it \
+                     did not stop, or did not take the request{unanswered}",
                     socket.display()
                 ),
                 4,
             ));
         }
         std::thread::sleep(Duration::from_millis(100));
+    }
+    if process.is_none() {
+        // The daemon may still be stopping, and may fail to.
+        return write_json(
+            output,
+            &json!({"schemaVersion": 1, "mode": "engine-stop", "wasRunning": true, "stopped": null,
+                "message": "The daemon took down its socket, but this system does not tell when \
+                            its process ends"}),
+        );
+    }
+    // Left in place, as another `mixyard stop` may be waiting for the same daemon.
+    if let Ok(reason) = std::fs::read_to_string(socket.with_file_name(STOP_ERROR)) {
+        return Err(CliError::new(
+            "stop-failed",
+            format!(
+                "The daemon has ended, but it did not stop cleanly: {reason}. Its log has the \
+                 details. The systemd service, if it runs as one, starts it again."
+            ),
+            4,
+        ));
     }
     write_json(
         output,

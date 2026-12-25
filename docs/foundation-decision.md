@@ -178,10 +178,12 @@ every cycle, so the same lag could arise there; since the real-time work of
   filters allocated per cycle and took a write lock shared with parameter
   edits, and the meter used `blocking_send`. Fixed on 2026-12-12: no filter
   Mixyard creates allocates, locks, waits or sends on the data thread, and
-  the audio suite audits that thread in a running daemon (case 17). What
-  remains: the data thread runs without real-time priority where RTKit is
-  missing (as in CI), and the LV2 host, still off, would run third-party
-  plugin code there.
+  the audio suite audits that thread in a running daemon (case 17). On
+  PipeWire 1.0 to 1.2 the thread also ran at normal priority, because the
+  engine loaded PipeWire's default client configuration instead of the
+  real-time one; fixed on 2026-12-25. What remains: the thread has normal
+  priority where the user has neither RTKit nor an `rtprio` limit, and the
+  LV2 host, still off, would run third-party plugin code there.
 - **The control API has no authentication.** This fork binds it to loopback
   only, with no option to change that, and rejects foreign `Host` values,
   cross-origin writes and cross-origin WebSocket upgrades. Any other local user

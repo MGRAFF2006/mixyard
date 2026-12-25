@@ -3,6 +3,7 @@
 // an allocation and a free, a futex wake, a futex wait (it times out), and a
 // pthread mutex another thread holds. run.sh runs it with rt-audit.so
 // preloaded and requires every kind in the log (pwh.py rt-audit --expect).
+// What the thread does before its first epoll_wait must not be in it.
 //
 // Build: cc -O2 -o rt-audit-selftest rt-audit-selftest.c -lpthread
 #define _GNU_SOURCE
@@ -13,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -26,7 +28,15 @@ static void *data_thread(void *unused) {
     (void)unused;
     // PipeWire's names are like this; Linux allows 15 characters.
     named = pthread_setname_np(pthread_self(), "data-loop.0") == 0;
+    // Before the loop's first wait nothing counts: the log must hold two allocator calls, not four.
     volatile char *p = malloc(64);
+    p[0] = 1;
+    free((void *)p);
+    struct epoll_event event;
+    int loop = epoll_create1(0);
+    epoll_wait(loop, &event, 1, 0);
+    close(loop);
+    p = malloc(64);
     p[0] = 1;
     free((void *)p);
     syscall(SYS_futex, &word, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);

@@ -8,7 +8,7 @@
 #   --rate HZ      graph rate (default 48000)
 #   --matrix-only  only the mix matrix and real-time cases (3-8, 17), e.g. at a second graph rate
 #
-# Order: 1, 2, 3-8 (matrix.sh), 12-15 (consent.sh), 17 (rt.sh), 9, 10, 11, 16 (cli.sh);
+# Order: 1, 2, 3-8 (matrix.sh), 12-15 (consent.sh), 17 (rt.sh), 9, 10, 11, 16 (cli.sh), 19;
 # 18 is checked at the daemon starts of cases 1 and 10.
 #
 # Runs in a private PipeWire session with fake hardware (session.sh), never in
@@ -114,6 +114,13 @@ recreated() {
   done
   echo "mixyard_alpha serial before $ALPHA_SERIAL, now ${serial:-none}" >&2
   return 1
+}
+
+# data_thread_realtime: the daemon's PipeWire data thread runs under a real-time scheduling policy
+# (FF or RR), as PipeWire gives it wherever the user may have one. Prints its class and priority.
+data_thread_realtime() {
+  ps -L -o cls=,rtprio=,comm= -p "$DAEMON_PID" | grep data-loop | tee "$CASE_OUT/data-threads.txt" >&2
+  grep -qE '^ *(FF|RR) ' "$CASE_OUT/data-threads.txt" && ! grep -qE '^ *TS ' "$CASE_OUT/data-threads.txt"
 }
 
 # Every daemon runs with rt-audit.so preloaded (rt.sh); daemon_stop checks its log.
@@ -246,6 +253,13 @@ note "== 1. first start: Mixyard identity, no real devices, defaults untouched"
 fake_app firefox Firefox
 FIREFOX_PID=$!
 daemon_start first
+if [ "$(ulimit -r)" != 0 ]; then
+  check "the daemon's data thread has real-time priority" data_thread_realtime
+elif [ -n "${GITHUB_ACTIONS:-}" ]; then
+  fail "CI must allow real-time priority (ulimit -r), or the scheduling check does not run"
+else
+  note "not checked: the data thread's real-time priority (this user may not use one, ulimit -r is 0)"
+fi
 note "== 18. devices at start: listed once the daemon reports running (also after case 10's restart)"
 check "the fake hardware is listed as soon as the daemon reports running (#193)" \
   listed_at_ready first ci_hw_sink ci_hw_source
@@ -738,3 +752,19 @@ cli_cases
 check "no Mixyard nodes or links after mixyard stop" pwh_ok no-owned-final assert-no-owned --wait 5
 pwh node-names > "$CASE_OUT/final-nodes.txt" || fail "no final node list"
 check "graph nodes back to the baseline" diff "$CASE_OUT/baseline-nodes.txt" "$CASE_OUT/final-nodes.txt"
+
+# ------------------------------------------------------------------------------
+note "== 19. closing the daemon's terminal stops it as cleanly as SIGTERM (#196)"
+DAEMON_LOG=$CASE_OUT/daemon-terminal.log
+# Not through the pwh function, whose background subshell would take the signal below.
+python3 -I "$MIXYARD_HARNESS/pwh.py" terminal --log "$DAEMON_LOG" -- "$BIN/mixyard-daemon" --background &
+DAEMON_PID=$! # the terminal; closing it is all this case does to the daemon
+wait_node mixyard_matrix > /dev/null || fail "the daemon did not start in a terminal: $(tail -5 "$DAEMON_LOG")"
+engine_up || fail "the daemon in a terminal did not answer"
+kill -USR1 "$DAEMON_PID"
+rc=0
+wait "$DAEMON_PID" || rc=$?
+DAEMON_PID=""
+check "the daemon ended with status 0 when its terminal closed (status $rc; 129 is killed by SIGHUP)" test "$rc" = 0
+check "it removed its IPC socket" test ! -e "$SOCK"
+check "no Mixyard nodes or links after the terminal closed" pwh_ok no-owned-terminal assert-no-owned --wait 5

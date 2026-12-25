@@ -94,8 +94,7 @@ and confirms that a PipeWire session with WirePlumber answers. It prints
 
 Choose one:
 
-**In a terminal** (Ctrl-C stops it; closing the terminal kills it without
-cleaning up, so stop it first):
+**In a terminal** (Ctrl-C or closing the terminal stops it):
 
 ```sh
 scripts/preview.sh run
@@ -324,7 +323,8 @@ if the default looks wrong.
 
 ## Stop and uninstall
 
-- **Stop** the daemon: Ctrl-C in its terminal, or `mixyard stop`. With the
+- **Stop** the daemon: Ctrl-C in its terminal, closing that terminal, or
+  `mixyard stop`. With the
   service: `systemctl --user stop mixyard-daemon` (it starts again with your
   next session; `systemctl --user disable mixyard-daemon` stops that).
   Stopping removes every device and link Mixyard created; applications that
@@ -344,7 +344,8 @@ if the default looks wrong.
   keeps your settings, profiles and logs. It deletes nothing while a
   `mixyard-daemon` still runs. `scripts/preview.sh uninstall --purge` deletes
   those too: `~/.config/mixyard-daemon`, `~/.local/share/mixyard-daemon`
-  (logs), `~/.local/share/mixyard/profiles` and Mixyard's runtime directory
+  (logs), `~/.local/share/mixyard/profiles` (with `profiles-replaced`, layouts
+  `mixyard apply` replaced) and Mixyard's runtime directory
   if it holds only Mixyard's socket and lock file.
   Nothing else is touched. The paths follow `XDG_CONFIG_HOME` and
   `XDG_DATA_HOME` when you set them; set them the same in your shell and your
@@ -427,9 +428,14 @@ the service `journalctl --user -u mixyard-daemon`.
   13 with PipeWire 1.4, plus this guide's walk-through on disposable cloud
   machines). Nobody has used it with real hardware, Bluetooth or USB devices,
   or listened to it.
-- **Dropouts.** Parts of the audio path are not real-time safe yet, so
-  dropouts (short gaps or clicks) can happen, especially under load; the
-  automated suite occasionally shows one. Do not rely on it for a live show.
+- **Dropouts.** Dropouts (short gaps or clicks) can still happen, especially
+  under load; the automated suite occasionally shows one. Do not rely on it
+  for a live show. The audio thread needs real-time priority: PipeWire asks
+  RTKit for it, or uses your `rtprio` limit. To check, run
+  `ps -L -o cls,rtprio,comm -C mixyard-daemon | grep data-loop`: `FF` or `RR`
+  is right, `TS` means the thread runs at normal priority. On PipeWire 1.0 to
+  1.2, Mixyard follows overrides in `~/.config/pipewire/client-rt.conf.d`, not
+  `client.conf.d`, as other real-time clients do.
 - **No latency claim.** Mixyard adds no buffering of its own in tests, but
   it has not been measured on real devices or under load.
 - **Linux only.** Windows and macOS have no audio engine yet.
