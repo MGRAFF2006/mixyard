@@ -9,7 +9,7 @@
 #   --matrix-only  only the mix matrix and real-time cases (3-8, 17), e.g. at a second graph rate
 #   --soak MIN     only case 20: steady use for MIN minutes with bounded memory and xruns
 #
-# Order: 1, 2, 3-8 (matrix.sh), 12-15 (consent.sh), 17 (rt.sh), 9, 10, 11, 16 (cli.sh), 19;
+# Order: 1, 2, 3-8 (matrix.sh), 12-15 and 21 (consent.sh), 17 (rt.sh), 9, 10, 11, 16 (cli.sh), 19;
 # 18 is checked at the daemon starts of cases 1 and 10.
 #
 # Runs in a private PipeWire session with fake hardware (session.sh), never in
@@ -371,6 +371,7 @@ matrix_cases
 # ------------------------------------------------------------------------------
 m_restart_players
 consent_cases
+own_clock_case
 
 # ------------------------------------------------------------------------------
 rt_cases
