@@ -7,6 +7,9 @@ export const store = reactive({
 
   pausedPaths: [],
 
+  // Mixyard: patches that came before the first status of a connection
+  earlyPatches: [],
+
   // Set a 'base' status struct
   status: {
     config: {},
@@ -30,11 +33,13 @@ export const store = reactive({
   socketDisconnected() {
     this.status = {}
     this.is_connected = false
+    this.earlyPatches = []
   },
 
   socketConnected(status) {
     this.replaceData(status)
     this.is_connected = true
+    this.earlyPatches.splice(0).forEach((patch) => this.patchData(patch))
   },
 
   daemonVersion() {
@@ -108,7 +113,9 @@ export const store = reactive({
   // eslint-disable-next-line no-unused-vars
   patchData(json) {
     if (!this.is_connected) {
-      // Don't patch if we haven't received an initial status!
+      // Don't patch if we haven't received an initial status! Mixyard: a patch can overtake that
+      // status and be newer than it, so it is applied once the status is here.
+      this.earlyPatches.push(json)
       return;
     }
 
