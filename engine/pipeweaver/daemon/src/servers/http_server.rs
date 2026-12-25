@@ -24,7 +24,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::sync::broadcast::Sender as BroadcastSender;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::{Receiver, Sender as BroadcastSender};
 use tokio::sync::oneshot::Sender;
 use tokio::sync::{RwLock, mpsc, watch};
 use ulid::Ulid;
@@ -202,7 +203,15 @@ async fn websocket(
 
                 Ok(()) = status_wanted.changed() => {}
 
-                Ok(patch) = broadcast_rx.recv(), if !status_wanted_now => {
+                patch = broadcast_rx.recv(), if !status_wanted_now => {
+                    // Mixyard: a client that missed a patch no longer has the state the next one
+                    // changes. The UI connects again and reads all of it.
+                    let Ok(patch) = patch else {
+                        break Some(CloseReason {
+                            code: CloseCode::Again,
+                            description: Some("Too slow for the changes".to_string()),
+                        });
+                    };
                     let message = WsResponse(WebsocketResponse {
                         id: u64::MAX,
                         data: DaemonResponse::Patch(patch.data),
@@ -350,7 +359,10 @@ async fn websocket_meter(
                     }
                 }
 
-                Ok(event) = meter_rx.recv() => {
+                event = next_event(&mut meter_rx) => {
+                    let Some(event) = event else {
+                        break None;
+                    };
                     if let Err(e) = send_message(&event, &mut session).await {
                         break e;
                     }
@@ -469,6 +481,19 @@ async fn answer(
     send_message(&WsResponse(WebsocketResponse { id, data }), session).await
 }
 
+/// Mixyard: the next event, past those that came too fast for this receiver; none once there are
+/// no more. `Ok(event) = receiver.recv()` in a `select!` would wait for its other branches after
+/// missing one: a meter that stands still for good.
+pub(crate) async fn next_event<T: Clone>(receiver: &mut Receiver<T>) -> Option<T> {
+    loop {
+        match receiver.recv().await {
+            Ok(event) => return Some(event),
+            Err(RecvError::Lagged(missed)) => debug!("Missed {missed} event(s)"),
+            Err(RecvError::Closed) => return None,
+        }
+    }
+}
+
 /// Serialises a serialisable into a JSON mess, and send to websocket
 async fn send_message<T>(value: &T, session: &mut Session) -> Result<(), Option<CloseReason>>
 where
@@ -521,5 +546,22 @@ async fn get_status(app_data: Data<RwLock<AppData>>) -> Result<DaemonStatus> {
     match result {
         DaemonResponse::Status(status) => Ok(status),
         _ => Err(anyhow!("Unexpected Daemon Status Result: {:?}", result)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn events_go_on_after_missed_ones() {
+        let (sender, mut receiver) = tokio::sync::broadcast::channel(2);
+        for n in 0..5 {
+            sender.send(n).unwrap();
+        }
+        assert_eq!(next_event(&mut receiver).await, Some(3));
+        assert_eq!(next_event(&mut receiver).await, Some(4));
+        drop(sender);
+        assert_eq!(next_event(&mut receiver).await, None);
     }
 }
