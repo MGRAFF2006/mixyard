@@ -271,6 +271,11 @@ impl PipewireManager {
             let _ = sender.send(false);
             return Ok(());
         }
+        if store.link_is_cut(&source, &dest) {
+            warn!("Not linking {source:?} to {dest:?}: the device is being revoked or disarmed");
+            let _ = sender.send(false);
+            return Ok(());
+        }
         let parent_id = store.create_link(&self.core, source, dest, sender, listener_store)?;
         store.pending_link_expect_serials(parent_id, serials);
         Ok(())
@@ -501,6 +506,12 @@ pub fn run_pw_main_loop(
             }
             // For the message loop only.
             PipewireInternalMessage::Ended => {}
+            PipewireInternalMessage::CutDevice(cut, node, side) => {
+                (manager.borrow().store.borrow_mut()).device_cut(cut, node, side);
+            }
+            PipewireInternalMessage::EndDeviceCut(cut) => {
+                (manager.borrow().store.borrow_mut()).device_cut_end(cut);
+            }
             PipewireInternalMessage::CreateDeviceNode(props, result) => {
                 let _ = result.send(manager.borrow_mut().create_node(props));
             }

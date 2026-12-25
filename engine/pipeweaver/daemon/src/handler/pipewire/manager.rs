@@ -9,7 +9,7 @@ use crate::handler::pipewire::components::matrix::{MatrixManagement, MatrixState
 use crate::handler::pipewire::components::mute::MuteManager;
 pub(crate) use crate::handler::pipewire::components::mute::OwnedDeviceMutes;
 use crate::handler::pipewire::components::physical::PhysicalDevices;
-use crate::handler::pipewire::components::session::{Grants, SessionGrants};
+use crate::handler::pipewire::components::session::{Grants, SessionGrants, device_cuts_through};
 use crate::handler::pipewire::components::volume::VolumeManager;
 use crate::handler::pipewire::ipc::IPCHandler;
 use crate::handler::primary_worker::WorkerMessage::{ManagerStopped, TransientChange};
@@ -350,7 +350,10 @@ impl PipewireManager {
         // and the shutdown deadline would otherwise wait behind them.
         let pipewire = task::block_in_place(|| PipewireRunner::new(send.clone()));
         self.pipewire = match pipewire {
-            Ok(pipewire) => Some(pipewire),
+            Ok(pipewire) => {
+                device_cuts_through(pipewire.device_cutter());
+                Some(pipewire)
+            }
             Err(e) => {
                 error!("Error Connecting to Pipewire: {}", e);
 

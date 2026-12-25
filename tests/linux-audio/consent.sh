@@ -370,6 +370,44 @@ consent_cases() {
   check "the disarmed output was not linked again" pwh_ok a-race links --to ci_hw_sink --expect-count 0
   check "ci_hw_sink gets exact silence" c_silent ci_hw_sink a-race
 
+  # Neither waits for a command before it (#160, #164): PipeWire never answers for the link into
+  # ci_hw_stuck, which holds the arm of it for 5 s.
+  pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=ci_hw_stuck
+    node.description=ci_hw_stuck media.class=Audio/Sink audio.position=[FL FR] object.linger=true }" > /dev/null
+  wait_node ci_hw_stuck > /dev/null || fail "ci_hw_stuck did not appear"
+  c_listed Target ci_hw_stuck || fail "the daemon did not list ci_hw_stuck"
+  cli node create physical-target Cstuck
+  cli node edit Cstuck attach-physical-node "$(pw_id ci_hw_stuck)"
+  cli arm ci_hw_sink
+  cli consent grant ci_hw_source
+  sleep 0.5
+  check "ci_hw_sink and ci_hw_source are linked before the stuck arm" c_both_linked
+  local stuck revoke disarm
+  "$BIN/mixyard-client" arm ci_hw_stuck > "$CASE_OUT/a-stuck.log" 2>&1 &
+  stuck=$!
+  sleep 0.5
+  C_T0=$(date +%s%3N)
+  "$BIN/mixyard-client" disarm ci_hw_sink > "$CASE_OUT/a-stuck-disarm.log" 2>&1 &
+  disarm=$!
+  "$BIN/mixyard-client" consent revoke ci_hw_source > "$CASE_OUT/a-stuck-revoke.log" 2>&1 &
+  revoke=$!
+  check "a disarm unlinks ci_hw_sink within ${C_DEADLINE_MS} ms, though another arm is stuck" c_unlinked_within "" ci_hw_sink
+  check "and a revoke ci_hw_source" c_unlinked_within ci_hw_source ""
+  check "while that arm still waits" kill -0 "$stuck"
+  expect_fail "the stuck arm fails" wait "$stuck"
+  check "the disarm and the revoke are then handled" wait "$disarm" "$revoke"
+  check "status: ci_hw_sink is disarmed" c_device_flag Target ci_hw_sink armed false
+  sleep 1
+  check "neither device was linked again" pwh_ok a-stuck-after links --to ci_hw_sink --expect-count 0
+  check "nor the microphone" pwh_ok a-stuck-after-mic links --from ci_hw_source --expect-count 0
+  cli arm ci_hw_sink
+  sleep 0.5
+  check "a later arm links ci_hw_sink again" pwh_ok a-stuck-again links --to ci_hw_sink --from-owned --min-count 2
+  cli consent grant ci_hw_source
+  cli disarm ci_hw_sink
+  cli node edit Cstuck remove
+  pw-cli destroy "$(pw_id ci_hw_stuck)" > /dev/null
+
   # An output that comes back is a new device: it is disarmed.
   pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=ci_hw_out2
     node.description=\"CI Hardware Output 2\" media.class=Audio/Sink audio.position=[FL FR] object.linger=true }" > /dev/null

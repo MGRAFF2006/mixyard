@@ -13,6 +13,7 @@ use log::{info, trace, warn};
 use oneshot::TryRecvError;
 use pipeweaver_shared::{FilterProperty, FilterValue, ForeignLinkReport};
 use std::fmt::Debug;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::thread::{JoinHandle, sleep};
@@ -137,6 +138,9 @@ pub enum PipewireInternalMessage {
 
     DestroyUnmanagedLinks(u32, oneshot::Sender<Result<()>>),
     Quit(bool, oneshot::Sender<Result<()>>),
+    /// A [`DeviceCut`] of this id begins, on this node, or ends.
+    CutDevice(u64, u32, CutSide),
+    EndDeviceCut(u64),
     /// The PipeWire thread has ended (see [`Ended`]).
     Ended,
 }
@@ -149,6 +153,45 @@ struct Ended(Sender);
 impl Drop for Ended {
     fn drop(&mut self) {
         let _ = self.0.send(PipewireInternalMessage::Ended);
+    }
+}
+
+/// Mixyard: which links of a real device a [`DeviceCut`] takes away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CutSide {
+    /// What Mixyard captures from it.
+    Capture,
+    /// What Mixyard plays into it.
+    Playback,
+}
+
+/// Mixyard: cuts real devices off without waiting for anything (see `store/cuts.rs`).
+#[derive(Clone)]
+pub struct DeviceCutter(Sender);
+
+impl DeviceCutter {
+    /// Removes the device's links on this side; none is made again until the cut is dropped.
+    pub fn cut(&self, node: u32, side: CutSide) -> DeviceCut {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        // An engine that has stopped has no links either.
+        let _ = (self.0).send(PipewireInternalMessage::CutDevice(id, node, side));
+        DeviceCut {
+            id,
+            sender: self.0.clone(),
+        }
+    }
+}
+
+/// Mixyard: a device stays cut off while this lives.
+pub struct DeviceCut {
+    id: u64,
+    sender: Sender,
+}
+
+impl Drop for DeviceCut {
+    fn drop(&mut self) {
+        let _ = (self.sender).send(PipewireInternalMessage::EndDeviceCut(self.id));
     }
 }
 
@@ -250,6 +293,11 @@ impl PipewireRunner {
             messaging_thread: Some(message_handle),
             message_sender: tx,
         })
+    }
+
+    /// Mixyard: a handle that cuts devices off from any thread.
+    pub fn device_cutter(&self) -> DeviceCutter {
+        DeviceCutter(self.message_sender.clone())
     }
 
     pub fn send_message(&self, message: PipewireMessage) -> Result<()> {

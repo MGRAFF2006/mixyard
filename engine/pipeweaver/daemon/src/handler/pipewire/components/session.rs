@@ -16,6 +16,9 @@
 //! Every link to or from a real device is created by [`SessionGrants::capture_link`] and
 //! [`SessionGrants::playback_link`], and refused once more where links are made
 //! (`links.rs`), so link recovery cannot bring one back without a grant either.
+//!
+//! A revoke or a disarm also cuts the device off in the PipeWire thread as soon as the daemon
+//! gets it ([`device_cut_ahead`]), so a command that waits for PipeWire does not hold it up.
 
 use crate::handler::pipewire::components::filters::FilterManagement;
 use crate::handler::pipewire::components::links::LinkManagement;
@@ -25,11 +28,12 @@ use crate::handler::pipewire::components::physical::PhysicalDevices;
 use crate::handler::pipewire::manager::PipewireManager;
 use anyhow::{Result, anyhow, bail};
 use log::{debug, info, warn};
-use pipeweaver_ipc::commands::AttachmentState;
-use pipeweaver_pipewire::{DeviceNode, LinkType, MediaClass};
+use pipeweaver_ipc::commands::{APICommand, AttachmentState};
+use pipeweaver_pipewire::{CutSide, DeviceCut, DeviceCutter, DeviceNode, LinkType, MediaClass};
 use pipeweaver_profile::PhysicalDeviceDescriptor;
 use pipeweaver_shared::{DeviceType, NodeType};
 use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use ulid::Ulid;
 
@@ -115,6 +119,26 @@ impl Grants {
         self.capture.retain(|identity| identity.serial != serial);
         self.playback.retain(|identity| identity.serial != serial);
     }
+}
+
+/// Cuts devices off in the engine running now. There is one engine per daemon.
+static CUTTER: Mutex<Option<DeviceCutter>> = Mutex::new(None);
+
+pub(crate) fn device_cuts_through(cutter: DeviceCutter) {
+    *CUTTER.lock().unwrap_or_else(PoisonError::into_inner) = Some(cutter);
+}
+
+/// If `command` revokes consent or disarms, takes the device's audio away at once, before the
+/// command waits its turn. Hold the cut until the command was handled: until then the grant is
+/// still there, and a command before it may link the device.
+pub(crate) fn device_cut_ahead(command: &APICommand) -> Option<DeviceCut> {
+    let (node, side) = match command {
+        APICommand::SetMicConsent(node, _, _, false) => (*node, CutSide::Capture),
+        APICommand::SetOutputArmed(node, _, _, false) => (*node, CutSide::Playback),
+        _ => return None,
+    };
+    let cutter = CUTTER.lock().unwrap_or_else(PoisonError::into_inner);
+    cutter.as_ref().map(|cutter| cutter.cut(node, side))
 }
 
 fn lists(attached: &[PhysicalDeviceDescriptor], name: &Option<String>) -> bool {
