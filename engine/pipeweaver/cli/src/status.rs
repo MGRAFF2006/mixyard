@@ -222,11 +222,21 @@ pub fn report(desired: Option<&Desired>, status: &DaemonStatus) -> Report {
         }
     }
 
+    // The daemon does not use a device whose name another one has too.
+    let is_ambiguous = |name: &str| {
+        [DeviceType::Source, DeviceType::Target]
+            .iter()
+            .any(|&side| {
+                let devices = audio.devices[side].iter();
+                devices.filter(|d| d.name.as_deref() == Some(name)).count() > 1
+            })
+    };
     // A desired device that was attached and then went away keeps its attachment (it
     // comes back on its own), so no step fixes it either: it is blocked too.
     for d in &devices {
         let reason = match d.state {
             DeviceState::Missing => "missing-device",
+            DeviceState::Unusable if is_ambiguous(&d.device) => "ambiguous-device",
             DeviceState::Unusable => "unusable-device",
             _ => continue,
         };
@@ -490,6 +500,11 @@ mod tests {
         let unusable = report_for(AttachmentState::Unusable);
         assert_eq!(unusable.blocked[0].reason, "unusable-device");
         assert!(!unusable.audio_applied);
+        let mut twins = engine(AttachmentState::Unusable);
+        let microphone = twins.audio.devices[DeviceType::Source][0].clone();
+        twins.audio.devices[DeviceType::Source].push(microphone);
+        let twins = super::report(Some(&desired()), &twins);
+        assert_eq!(twins.blocked[0].reason, "ambiguous-device");
     }
 
     #[test]
