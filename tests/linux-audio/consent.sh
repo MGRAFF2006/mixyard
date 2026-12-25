@@ -549,3 +549,55 @@ print(next(n["id"] for n in json.load(sys.stdin)["nodes"] if str(n["id"]) != sys
   c_misdirected virtual-target Cvdecoy
   for sink in ci_hw_decoy ci_hw_victim; do pw-cli destroy "$(pw_id "$sink")" > /dev/null; done
 }
+
+# own_clock_case: a microphone whose clock runs slower than the graph Mixyard plays in, on a driver
+# and cycle length of its own (#170). PipeWire runs its driver at RATE - 20 Hz, 417 ppm off at
+# 48 kHz, which is more than real devices are; without correction the capture bridge runs dry every
+# 13 s.
+own_clock_case() {
+  note "== 21. a microphone on a slower clock of its own plays on without a gap or a jump (#170)"
+  local rate=$((RATE - 20)) seconds=40 mic
+  pw-metadata -n settings 0 clock.force-quantum 0 > /dev/null
+  pw-metadata -n settings 0 clock.min-quantum 256 > /dev/null
+  pw-metadata -n settings 0 clock.allowed-rates "[ $RATE $rate ]" > /dev/null
+  pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=ci_slow_clock
+    media.class=Audio/Sink node.group=ci.slow priority.driver=1 priority.session=1 node.force-rate=$rate
+    node.force-quantum=256 node.always-process=true audio.position=[FL FR] object.linger=true }" > /dev/null
+  pwh tone "$CASE_OUT/tone-slow.wav" --tone "1000=$AMP" --seconds $((seconds + 40)) --rate "$RATE" > /dev/null
+  pw-cat --playback --target 0 -P '{ node.name=ci_slow_mic node.description=ci_slow_mic
+    media.class=Audio/Source node.group=ci.slow priority.session=1 }' "$CASE_OUT/tone-slow.wav" > /dev/null &
+  mic=$!
+  wait_node ci_slow_mic > /dev/null || fail "ci_slow_mic did not appear"
+  c_listed Source ci_slow_mic || fail "the daemon did not list ci_slow_mic"
+  cli node create physical-source Smic
+  cli node create virtual-target Stap
+  cli node create physical-target Sout # keeps Mixyard on ci_hw_sink's clock
+  wait_node mixyard_stap > /dev/null || fail "mixyard_stap did not appear"
+  cli mix add-send Smic Stap 0
+  cli node edit Sout attach-physical-node "$(pw_id ci_hw_sink)"
+  cli arm ci_hw_sink
+  cli node edit Smic attach-physical-node "$(pw_id ci_slow_mic)"
+  cli consent grant ci_slow_mic
+  sleep 1
+  record_start mixyard_stap "$CASE_OUT/slow-mic.wav" --monitor
+  sleep 2
+  pw-top -b -n 2 > "$CASE_OUT/slow-mic-top.txt" || true
+  check "the microphone runs on its own clock" \
+    grep -Eq "^R +[0-9]+ +256 +$rate .* ci_slow_clock\$" "$CASE_OUT/slow-mic-top.txt"
+  record_stop $((seconds * RATE))
+  check "its tone goes on for $seconds s without a gap or a jump" pwh_ok slow-mic steady \
+    --captured "$CASE_OUT/slow-mic.wav" --freq 1000 --amplitude "$AMP" --min-seconds $((seconds - 2))
+  pwh_ok slow-mic-skip-wav mutate --captured "$CASE_OUT/slow-mic.wav" --out "$CASE_OUT/slow-mic-skip.wav" \
+    --frame $((seconds * RATE / 2)) --frames 1 --skip
+  expect_fail "steady detects one skipped sample" pwh_quiet negative-steady steady \
+    --captured "$CASE_OUT/slow-mic-skip.wav" --freq 1000 --amplitude "$AMP" --min-seconds $((seconds - 2))
+  local strip
+  for strip in Smic Stap Sout; do cli node edit "$strip" remove; done
+  cli disarm ci_hw_sink
+  kill "$mic" 2> /dev/null || true
+  wait "$mic" 2> /dev/null || true
+  pw-cli destroy "$(pw_id ci_slow_clock)" > /dev/null
+  pw-metadata -n settings 0 clock.allowed-rates "[ $RATE ]" > /dev/null
+  pw-metadata -n settings 0 clock.min-quantum "${MIXYARD_PW_QUANTUM:-32}" > /dev/null
+  pw-metadata -n settings 0 clock.force-quantum "${MIXYARD_PW_QUANTUM:-0}" > /dev/null
+}
