@@ -8,7 +8,7 @@
 //! change only it, so `status` shows them as differences and the next `apply`
 //! replaces them.
 
-use crate::daemon::{Engine, Unavailable};
+use crate::daemon::{DaemonProcess, Engine, Unavailable};
 use crate::mapping::{self, Desired, db_to_gain};
 use crate::offline::{CliError, read_json, write_json};
 use crate::reconcile::{self, Step};
@@ -20,7 +20,7 @@ use pipeweaver_profile::{MAX_SEND_DB, MIN_SEND_DB};
 use pipeweaver_shared::DeviceType;
 use serde_json::json;
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -543,7 +543,8 @@ fn mute(args: &[OsString], muted: bool, output: &mut impl Write) -> Result<(), C
     }
 }
 
-/// `stop`: ask the daemon to stop and wait until its socket is gone.
+/// `stop`: ask the daemon to stop and wait until its process has ended, so that its devices are
+/// gone and another daemon can start.
 fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     if !args.is_empty() {
         return Err(usage());
@@ -559,19 +560,38 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         }
         Err(e) => return Err(not_reachable(e)),
     };
-    if let Err(message) = engine.stop().map_err(transport)? {
-        return Err(rejected(format!("The daemon refused to stop: {message}")));
-    }
     let socket = engine.socket.clone();
+    let process = DaemonProcess::listening_on(&socket);
+    // The daemon may close the connection as it stops: an error counts only if it stays. A
+    // PipeWire manager that goes down right then closes it too, with the request unread; a new
+    // connection takes it then (#180), and a daemon that is stopping no longer listens.
+    let mut asked = engine.stop();
+    if asked.is_err()
+        && let Ok(mut engine) = Engine::connect()
+    {
+        asked = engine.stop();
+    }
+    let unanswered = match asked {
+        Ok(Ok(())) => String::new(),
+        Ok(Err(message)) => {
+            return Err(rejected(format!("The daemon refused to stop: {message}")));
+        }
+        Err(e) => format!(" (its answer: {e:#})"),
+    };
     drop(engine);
+    // Without a process to watch, the socket is the only sign.
+    let stopped = || match &process {
+        Some(process) => process.ended(),
+        None => (socket.symlink_metadata()).is_err_and(|e| e.kind() == ErrorKind::NotFound),
+    };
     let started = Instant::now();
-    while socket.exists() {
+    while !stopped() {
         if started.elapsed() > STOP_WAIT {
             return Err(CliError::new(
                 "stop-timeout",
                 format!(
-                    "The daemon was asked to stop, but its socket {} is still there after \
-                     {STOP_WAIT:?}: it did not stop, or did not take the request",
+                    "The daemon at {} was asked to stop, but still runs after {STOP_WAIT:?}: it \
+                     did not stop, or did not take the request{unanswered}",
                     socket.display()
                 ),
                 4,

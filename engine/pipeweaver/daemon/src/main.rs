@@ -25,6 +25,7 @@ use simplelog::{
 };
 use std::env;
 use std::fs::create_dir_all;
+use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{RwLock, broadcast, mpsc, oneshot, watch};
@@ -183,8 +184,8 @@ async fn main() -> Result<()> {
         global_settings.clone(),
     ));
 
-    // Mixyard: SIGTERM is handled from here on, also while the foreground start below waits
-    // for the engine.
+    // Mixyard: SIGTERM and SIGHUP are handled from here on, also while the foreground start below
+    // waits for the engine.
     let runtime = task::spawn(spawn_runtime(shutdown.clone()));
 
     if !args.background {
@@ -247,6 +248,7 @@ const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(35);
 fn exit_failed(e: anyhow::Error) -> ! {
     error!("{:#}", e);
     log::logger().flush();
-    eprintln!("Error: {:?}", e);
+    // Not eprintln!, which panics when the terminal is gone.
+    let _ = writeln!(std::io::stderr(), "Error: {:?}", e);
     std::process::exit(1)
 }

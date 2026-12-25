@@ -14,13 +14,18 @@ engine gains that are exact Float32 products compare bit for bit.
 """
 import argparse
 import array
+import fcntl
 import json
 import math
 import os
+import pty
 import re
+import select
+import signal
 import struct
 import subprocess
 import sys
+import termios
 import time
 
 PERIOD = 32768
@@ -1459,6 +1464,32 @@ def cmd_rt_audit(args):
     return out(res, "error" not in res)
 
 
+def cmd_terminal(args):
+    """Runs a command in a terminal of its own, output to --log, until SIGUSR1 closes the
+    terminal as a user closing its window does. The exit status is the command's (128 + N if
+    signal N killed it)."""
+    master, slave = pty.openpty()
+
+    def terminal():
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+    closing = []
+    signal.signal(signal.SIGUSR1, lambda *_: closing.append(True))
+    child = subprocess.Popen(args.command, stdin=slave, stdout=slave, stderr=slave, preexec_fn=terminal)
+    os.close(slave)
+    with open(args.log, "wb", buffering=0) as log:
+        while not closing and child.poll() is None:
+            if select.select([master], [], [], 0.1)[0]:
+                try:
+                    log.write(os.read(master, 65536))
+                except OSError:
+                    break
+    os.close(master)
+    status = child.wait()
+    return 128 - status if status < 0 else status
+
+
 def cmd_ulid(args):
     """A new ULID (48-bit ms time, 80 random bits, Crockford base32)."""
     alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -1806,6 +1837,11 @@ def main():
     p = sub.add_parser("stream", help="endless raw Float32 stereo signal on stdout")
     p.add_argument("--signal", choices=sorted(SIGNALS), default="mic")
     p.set_defaults(fn=cmd_stream)
+
+    p = sub.add_parser("terminal", help="run a command in a terminal that SIGUSR1 closes")
+    p.add_argument("--log", required=True)
+    p.add_argument("command", nargs="+")
+    p.set_defaults(fn=cmd_terminal)
 
     p = sub.add_parser("compare", help="captured == expected * gain, contiguous and exact")
     p.add_argument("--expected", required=True)

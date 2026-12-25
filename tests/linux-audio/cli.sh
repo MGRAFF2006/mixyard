@@ -222,6 +222,10 @@ EOF
   check "status reports the engine down during a reset" test -n "$manager_down"
   cp "/proc/$DAEMON_PID/maps" "$DAEMON_MAPS" 2> /dev/null || true # for rt_audit_check below
   my_ok stop stop
+  # #180: stop answers only once the daemon's process has ended (an unreaped child is a zombie),
+  # so that `mixyard stop && mixyard-daemon` starts a new one on a clean graph.
+  check "mixyard stop returned after the daemon's process ended" \
+    sh -c '! grep -q "^State:[[:space:]]*[^Z[:space:]]" "/proc/$1/status" 2> /dev/null' _ "$DAEMON_PID"
   check "mixyard stop reports the daemon stopped" my_expect stop wasRunning=true stopped=true
   local _ stop_rc=0
   for _ in $(seq 100); do kill -0 "$DAEMON_PID" 2> /dev/null || break; sleep 0.1; done

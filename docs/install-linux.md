@@ -94,8 +94,7 @@ and confirms that a PipeWire session with WirePlumber answers. It prints
 
 Choose one:
 
-**In a terminal** (Ctrl-C stops it; closing the terminal kills it without
-cleaning up, so stop it first):
+**In a terminal** (Ctrl-C or closing the terminal stops it):
 
 ```sh
 scripts/preview.sh run
@@ -303,7 +302,8 @@ if the default looks wrong.
 
 ## Stop and uninstall
 
-- **Stop** the daemon: Ctrl-C in its terminal, or `mixyard stop`. With the
+- **Stop** the daemon: Ctrl-C in its terminal, closing that terminal, or
+  `mixyard stop`. With the
   service: `systemctl --user stop mixyard-daemon` (it starts again with your
   next session; `systemctl --user disable mixyard-daemon` stops that).
   Stopping removes every device and link Mixyard created; applications that
