@@ -30,6 +30,14 @@ export default {
         .join(", ");
     },
 
+    // The focus is on the button of the deleted mix, or nowhere if its row has gone already.
+    keepFocus(deleted) {
+      const focused = document.activeElement;
+      if (focused === document.body || focused.closest("tr")?.dataset.mix === deleted) {
+        this.$refs.newMix.focus();
+      }
+    },
+
     getColour(source, opacity = 0.1) {
       const colour = get_device_by_id(source.id).description.colour;
       return `rgba(${colour.red}, ${colour.green}, ${colour.blue}, ${opacity})`;
@@ -58,7 +66,7 @@ export default {
       </tr>
       </thead>
       <tbody>
-      <tr v-for="mix of getMixes()" :key="mix.id">
+      <tr v-for="mix of getMixes()" :key="mix.id" :data-mix="mix.id">
         <th class="mix" scope="row">
           <div class="heading">
             <span class="name">{{ mix.name }}</span>
@@ -84,8 +92,7 @@ export default {
       <font-awesome-icon :icon="['fas', 'plus']"/>
       New mix
     </button>
-    <!-- The button that opened the dialog goes with its row. -->
-    <MixDialogs ref="dialogs" @deleted="$refs.newMix.focus()"/>
+    <MixDialogs ref="dialogs" @deleted="keepFocus"/>
   </div>
 </template>
 
