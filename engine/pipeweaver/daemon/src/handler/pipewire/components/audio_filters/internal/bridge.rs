@@ -105,6 +105,9 @@ const TAPS: usize = 32;
 const LOOKAHEAD: usize = TAPS / 2 + 1;
 // How long the reserve is watched before each decision, in frames: about a second.
 const WINDOW: usize = 48000;
+// Samples kept besides, for a cycle that comes late (2.7 ms) and because a decision is only made
+// once in a window, in which correction and drift move the reserve by 60 samples.
+const SLACK: usize = 128;
 
 /// For each step of 1/[`PHASES`] between two samples, the filter's weights: a sinc under a Kaiser
 /// window.
@@ -153,8 +156,7 @@ impl Margin {
     }
 
     /// Which way to correct from here on, once the window is over: 1 reads faster, -1 slower.
-    /// `step` is the way so far.
-    fn record(&mut self, left: usize, step: isize) -> Option<isize> {
+    fn record(&mut self, left: usize) -> Option<isize> {
         let (capture, playback) = self.cycles;
         self.lowest = self.lowest.min(left);
         self.frames += playback;
@@ -163,13 +165,13 @@ impl Margin {
         }
         // As the cycles fall ever differently against each other, the reserve moves in steps of
         // the shorter one: with cycles of one length it stays the same for minutes, then changes
-        // by a whole cycle at once. So one step more must always be left, and room for a cycle
-        // that comes late.
+        // by a whole cycle at once. So one step more must always be left.
         let shorter = capture.min(playback);
-        let low = shorter.max(capture.max(playback) / 8);
+        let low = shorter + SLACK;
+        let high = low + shorter.max(SLACK);
         let step = if self.lowest < low {
             -1
-        } else if self.lowest >= low + shorter || (step > 0 && self.lowest > low) {
+        } else if self.lowest >= high {
             1
         } else {
             0
@@ -272,7 +274,7 @@ impl BridgePlaybackFilter {
         // Twice the reserve is more than the two sides' cycles leave by themselves. More is what
         // the capture side pushed before these outputs were linked, or what a much shorter cycle
         // leaves over; it is dropped down to the reserve rather than kept as latency.
-        let backlog = if available > 2 * reserve {
+        let backlog = if available > 2 * (reserve + SLACK) {
             available - reserve
         } else {
             0
@@ -289,7 +291,7 @@ impl BridgePlaybackFilter {
             self.margin.restart((capture, frames));
         } else if self.margin.cycles != (capture, frames) || backlog > 0 {
             self.margin.restart((capture, frames));
-        } else if let Some(step) = self.margin.record(available - ready, self.step) {
+        } else if let Some(step) = self.margin.record(available - ready) {
             self.step = step;
         }
         (backlog, ready)
@@ -660,7 +662,10 @@ mod tests {
                 (before, last) = (last, sample);
             }
             let held = bench.playback.consumers[0].available();
-            assert!(held <= 2 * (capture + playback), "{case}: {held} held");
+            assert!(
+                held <= 2 * (capture + playback + SLACK),
+                "{case}: {held} held"
+            );
         }
     }
 
