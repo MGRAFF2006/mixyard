@@ -87,8 +87,9 @@ first, so only a lock another thread holds counts); and condition waits. It
 logs each such call made on a thread PipeWire names `data-loop`
 (`pw-data-loop` on 1.0, `data-loop.N` later) once its loop runs (PipeWire's
 `module-rt` has a new thread take a held lock before that), with a backtrace for a
-thread's first 200. Once a second it logs that each data thread is alive, so
-a check fails if it saw no data thread at all. It counts everything on the
+thread's first 200. One wait is counted apart and does not fail a check: that
+for the lock PipeWire's own event loop has from 1.6 on. Once a second it logs that each data thread is alive, so
+a check fails if it saw no data thread at all. It counts everything else on the
 thread, PipeWire's own work included. Each daemon gets a fresh log, and a
 check accepts only that daemon's process in it.
 
