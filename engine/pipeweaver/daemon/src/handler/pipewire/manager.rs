@@ -214,10 +214,15 @@ impl PipewireManager {
         panic!("Attempted to Get Pipewire before starting");
     }
 
+    fn profile_revision(&mut self) -> u64 {
+        let unwired = self.matrix.unwired(&self.profile);
+        (self.revision).of(&self.profile, &self.node_list, unwired)
+    }
+
     async fn get_audio_config(&mut self) -> AudioConfiguration {
         AudioConfiguration {
             profile: self.profile.clone(),
-            profile_revision: self.revision.of(&self.profile, &self.node_list),
+            profile_revision: self.profile_revision(),
             filter_config: self.filter_config.clone(),
             devices: {
                 let mut devices = self.node_list.clone();
@@ -473,7 +478,7 @@ impl PipewireManager {
                         ManagerMessage::ExecuteAt(revision, command, tx) => {
                             // Nothing else changes the profile between this look, the command
                             // and the revision after it: this loop takes the changes one by one.
-                            if self.revision.of(&self.profile, &self.node_list) != revision {
+                            if self.profile_revision() != revision {
                                 let _ = tx.send(None);
                                 continue;
                             }
@@ -485,7 +490,7 @@ impl PipewireManager {
                                 break;
                             };
                             let response = result.unwrap_or_else(|e| PWCommandResponse::Err(e.to_string()));
-                            let after = self.revision.of(&self.profile, &self.node_list);
+                            let after = self.profile_revision();
                             let _ = tx.send(Some((after, response)));
                         }
                         ManagerMessage::GetAudioConfiguration(tx) => {
