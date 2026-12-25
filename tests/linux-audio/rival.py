@@ -34,8 +34,9 @@ def change(command):
 todo = {"overtake", "undo"} if mode == "undo" else {"overtake"}
 os.umask(0o177)
 listener = socket.socket(socket.AF_UNIX)
-listener.bind(path)
+listener.bind(path + ".new")
 listener.listen()
+os.rename(path + ".new", path)  # whoever sees it can connect
 while True:
     client, _ = listener.accept()
     with client, socket.socket(socket.AF_UNIX) as daemon:
