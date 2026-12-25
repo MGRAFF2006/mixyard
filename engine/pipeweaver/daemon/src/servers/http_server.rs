@@ -1,5 +1,6 @@
 use crate::APP_NAME;
 use crate::handler::packet::{Messenger, handle_packet};
+use crate::handler::pipewire::components::session::device_cut_ahead;
 use crate::servers::http_guard::loopback_guard;
 use actix_cors::Cors;
 use actix_web::dev::ServerHandle;
@@ -19,17 +20,21 @@ use pipeweaver_ipc::commands::{
     DaemonCommand, DaemonRequest, DaemonResponse, DaemonStatus, HttpSettings, WebsocketRequest,
     WebsocketResponse,
 };
+use pipeweaver_pipewire::DeviceCut;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::broadcast::Sender as BroadcastSender;
 use tokio::sync::oneshot::Sender;
-use tokio::sync::{RwLock, watch};
+use tokio::sync::{RwLock, mpsc, watch};
 use ulid::Ulid;
 
 const WEB_CONTENT: Dir = include_dir!("./daemon/web-content/");
 type ClientCounter = Arc<AtomicUsize>;
+
+/// Mixyard: how many requests of one WebSocket may wait for their reply.
+const MAX_REQUESTS: usize = 1024;
 
 /// Mixyard: requests only the user who runs the daemon may send, over its private socket
 /// (any local user can reach the HTTP API).
@@ -154,9 +159,32 @@ async fn websocket(
     let mut broadcast_rx = data.broadcast_tx.subscribe();
     let mut manager_alive = data.manager_alive.clone();
 
+    // Mixyard: requests are handled one after the other, in a task of their own, so that the loop
+    // below goes on reading while one waits. What was read is handled even if the client goes away.
+    let (requests, mut queue) =
+        mpsc::channel::<(WebsocketRequest, Option<DeviceCut>)>(MAX_REQUESTS);
+    let (status_due, mut status_wanted) = watch::channel(false);
+    let mut replies = session.clone();
+    actix_web::rt::spawn(async move {
+        while let Some((request, _cut)) = queue.recv().await {
+            let status = matches!(request.data, DaemonRequest::GetStatus);
+            if status {
+                let _ = status_due.send(true);
+            }
+            if let Err(reason) = answer(request, &usb_tx, &mut replies).await {
+                let _ = replies.clone().close(reason).await;
+            }
+            if status {
+                let _ = status_due.send(false);
+            }
+        }
+    });
+
     actix_web::rt::spawn(async move {
         let mut msg_stream = msg_stream.aggregate_continuations();
         let close_reason = loop {
+            // A status on its way comes before the patches that change it.
+            let status_wanted_now = *status_wanted.borrow_and_update();
             tokio::select! {
                 changed = manager_alive.changed() => {
                     if changed.is_ok() && !*manager_alive.borrow() {
@@ -167,7 +195,9 @@ async fn websocket(
                     }
                 }
 
-                Ok(patch) = broadcast_rx.recv() => {
+                Ok(()) = status_wanted.changed() => {}
+
+                Ok(patch) = broadcast_rx.recv(), if !status_wanted_now => {
                     let message = WsResponse(WebsocketResponse {
                         id: u64::MAX,
                         data: DaemonResponse::Patch(patch.data),
@@ -190,24 +220,17 @@ async fn websocket(
                         AggregatedMessage::Text(msg) => {
                             match serde_json::from_slice::<WebsocketRequest>(msg.as_ref()) {
                                 Ok(request) => {
-                                    if matches!(request.data, DaemonRequest::Pipewire(_)) {
-                                        // On its own, so that a command which waits (an arm whose
-                                        // link never comes) does not keep the revoke or disarm
-                                        // after it from being read (#160, #164). The commands
-                                        // still reach the worker in the order they came.
-                                        let messenger = usb_tx.clone();
-                                        let mut session = session.clone();
-                                        actix_web::rt::spawn(async move {
-                                            if let Err(reason) =
-                                                answer(request, &messenger, &mut session).await
-                                            {
-                                                let _ = session.close(reason).await;
-                                            }
+                                    // A revoke or disarm cuts its device off now, however long
+                                    // the requests before it take (#160, #164).
+                                    let cut = match &request.data {
+                                        DaemonRequest::Pipewire(command) => device_cut_ahead(command),
+                                        _ => None,
+                                    };
+                                    if requests.try_send((request, cut)).is_err() {
+                                        break Some(CloseReason {
+                                            code: CloseCode::Policy,
+                                            description: Some("Too many unanswered requests".to_string()),
                                         });
-                                    } else if let Err(e) =
-                                        answer(request, &usb_tx, &mut session).await
-                                    {
-                                        break e;
                                     }
                                 }
                                 Err(error) => {
