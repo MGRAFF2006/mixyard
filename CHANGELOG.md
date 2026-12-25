@@ -72,6 +72,9 @@ branch provides today.
 
 ### Changed
 
+- **The audio thread has real-time priority on PipeWire 1.0 to 1.2** (such as
+  Ubuntu 24.04), where the engine used to ask for PipeWire's client
+  configuration without it, so its audio ran at normal priority.
 - **Microphone mute sync in the Linux engine** follows the matrix: with
   "sync with device" on, the microphone hardware is muted when every source it
   feeds is silent in every mix (all sends muted, at −90 dB or absent), once

@@ -401,9 +401,12 @@ the service `journalctl --user -u mixyard-daemon`.
   13 with PipeWire 1.4, plus this guide's walk-through on disposable cloud
   machines). Nobody has used it with real hardware, Bluetooth or USB devices,
   or listened to it.
-- **Dropouts.** Parts of the audio path are not real-time safe yet, so
-  dropouts (short gaps or clicks) can happen, especially under load; the
-  automated suite occasionally shows one. Do not rely on it for a live show.
+- **Dropouts.** Dropouts (short gaps or clicks) can still happen, especially
+  under load; the automated suite occasionally shows one. Do not rely on it
+  for a live show. The audio thread needs real-time priority: PipeWire asks
+  RTKit for it, or uses your `rtprio` limit. To check, run
+  `ps -L -o cls,rtprio,comm -C mixyard-daemon | grep data-loop`: `FF` or `RR`
+  is right, `TS` means the thread runs at normal priority.
 - **No latency claim.** Mixyard adds no buffering of its own in tests, but
   it has not been measured on real devices or under load.
 - **Linux only.** Windows and macOS have no audio engine yet.

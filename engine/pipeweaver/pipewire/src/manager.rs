@@ -427,7 +427,12 @@ pub fn run_pw_main_loop(
             .expect("OneShot Channel is broken!");
         return PipewireStop::Unclean;
     };
-    let Ok(context) = context::ContextRc::new(&mainloop, None) else {
+    // Mixyard: the context runs every filter's process callback, the mix matrix included, on its
+    // data thread. PipeWire 1.0 to 1.2 give that thread real-time priority only with this client
+    // configuration, and leave it at normal priority with the default one, where any busy program
+    // makes the audio drop out. Newer versions treat it as another name for the default.
+    let realtime = properties!("config.name" => "client-rt.conf");
+    let Ok(context) = context::ContextRc::new(&mainloop, Some(realtime)) else {
         start_tx
             .send(Err(anyhow!("Unable to create Context")))
             .expect("OneShot Channel is broken!");
