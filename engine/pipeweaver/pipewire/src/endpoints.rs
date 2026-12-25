@@ -14,8 +14,8 @@
 //!   by a node-local id, while the registry reports the port's global id.
 //!
 //! A link of Mixyard's that touches a node outside Mixyard and joins none of the port links it
-//! may be is destroyed (see `store/endpoints.rs`). Links between Mixyard's own nodes are left to
-//! the matrix's own checks.
+//! may be is destroyed (see `store/endpoints.rs`). So is one between two of Mixyard's own nodes
+//! when all it may be is a link to a real device; the others are left to the matrix's own checks.
 
 /// One end of a port link Mixyard asked for.
 #[derive(Debug, Copy, Clone, PartialEq)]
@@ -72,9 +72,9 @@ pub(crate) fn joins(
 }
 
 /// Whether a link global of Mixyard's with these ends must be destroyed: it touches a node that
-/// is not Mixyard's, and it is none of `candidates`. The candidates are the port links it may
-/// be: the one PipeWire reported bound to this id, or, while no port link is known to be bound
-/// to it, every port link Mixyard requested and PipeWire has not bound yet.
+/// is not Mixyard's, or was meant to, and it is none of `candidates`. The candidates are the
+/// port links it may be: the one PipeWire reported bound to this id, or, while no port link is
+/// known to be bound to it, every port link Mixyard requested and PipeWire has not bound yet.
 pub(crate) fn misdirected(
     candidates: &[Wanted],
     actual: &ActualEnds,
@@ -82,7 +82,11 @@ pub(crate) fn misdirected(
     serial_of: impl Fn(u32) -> Option<u32>,
 ) -> bool {
     let outside = !is_mixyard(actual.output_node) || !is_mixyard(actual.input_node);
-    outside
+    // Else it may be a link between Mixyard's nodes that is not bound yet.
+    let meant_outside = !candidates.is_empty()
+        && (candidates.iter())
+            .all(|wanted| wanted.output.device.is_some() || wanted.input.device.is_some());
+    (outside || meant_outside)
         && !candidates
             .iter()
             .any(|wanted| joins(wanted, actual, &serial_of))
@@ -270,6 +274,21 @@ mod tests {
     fn an_unrequested_link_to_a_device_is_removed() {
         // No port link of Mixyard's is waiting for it, yet it carries Mixyard's audio outside.
         assert!(removed(&[], ends(FILTER, 171, SINK_B, SINK_B_FL)));
+    }
+
+    #[test]
+    fn a_device_link_that_landed_on_a_mixyard_node_is_removed() {
+        // The sink's freed port id passed to a strip's new node: the mix would reach whatever
+        // records that strip.
+        let actual = ends(FILTER, FILTER_OUT_GLOBAL, MATRIX, SINK_A_FL);
+        assert!(removed(&[playback()], actual));
+        assert!(removed(&[playback(), capture()], actual));
+        // It may be this link between Mixyard's nodes, which PipeWire has not bound yet.
+        let inside = Wanted {
+            output: mixyard_end(FILTER),
+            input: mixyard_end(MATRIX),
+        };
+        assert!(!removed(&[playback(), inside], actual));
     }
 
     #[test]
