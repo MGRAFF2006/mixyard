@@ -290,38 +290,33 @@ EOF
   cli mix delete Current
   my_ok after-run-at apply --store "$CLI_STORE" --reviewed
 
-  # While another program keeps changing the profile (a strip's colour, every 10 ms), `set` and
-  # `apply` plan again when it was faster, and still get their change in.
-  python3 -I - "$API/api/command" "$(node_id cli-a)" << 'EOF_PY' &
-import http.client, itertools, json, sys, time, urllib.parse
-url = urllib.parse.urlsplit(sys.argv[1])
-connection = http.client.HTTPConnection(url.netloc)
-for n in itertools.count():
-    change = {"Pipewire": {"SetNodeColour": [sys.argv[2], {"red": n % 256, "green": 0, "blue": 0}]}}
-    connection.request("POST", url.path, json.dumps(change), {"Content-Type": "application/json"})
-    connection.getresponse().read()
-    time.sleep(0.01)
-EOF_PY
-  local other=$! round set_replans=0 apply_replans=0 db
-  for round in $(seq 60); do
-    db=$((-10 - round % 2))
-    my_ok set-busy set --store "$CLI_STORE" cli-b cli-mix "$db"
-    set_replans=$((set_replans + $(my_field set-busy replans)))
-    my_ok status-set-busy status --store "$CLI_STORE"
-    my_expect status-set-busy matchesDesired=true || fail "set reported success while another program was busy, but the engine differs"
-    cli mix set-send-gain cli-b cli-mix -3
-    my_ok apply-busy apply --store "$CLI_STORE" --reviewed
-    apply_replans=$((apply_replans + $(my_field apply-busy replans)))
-    [ "$set_replans" -gt 0 ] && [ "$apply_replans" -gt 0 ] && break
-  done
-  check "the other program changed the profile all the while" kill -0 "$other"
-  kill "$other"
-  wait "$other" 2> /dev/null || true
-  check "set and apply planned again when another program was faster ($set_replans and $apply_replans times in $round rounds)" \
-    test "$set_replans" -gt 0 -a "$apply_replans" -gt 0
-  my_ok status-busy status --store "$CLI_STORE"
-  check "and the engine holds what they were asked for" my_expect status-busy matchesDesired=true
-  my_ok after-busy set --store "$CLI_STORE" cli-b cli-mix -20
+  # Another program that is always faster (rival.py, between `mixyard` and the daemon): it changes
+  # a strip's colour right before the first command, so `set` and `apply` must plan again. It also
+  # undoes the first step of `apply`, which must then run the same plan a second time.
+  local rival
+  cli_rival() { # NAME undo|leave
+    rival=$SESSION_DIR/rival-$1
+    mkdir -p -m 700 "$rival" "$rival/mixyard-daemon"
+    python3 -I "$MIXYARD_HARNESS/rival.py" "$SOCK" "$rival/mixyard-daemon/daemon.socket" "$(node_id cli-a)" "$2" \
+      > "$CASE_OUT/rival-$1.log" 2>&1 &
+    local _
+    for _ in $(seq 100); do [ -S "$rival/mixyard-daemon/daemon.socket" ] && return; sleep 0.05; done
+    fail "the rival of $1 did not start: $(cat "$CASE_OUT/rival-$1.log")"
+  }
+  cli_rival set leave
+  XDG_RUNTIME_DIR=$rival my_ok set-rival set --store "$CLI_STORE" cli-b cli-mix -10
+  my_ok status-set-rival status --store "$CLI_STORE"
+  check "set plans again when another program was faster, and gets its change in" \
+    my_expect set-rival replans=1 applied=true
+  check "and the engine holds it" my_expect status-set-rival matchesDesired=true
+  cli mix set-send-gain cli-b cli-mix -3
+  cli_rival apply undo
+  XDG_RUNTIME_DIR=$rival my_ok apply-rival apply --store "$CLI_STORE" --reviewed
+  my_ok status-apply-rival status --store "$CLI_STORE"
+  check "apply plans again too, and repeats a step another program undid" \
+    my_expect apply-rival replans=1 steps.0.action=set-send steps.1.action=set-send steps.2.action=absent
+  check "and the engine matches in the end" my_expect status-apply-rival matchesDesired=true
+  my_ok after-rival set --store "$CLI_STORE" cli-b cli-mix -20
 
   # With no mix of the profile left, the renamed ones go in a later pass than their sends: the
   # layout must be saved before the sends go, and nothing may change if it cannot be.
@@ -389,7 +384,7 @@ EOF_PY
   my_ok status-stopped status --store "$CLI_STORE"
   check "status without a daemon: not running, nothing applied, desired revision kept" \
     my_expect status-stopped daemon.running=false daemon.reason=not-running audioApplied=false \
-    "desiredRevision=$(my_field after-busy desiredRevision)"
+    "desiredRevision=$(my_field after-rival desiredRevision)"
   my_ok stop-again stop
   check "a second mixyard stop finds no daemon and succeeds" my_expect stop-again wasRunning=false
   rc=0
@@ -398,5 +393,5 @@ EOF_PY
   check "set without a daemon names the reason" grep -q daemon-not-running "$CASE_OUT/mixyard-set-stopped.err"
   my_ok list-stopped profiles --store "$CLI_STORE" list
   check "set without a daemon changes no draft" \
-    my_expect list-stopped "result.draftRevision=$(my_field after-busy desiredRevision)"
+    my_expect list-stopped "result.draftRevision=$(my_field after-rival desiredRevision)"
 }
