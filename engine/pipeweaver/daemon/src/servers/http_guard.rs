@@ -24,18 +24,20 @@
 
 use actix_web::HttpResponse;
 use actix_web::body::MessageBody;
-use actix_web::dev::{ServiceRequest, ServiceResponse};
+use actix_web::dev::{Extensions, ServiceRequest, ServiceResponse};
 use actix_web::http::header::{
     CONTENT_SECURITY_POLICY, HOST, HeaderValue, ORIGIN, X_FRAME_OPTIONS,
 };
 use actix_web::middleware::Next;
+use actix_web::rt::net::TcpStream;
 use log::warn;
+use std::any::Any;
 use std::net::{Ipv4Addr, SocketAddr};
 
 /// The one host the daemon answers to (it binds this address only).
 const OWN_HOST: &str = "127.0.0.1";
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Rejection {
     OtherUser,
     UnknownUser,
@@ -64,10 +66,13 @@ fn is_own_authority(authority: &str, port: u16) -> bool {
     authority == format!("{OWN_HOST}:{port}")
 }
 
-/// Whether the kernel lists user `uid` as the owner of the socket at `peer` that is connected to
-/// 127.0.0.1:`port`. `tables` are the contents of `/proc/self/net/tcp` and `tcp6`; a client
-/// that uses an IPv6 socket for an IPv4 address is in the second. A closed socket belongs to
-/// nobody (the kernel shows user 0 without a socket inode for it).
+/// TCP_ESTABLISHED, as the kernel prints it.
+const ESTABLISHED: &str = "01";
+
+/// Whether the kernel lists user `uid` as the owner of the socket at `peer` with an open
+/// connection to 127.0.0.1:`port`. `tables` are the contents of `/proc/self/net/tcp` and `tcp6`;
+/// a client that uses an IPv6 socket for an IPv4 address is in the second. A closed socket
+/// belongs to nobody (the kernel shows user 0 without a socket inode for it).
 fn belongs_to(uid: u32, peer: SocketAddr, port: u16, tables: &[String]) -> bool {
     let SocketAddr::V4(peer) = peer else {
         return false;
@@ -86,6 +91,7 @@ fn belongs_to(uid: u32, peer: SocketAddr, port: u16, tables: &[String]) -> bool 
         fields.len() > 9
             && local.iter().any(|end| end == fields[1])
             && remote.iter().any(|end| end == fields[2])
+            && fields[3] == ESTABLISHED
             && fields[7].parse() == Ok(uid)
             && fields[9] != "0"
     })
@@ -104,16 +110,22 @@ fn is_unique(uid: u32, uid_map: &str, overflow: &str) -> bool {
             .is_ok_and(|overflow: u32| overflow != uid)
 }
 
-/// Accepts the daemon's own user as the client of a request. Anything unclear is a no.
-fn check_user(peer: Option<SocketAddr>) -> Result<(), Rejection> {
-    let Some(peer) = peer else {
-        // Requests that came over a connection always have a peer; unit tests make some without.
-        return if cfg!(test) {
-            Ok(())
-        } else {
-            Err(Rejection::UnknownUser)
-        };
+/// What [`check_user`] said about a connection.
+struct UserVerdict(Result<(), Rejection>);
+
+/// For `HttpServer::on_connect`: checks a new connection's user, once, before its first request.
+pub(crate) fn note_user(connection: &dyn Any, data: &mut Extensions) {
+    let verdict = match connection.downcast_ref::<TcpStream>() {
+        Some(stream) => check_user(stream),
+        None => Err(Rejection::UnknownUser),
     };
+    data.insert(UserVerdict(verdict));
+}
+
+/// Accepts the daemon's own user as the client of a connection. Anything unclear is a no.
+fn check_user(stream: &TcpStream) -> Result<(), Rejection> {
+    let peer = |stream: &TcpStream| stream.peer_addr().map_err(|_| Rejection::UnknownUser);
+    let client = peer(stream)?;
     let read = |path: &str| {
         std::fs::read_to_string(path).map_err(|e| {
             warn!("[HTTP] Cannot read {path}: {e}");
@@ -137,11 +149,16 @@ fn check_user(peer: Option<SocketAddr>) -> Result<(), Rejection> {
         read("/proc/self/net/tcp")?,
         std::fs::read_to_string("/proc/self/net/tcp6").unwrap_or_default(),
     ];
-    if belongs_to(uid, peer, crate::HTTP_PORT, &tables) {
-        Ok(())
-    } else {
-        Err(Rejection::OtherUser)
+    let port = stream
+        .local_addr()
+        .map_err(|_| Rejection::UnknownUser)?
+        .port();
+    if !belongs_to(uid, client, port, &tables) {
+        return Err(Rejection::OtherUser);
     }
+    // Still connected (a reset socket has no peer), so the entry was this connection's and not
+    // that of a later one from the same port.
+    peer(stream).map(|_| ())
 }
 
 /// Decide whether a request may reach the control API.
@@ -179,7 +196,13 @@ pub(crate) async fn loopback_guard(
             .collect::<Vec<_>>()
     };
     let (hosts, origins) = (values(HOST), values(ORIGIN));
-    let verdict = if let Err(rejection) = check_user(req.peer_addr()) {
+    let user = match req.conn_data::<UserVerdict>() {
+        Some(UserVerdict(verdict)) => *verdict,
+        // Every connection has a verdict; requests made by unit tests have no connection.
+        None if cfg!(test) => Ok(()),
+        None => Err(Rejection::UnknownUser),
+    };
+    let verdict = if let Err(rejection) = user {
         Err(rejection)
     } else if hosts.len() > 1 || origins.len() > 1 {
         Err(Rejection::RepeatedHeader)
@@ -239,6 +262,7 @@ mod tests {
    3: 0100007F:C351 0100007F:1962 01 00000000:00000000 00:00000000 00000000  1000        0 904 1 0 20 4 30 10 -1
    4: 0100007F:C352 0100007F:1962 06 00000000:00000000 03:00000F00 00000000     0        0 0 3 0
    5: 0100007F:C353 0100007F:0050 01 00000000:00000000 00:00000000 00000000  1000        0 905 1 0 20 4 30 10 -1
+   6: 0100007F:C356 0100007F:1962 02 00000000:00000000 00:00000000 00000000  1000        0 907 1 0 20 4 30 10 -1
 ";
         let tcp6 = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 0000000000000000FFFF00000100007F:C354 0000000000000000FFFF00000100007F:1962 01 00000000:00000000 00:00000000 00000000  1000        0 906 1 0 20 4 30 10 -1
@@ -258,6 +282,7 @@ mod tests {
             "a closed connection is nobody's, not root's"
         );
         assert!(!owned(1000, 50003), "a connection to another port");
+        assert!(!owned(1000, 50006), "a connection still being made");
         assert!(!owned(1000, 50005), "an unknown connection");
     }
 
@@ -275,7 +300,7 @@ mod tests {
                 assert!(client_is_v6, "no IPv4 loopback");
                 continue; // a machine without IPv6
             };
-            let (_, peer) = listener.accept().unwrap();
+            let (_server, peer) = listener.accept().unwrap();
             let tables = ["/proc/net/tcp", "/proc/net/tcp6"]
                 .map(|path| std::fs::read_to_string(path).unwrap_or_default());
             // SAFETY: geteuid has no preconditions and cannot fail.
@@ -283,6 +308,24 @@ mod tests {
             assert!(belongs_to(uid, peer, port, &tables));
             assert!(!belongs_to(uid + 1, peer, port, &tables));
         }
+    }
+
+    #[actix_web::test]
+    async fn a_connection_that_was_reset_is_nobodys() {
+        let listener = actix_web::rt::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let to = listener.local_addr().unwrap();
+        let client = std::net::TcpStream::connect(to).unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        assert_eq!(check_user(&stream), Ok(()));
+        // Closing with unread data resets the connection.
+        stream.writable().await.unwrap();
+        stream.try_write(b"unread").unwrap();
+        let mut byte = [0];
+        client.peek(&mut byte).unwrap();
+        drop(client);
+        assert!(check_user(&stream).is_err());
     }
 
     #[test]

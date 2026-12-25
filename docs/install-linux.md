@@ -440,8 +440,9 @@ the service `journalctl --user -u mixyard-daemon`.
 - **No latency claim.** Mixyard adds no buffering of its own in tests, but
   it has not been measured on real devices or under load.
 - **Linux only.** Windows and macOS have no audio engine yet.
-- **No access control on the local API.** Any program or user on your
-  computer that can reach `127.0.0.1:6498` can control Mixyard.
+- **No access control between your own programs.** The local API at
+  `127.0.0.1:6498` answers only the user who runs the daemon, but any program
+  of that user can control Mixyard.
 - Mixyard cannot move applications into its devices for you (use your sound
   settings).
 - Not packaged: no release archive, distribution package or desktop entry

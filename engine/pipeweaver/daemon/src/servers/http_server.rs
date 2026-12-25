@@ -1,6 +1,6 @@
 use crate::APP_NAME;
 use crate::handler::packet::{Messenger, device_cut_ahead, handle_packet};
-use crate::servers::http_guard::loopback_guard;
+use crate::servers::http_guard::{loopback_guard, note_user};
 use actix_cors::Cors;
 use actix_web::dev::ServerHandle;
 use actix_web::http::header::ContentType;
@@ -108,6 +108,7 @@ pub async fn spawn_http_server(
             .service(websocket_meter)
             .default_service(web::to(default))
     })
+    .on_connect(note_user)
     .bind((settings.bind_address.clone(), settings.port))
     .map(HttpServer::run);
 
