@@ -2,9 +2,8 @@ use crate::registry::port::RegistryPort;
 use crate::store::Store;
 use crate::store::utils::get_media_class;
 use crate::{DeviceNode, Direction, MediaClass, NodePort};
-use anyhow::{anyhow, bail};
+use anyhow::{Result, anyhow, bail};
 use enum_map::EnumMap;
-use log::debug;
 use pipewire::core::CoreRc;
 use pipewire::keys::{
     DEVICE_ID, MEDIA_CLASS, NODE_DESCRIPTION, NODE_NAME, NODE_NICK, OBJECT_PATH, OBJECT_SERIAL,
@@ -267,10 +266,9 @@ impl RegistryDeviceNode {
         }
     }
 
-    pub fn set_volume(&self, volume: u8) {
+    pub fn set_volume(&self, volume: u8) -> Result<()> {
         let Some(proxy) = &self._proxy else {
-            debug!("Proxy not active for node");
-            return;
+            bail!("Proxy not active for node");
         };
 
         let volume = (volume as f32 / 100.0).powi(3);
@@ -285,12 +283,12 @@ impl RegistryDeviceNode {
         if let Some(bytes) = Pod::from_bytes(&bytes) {
             proxy.set_param(ParamType::Props, 0, bytes);
         }
+        Ok(())
     }
 
-    pub fn set_mute(&self, muted: bool) {
+    pub fn set_mute(&self, muted: bool) -> Result<()> {
         let Some(proxy) = &self._proxy else {
-            debug!("Proxy not active for node");
-            return;
+            bail!("Proxy not active for node");
         };
 
         let pod = Value::Object(object! {
@@ -303,5 +301,6 @@ impl RegistryDeviceNode {
         if let Some(bytes) = Pod::from_bytes(&bytes) {
             proxy.set_param(ParamType::Props, 0, bytes);
         }
+        Ok(())
     }
 }

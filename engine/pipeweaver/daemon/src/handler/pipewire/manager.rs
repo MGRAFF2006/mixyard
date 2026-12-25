@@ -434,9 +434,12 @@ impl PipewireManager {
                         INITIAL_DEVICES_TIMEOUT
                     );
                     ready_waiting = false;
-                    initial_devices_reported = true;
-                    guard!(&mut exit_rx, self.attach_present_devices(), pipewire_exited);
                     self.report_ready();
+                    // The answer comes after the devices already reported, so that two of one
+                    // name are both known before either is attached.
+                    if let Err(e) = self.pipewire().send_message(PipewireMessage::EndInitialDevices) {
+                        warn!("Cannot end the wait for devices: {e}");
+                    }
                 }
                 Some(command) = self.command_receiver.recv() => {
                     match command {

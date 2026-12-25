@@ -582,6 +582,10 @@ pub fn run_pw_main_loop(
             PipewireInternalMessage::SetDeviceMute(id, muted, result) => {
                 let _ = result.send(manager.borrow_mut().set_device_muted(id, muted));
             }
+            PipewireInternalMessage::EndInitialDevices(result) => {
+                (manager.borrow().store.borrow_mut()).initial_devices_end();
+                let _ = result.send(Ok(()));
+            }
             PipewireInternalMessage::MuteDeviceIfUnmuted(id, sent) => {
                 let _ = sent.send(manager.borrow_mut().mute_device_if_unmuted(id));
             }

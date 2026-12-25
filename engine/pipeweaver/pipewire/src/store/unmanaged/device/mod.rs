@@ -1,6 +1,7 @@
 use crate::PipewireReceiver;
 use crate::registry::device::{ActiveRoute, RegistryDevice};
 use crate::store::Store;
+use log::warn;
 
 pub(super) mod node;
 
@@ -28,6 +29,24 @@ impl Store {
             device
                 .active_routes
                 .insert(route_device, ActiveRoute { index, n_channels });
+            // Mixyard: what was asked for before there was a route to set it on.
+            let Some((volume, muted)) = device.awaiting_route.remove(&route_device) else {
+                return;
+            };
+            let Some(node) = device.resolve_route(route_device, &self.unmanaged_device_nodes)
+            else {
+                return;
+            };
+            if let Some(muted) = muted
+                && let Err(e) = self.unmanaged_node_set_mute(node, muted)
+            {
+                warn!("Cannot set the mute of device node {node}: {e}");
+            }
+            if let Some(volume) = volume
+                && let Err(e) = self.unmanaged_node_set_volume(node, volume)
+            {
+                warn!("Cannot set the volume of device node {node}: {e}");
+            }
         }
     }
 
