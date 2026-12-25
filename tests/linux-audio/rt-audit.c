@@ -27,7 +27,8 @@
 // audio suite (run.sh); it is never built into or shipped with Mixyard.
 //
 // A data thread is one PipeWire names with pthread_setname_np: "pw-data-loop"
-// in PipeWire 1.0, "data-loop.N" in later versions.
+// in PipeWire 1.0, "data-loop.N" in later versions. It is audited from its
+// loop's first epoll_wait until it exits; its start-up before that is not.
 // Each event is one line in the file $MIXYARD_RT_AUDIT_LOG:
 //
 //   event KIND MONOTONIC_NS TID ADDR ADDR ...   (return addresses, at most 24)
@@ -197,8 +198,14 @@ static void record(const char *kind) {
     in_hook = 0;
 }
 
+// A data thread counts from its loop's first wait on: before that it carries no audio, and
+// PipeWire's module-rt has each new thread take a lock its creator holds, once.
+static int is_audited(void) {
+    return is_rt() && epoll_waits > 0;
+}
+
 #define CHECK(kind) \
-    do { if (!in_hook && is_rt()) record(kind); } while (0)
+    do { if (!in_hook && is_audited()) record(kind); } while (0)
 
 void *malloc(size_t size) {
     CHECK("alloc");
@@ -285,7 +292,7 @@ int usleep(useconds_t usec) {
 // The pthread locks: try first, and count only a lock another thread holds.
 int pthread_mutex_lock(pthread_mutex_t *m) {
     REAL(real_mutex_lock, "pthread_mutex_lock");
-    if (!in_hook && is_rt()) {
+    if (!in_hook && is_audited()) {
         REAL(real_mutex_trylock, "pthread_mutex_trylock");
         int r = real_mutex_trylock(m);
         if (r != EBUSY) return r;
@@ -296,7 +303,7 @@ int pthread_mutex_lock(pthread_mutex_t *m) {
 
 int pthread_rwlock_rdlock(pthread_rwlock_t *l) {
     REAL(real_rdlock, "pthread_rwlock_rdlock");
-    if (!in_hook && is_rt()) {
+    if (!in_hook && is_audited()) {
         REAL(real_tryrdlock, "pthread_rwlock_tryrdlock");
         int r = real_tryrdlock(l);
         if (r != EBUSY) return r;
@@ -307,7 +314,7 @@ int pthread_rwlock_rdlock(pthread_rwlock_t *l) {
 
 int pthread_rwlock_wrlock(pthread_rwlock_t *l) {
     REAL(real_wrlock, "pthread_rwlock_wrlock");
-    if (!in_hook && is_rt()) {
+    if (!in_hook && is_audited()) {
         REAL(real_trywrlock, "pthread_rwlock_trywrlock");
         int r = real_trywrlock(l);
         if (r != EBUSY) return r;
@@ -318,7 +325,7 @@ int pthread_rwlock_wrlock(pthread_rwlock_t *l) {
 
 int sem_wait(sem_t *sem) {
     REAL(real_sem_wait, "sem_wait");
-    if (!in_hook && is_rt()) {
+    if (!in_hook && is_audited()) {
         REAL(real_sem_trywait, "sem_trywait");
         if (real_sem_trywait(sem) == 0) return 0;
         record("wait");

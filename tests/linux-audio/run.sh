@@ -116,6 +116,13 @@ recreated() {
   return 1
 }
 
+# data_thread_realtime: the daemon's PipeWire data thread runs under a real-time scheduling policy
+# (FF or RR), as PipeWire gives it wherever the user may have one. Prints its class and priority.
+data_thread_realtime() {
+  ps -L -o cls=,rtprio=,comm= -p "$DAEMON_PID" | grep data-loop | tee "$CASE_OUT/data-threads.txt" >&2
+  grep -qE '^ *(FF|RR) ' "$CASE_OUT/data-threads.txt" && ! grep -qE '^ *TS ' "$CASE_OUT/data-threads.txt"
+}
+
 # Every daemon runs with rt-audit.so preloaded (rt.sh); daemon_stop checks its log.
 daemon_start() {
   DAEMON_LOG=$CASE_OUT/daemon-$1.log
@@ -246,6 +253,13 @@ note "== 1. first start: Mixyard identity, no real devices, defaults untouched"
 fake_app firefox Firefox
 FIREFOX_PID=$!
 daemon_start first
+if [ "$(ulimit -r)" != 0 ]; then
+  check "the daemon's data thread has real-time priority" data_thread_realtime
+elif [ -n "${GITHUB_ACTIONS:-}" ]; then
+  fail "CI must allow real-time priority (ulimit -r), or the scheduling check does not run"
+else
+  note "not checked: the data thread's real-time priority (this user may not use one, ulimit -r is 0)"
+fi
 note "== 18. devices at start: listed once the daemon reports running (also after case 10's restart)"
 check "the fake hardware is listed as soon as the daemon reports running (#193)" \
   listed_at_ready first ci_hw_sink ci_hw_source

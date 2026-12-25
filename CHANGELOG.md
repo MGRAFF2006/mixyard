@@ -80,6 +80,11 @@ branch provides today.
 
 ### Changed
 
+- **The audio thread asks for real-time priority on PipeWire 1.0 to 1.2** (such
+  as Ubuntu 24.04) too. The engine used PipeWire's client configuration
+  without it there, so its audio always ran at normal priority. It now reads
+  `client-rt.conf`: overrides of yours in `client.conf.d` that Mixyard should
+  follow belong in `client-rt.conf.d` on these versions.
 - **Microphone mute sync in the Linux engine** follows the matrix: with
   "sync with device" on, the microphone hardware is muted when every source it
   feeds is silent in every mix (all sends muted, at −90 dB or absent), once
