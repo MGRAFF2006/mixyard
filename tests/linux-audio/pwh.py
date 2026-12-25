@@ -1277,7 +1277,7 @@ def cmd_versions(args):
 # ---------------------------------------------------------------- soak sampling
 
 def xruns():
-    """pw-top's ERR column (driver xruns or follower errors) per node id, last iteration."""
+    """pw-top's ERR column (driver xruns or follower errors) per node id and name, last iteration."""
     text = subprocess.run(["pw-top", "-b", "-n", "2"], capture_output=True, text=True, timeout=20).stdout
     blocks, current = [], None
     for line in text.splitlines():
@@ -1288,7 +1288,7 @@ def xruns():
             err = cols.index("ERR")
             continue
         if current is not None and len(cols) > 8 and len(cols[0]) == 1 and cols[1].isdigit():
-            current[int(cols[1])] = int(cols[err])
+            current[int(cols[1]), cols[-1]] = int(cols[err])
     if not blocks:
         raise ValueError("pw-top printed no table: " + text[:200])
     return blocks[-1]
@@ -1319,7 +1319,8 @@ def cmd_sample(args):
 
 def cmd_sample_loop(args):
     """Appends one JSON sample per interval to --out until killed. Its xruns are those since the
-    sample before, counted per node: a node that goes takes its counter with it."""
+    sample before, counted per node: a node that goes takes its counter with it. One error of a
+    test player (pw-cat) that is new since then is its own start, and is counted apart."""
     pids = parse_pids(args.pid)
     counted = {}
     start = time.monotonic()
@@ -1328,8 +1329,15 @@ def cmd_sample_loop(args):
             row = {"t": round(time.monotonic() - start, 3)}
             try:
                 errors = xruns()
-                row["xruns"] = sum(n - counted.get(node, 0) if n >= counted.get(node, 0) else n
-                                    for node, n in errors.items())
+                new = {node: n - counted.get(node, 0) if n >= counted.get(node, 0) else n
+                       for node, n in errors.items()}
+                starts = [node for node in new
+                          if new[node] and node not in counted and node[1].startswith("harness.play.")]
+                for node in starts:
+                    new[node] -= 1
+                row["player_starts"] = len(starts)
+                row["xruns"] = sum(new.values())
+                row["nodes"] = [[name, n] for (_, name), n in new.items() if n]
                 counted = errors
                 row.update({f"rss_kib.{n}": rss_kib(p) for n, p in pids.items()})
             except (OSError, ValueError, subprocess.SubprocessError) as e:
@@ -1350,6 +1358,11 @@ def cmd_soak_check(args):
         return out({**res, "error": "fewer than 2 steady samples"}, False)
     res["duration_s"] = steady[-1]["t"] - steady[0]["t"]
     res["xruns"] = sum(r["xruns"] for r in steady[1:])
+    res["player_starts"] = sum(r["player_starts"] for r in steady[1:])
+    by_name = {}
+    for name, n in (entry for r in steady[1:] for entry in r["nodes"]):
+        by_name[name] = by_name.get(name, 0) + n
+    res["xruns_by_node"] = by_name
     growth = {}
     for key in steady[0]:
         if key.startswith("rss_kib."):
