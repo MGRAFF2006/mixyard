@@ -290,6 +290,37 @@ EOF
   cli mix delete Current
   my_ok after-run-at apply --store "$CLI_STORE" --reviewed
 
+  # While another program keeps changing the profile (a strip's colour, every 10 ms), `set` and
+  # `apply` plan again when it was faster, and still get their change in.
+  python3 -I - "$API/api/command" "$(node_id cli-a)" << 'EOF_PY' &
+import http.client, itertools, json, sys, time, urllib.parse
+url = urllib.parse.urlsplit(sys.argv[1])
+connection = http.client.HTTPConnection(url.netloc)
+for n in itertools.count():
+    change = {"Pipewire": {"SetNodeColour": [sys.argv[2], {"red": n % 256, "green": 0, "blue": 0}]}}
+    connection.request("POST", url.path, json.dumps(change), {"Content-Type": "application/json"})
+    connection.getresponse().read()
+    time.sleep(0.01)
+EOF_PY
+  local other=$! round set_replans=0 apply_replans=0 db
+  for round in $(seq 60); do
+    db=$((-10 - round % 2))
+    my_ok set-busy set --store "$CLI_STORE" cli-b cli-mix "$db"
+    set_replans=$((set_replans + $(my_field set-busy replans)))
+    cli mix set-send-gain cli-b cli-mix -3
+    my_ok apply-busy apply --store "$CLI_STORE" --reviewed
+    apply_replans=$((apply_replans + $(my_field apply-busy replans)))
+    [ "$set_replans" -gt 0 ] && [ "$apply_replans" -gt 0 ] && break
+  done
+  check "the other program changed the profile all the while" kill -0 "$other"
+  kill "$other"
+  wait "$other" 2> /dev/null || true
+  check "set and apply planned again when another program was faster ($set_replans and $apply_replans times in $round rounds)" \
+    test "$set_replans" -gt 0 -a "$apply_replans" -gt 0
+  my_ok status-busy status --store "$CLI_STORE"
+  check "and the engine holds what they were asked for" my_expect status-busy matchesDesired=true
+  my_ok after-busy set --store "$CLI_STORE" cli-b cli-mix -20
+
   # With no mix of the profile left, the renamed ones go in a later pass than their sends: the
   # layout must be saved before the sends go, and nothing may change if it cannot be.
   cli mix rename cli-mix Byhand
@@ -356,7 +387,7 @@ EOF
   my_ok status-stopped status --store "$CLI_STORE"
   check "status without a daemon: not running, nothing applied, desired revision kept" \
     my_expect status-stopped daemon.running=false daemon.reason=not-running audioApplied=false \
-    "desiredRevision=$(my_field unmute desiredRevision)"
+    "desiredRevision=$(my_field after-busy desiredRevision)"
   my_ok stop-again stop
   check "a second mixyard stop finds no daemon and succeeds" my_expect stop-again wasRunning=false
   rc=0
@@ -365,5 +396,5 @@ EOF
   check "set without a daemon names the reason" grep -q daemon-not-running "$CASE_OUT/mixyard-set-stopped.err"
   my_ok list-stopped profiles --store "$CLI_STORE" list
   check "set without a daemon changes no draft" \
-    my_expect list-stopped "result.draftRevision=$(my_field unmute desiredRevision)"
+    my_expect list-stopped "result.draftRevision=$(my_field after-busy desiredRevision)"
 }
