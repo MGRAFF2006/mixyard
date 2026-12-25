@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Headless audio acceptance suite for the Mixyard engine daemon (engine/pipeweaver).
 #
-# Usage: tests/linux-audio/run.sh --bin DIR [--out DIR] [--seconds N] [--rate HZ] [--matrix-only]
+# Usage: tests/linux-audio/run.sh --bin DIR [--out DIR] [--seconds N] [--rate HZ] [--matrix-only | --soak MIN]
 #   --bin DIR      directory with mixyard-daemon, mixyard-client and mixyard (e.g. target/release)
 #   --out DIR      artifact directory (default: ./linux-audio-out)
 #   --seconds N    length of each audio capture (default 3; the nightly run uses more)
 #   --rate HZ      graph rate (default 48000)
 #   --matrix-only  only the mix matrix and real-time cases (3-8, 17), e.g. at a second graph rate
+#   --soak MIN     only case 20: steady use for MIN minutes with bounded memory and xruns
 #
 # Order: 1, 2, 3-8 (matrix.sh), 12-15 (consent.sh), 17 (rt.sh), 9, 10, 11, 16 (cli.sh), 19;
 # 18 is checked at the daemon starts of cases 1 and 10.
@@ -23,6 +24,7 @@ CASE_OUT=$PWD/linux-audio-out
 SECONDS_PER_CAPTURE=3
 RATE=48000
 MATRIX_ONLY=0
+SOAK_MINUTES=0
 while [ $# -gt 0 ]; do
   case $1 in
     --bin) BIN=$(cd "$2" && pwd); shift 2 ;;
@@ -30,6 +32,7 @@ while [ $# -gt 0 ]; do
     --seconds) SECONDS_PER_CAPTURE=$2; shift 2 ;;
     --rate) RATE=$2; shift 2 ;;
     --matrix-only) MATRIX_ONLY=1; shift ;;
+    --soak) SOAK_MINUTES=$2; shift 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -51,6 +54,7 @@ source "$MIXYARD_HARNESS/matrix.sh"
 source "$MIXYARD_HARNESS/consent.sh"
 source "$MIXYARD_HARNESS/rt.sh"
 source "$MIXYARD_HARNESS/cli.sh"
+source "$MIXYARD_HARNESS/soak.sh"
 
 PORT=6498
 API=http://127.0.0.1:$PORT
@@ -246,6 +250,14 @@ if [ "$MATRIX_ONLY" = 1 ]; then
   rt_cases
   daemon_stop matrix-only
   check "no Mixyard nodes or links after SIGTERM" pwh_ok no-owned-matrix-only assert-no-owned --wait 5
+  exit 0
+fi
+
+if [ "$SOAK_MINUTES" != 0 ]; then
+  daemon_start soak
+  soak_case
+  daemon_stop soak
+  check "no Mixyard nodes or links after SIGTERM" pwh_ok no-owned-soak assert-no-owned --wait 5
   exit 0
 fi
 

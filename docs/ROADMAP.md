@@ -56,7 +56,8 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       the audio. The LV2 host stays off: a plugin's `connect_port()` and
       `run()` are third-party code, and its URID mapper is not real-time
       safe.
-- [ ] Soak test: 30–60 minutes with bounded xruns and memory.
+- [x] Soak test: 30 minutes of steady use with bounded xruns, memory, threads
+      and open files, every night (suite case 20).
 - [x] Source loss gives silence and leaves no nodes or links behind: an
       unplugged microphone's strip is exactly silent and its capture bridge
       goes (suite case 13); removing a source leaves the other sources in
@@ -126,7 +127,8 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       WirePlumber policy snippet or other priority settings; the sinks stay
       visible in sound settings.
 - [ ] Access token for the control API, so other local users cannot use it.
-- [ ] Newest PipeWire release added to the audio suite.
+- [x] Newest PipeWire release added to the audio suite: every night in a
+      Debian unstable container, not on pull requests.
 - [x] One product command: `mixyard` ([CLI guide](cli.md)). `apply` brings
       the engine to a Mixyard profile (sources, mixes, sends and outputs map
       to strips, mixes, sends and targets), `set`, `mute` and `unmute` change

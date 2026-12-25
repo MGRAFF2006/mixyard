@@ -98,6 +98,64 @@ assert any(s["source"] == source["description"]["id"] and s["mix"] in mixes for 
 EOF_PY
 }
 
+# my_device LABEL STRIP STATE: `mixyard status` lists the strip's one device in this state.
+my_device() {
+  python3 -c '
+import json, sys
+states = [d["state"] for d in json.load(open(sys.argv[1]))["devices"] if d["strip"] == sys.argv[2]]
+if states != [sys.argv[3]]:
+    print(f"{sys.argv[2]}: {states}, expected {sys.argv[3]}", file=sys.stderr)
+    sys.exit(1)' "$CASE_OUT/mixyard-$1.json" "$2" "$3"
+}
+
+# The install guide's first setup, examples/starter.json, with the fake devices and only `mixyard`.
+cli_starter() {
+  local store=$CLI_STORE-starter config=$CASE_OUT/starter.json
+  sed 's/REPLACE-WITH-YOUR-MICROPHONE/ci_hw_source/; s/REPLACE-WITH-YOUR-HEADPHONES/ci_hw_sink/' \
+    "$MIXYARD_HARNESS/../../examples/starter.json" > "$config"
+  my_ok starter apply --store "$store" --reviewed "$config"
+  check "the starter profile is applied" my_expect starter matchesDesired=true
+  my_ok starter-status status --store "$store"
+  check "its microphone needs consent" my_device starter-status mic needs-consent
+  check "its headphones are disarmed" my_device starter-status headphones disarmed
+  check "nothing is captured before consent" pwh_ok starter-mic links --from ci_hw_source --expect-count 0
+  check "nothing plays before arming" pwh_ok starter-out links --to ci_hw_sink --expect-count 0
+  my_ok starter-consent consent grant ci_hw_source
+  my_ok starter-arm arm ci_hw_sink
+  sleep 0.5
+  my_ok starter-active status --store "$store"
+  check "with consent the microphone is active" my_device starter-active mic active
+  check "and captured" pwh_ok starter-mic-on links --from ci_hw_source --min-count 2
+  check "armed, the headphones are active" my_device starter-active headphones active
+  play_into mixyard_music "$CASE_OUT/tone-cli-a.wav"
+  local player=$PLAY_PID
+  sleep 0.5
+  level_check "the music plays on the headphones at 0 dB" \
+    capture_level ci_hw_sink starter-music --rel-tol "$M_TOL" --expect "$CLI_FREQ_A=$AMP"
+  my_ok starter-mute mute --store "$store" headphones
+  sleep 0.2
+  check "mixyard mute silences the headphones" c_silent ci_hw_sink starter-muted
+  my_ok starter-unmute unmute --store "$store" headphones
+  sleep 0.2
+  level_check "unmuted, the music is back" \
+    capture_level ci_hw_sink starter-unmuted --rel-tol "$M_TOL" --expect "$CLI_FREQ_A=$AMP"
+  kill "$player" 2> /dev/null || true
+  wait "$player" 2> /dev/null || true
+  fake_hw_source_unplug
+  local _
+  for _ in $(seq 50); do
+    my starter-unplugged status --store "$store" || true
+    my_device starter-unplugged mic missing 2> /dev/null && break
+    sleep 0.1
+  done
+  check "an unplugged microphone is reported missing" my_device starter-unplugged mic missing
+  fake_hw_source_create
+  wait_node ci_hw_source > /dev/null || fail "ci_hw_source did not come back"
+  c_listed Source ci_hw_source || fail "the daemon did not list ci_hw_source again"
+  my_ok starter-back status --store "$store"
+  check "plugged in again, it needs consent again" my_device starter-back mic needs-consent
+}
+
 cli_cases() {
   note "== 16. product CLI: apply a profile, live set and mute, status, stop"
   cat > "$CASE_OUT/cli-config.json" << 'EOF'
@@ -232,7 +290,9 @@ EOF
   check "and saved the renamed ones with their sends" \
     cli_saved_layout "$(my_field unplayed replacedLayoutSavedAs)" cli-b Byhand
 
-  # Any local user can reach the HTTP API, so it must not stop the daemon.
+  cli_starter
+
+  # The HTTP API must not stop the daemon: only its local socket tells when it has ended.
   curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"Stop"}' \
     "$API/api/command" > "$CASE_OUT/http-stop.json"
   check "the HTTP API refuses to stop the daemon" grep -q 'local socket only' "$CASE_OUT/http-stop.json"
