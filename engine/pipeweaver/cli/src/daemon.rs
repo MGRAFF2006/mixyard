@@ -174,6 +174,10 @@ impl Engine {
     /// Run one engine command that was decided on the profile of `revision`, and take on the
     /// revision after it. If another program has changed the profile since, nothing runs.
     pub fn run_at(&mut self, revision: &mut u64, command: APICommand) -> anyhow::Result<Ran> {
+        if *revision == 0 {
+            // A daemon from before this request leaves the revision out.
+            return Err(anyhow!("the daemon is older than this program; restart it"));
+        }
         match self.request(DaemonRequest::PipewireAt(*revision, command))? {
             DaemonResponse::PipewireAt(_, PWCommandResponse::Err(e)) | DaemonResponse::Err(e) => {
                 Ok(Ran::Refused(e))

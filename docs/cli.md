@@ -106,9 +106,11 @@ reports the path as `replacedLayoutSavedAs` (otherwise `null`). To go back to
 it, stop the daemon, copy that file over
 `~/.config/mixyard-daemon/mixyard-profile.json` (with `XDG_CONFIG_HOME` set, in
 `mixyard-daemon` there) and start the daemon; real devices then need attaching
-again. If the file cannot be written, the engine
-is not changed. A change made in the web UI while `apply` runs may be in neither the
-file nor the engine. Mixyard never deletes these files, except on
+again. If the file cannot be written, `apply` stops
+before it removes anything. If the web UI or another program changes the layout
+while `apply` runs, `apply` plans again (`replans` counts how often) and saves
+the layout again before it removes what was added (`laterLayoutsSavedAs`). After
+20 times it stops with exit code 6. Mixyard never deletes these files, except on
 `scripts/preview.sh uninstall --purge`; delete old ones as you like.
 
 A profile that routes a microphone or feeds a recording input needs
