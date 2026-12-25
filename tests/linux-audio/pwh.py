@@ -1328,7 +1328,8 @@ def cmd_sample_loop(args):
             row = {"t": round(time.monotonic() - start, 3)}
             try:
                 errors = xruns()
-                row["xruns"] = sum(max(0, n - counted.get(node, 0)) for node, n in errors.items())
+                row["xruns"] = sum(n - counted.get(node, 0) if n >= counted.get(node, 0) else n
+                                    for node, n in errors.items())
                 counted = errors
                 row.update({f"rss_kib.{n}": rss_kib(p) for n, p in pids.items()})
             except (OSError, ValueError, subprocess.SubprocessError) as e:
