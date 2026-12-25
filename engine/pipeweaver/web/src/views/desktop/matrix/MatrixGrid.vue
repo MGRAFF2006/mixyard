@@ -92,7 +92,7 @@ export default {
       <font-awesome-icon :icon="['fas', 'plus']"/>
       New mix
     </button>
-    <MixDialogs ref="dialogs" @deleted="keepFocus"/>
+    <MixDialogs ref="dialogs" @deleted="keepFocus" @focus-lost="$refs.newMix.focus()"/>
   </div>
 </template>
 

@@ -894,15 +894,15 @@ impl PipewireManager {
                                 );
                                 if result.is_err() {
                                     guard!(&mut exit_rx, self.device_link_failed(&from, &to), pipewire_exited);
-                                    // The status shows the withdrawn grant.
-                                    if self.worker_sender.capacity() > 0 {
-                                        let _ = self.worker_sender.send(TransientChange).await;
-                                    }
                                 }
                                 result
                             };
                             if let Err(e) = result {
                                 error!("Unable to reestablish link: {}", e);
+                                // The status shows what is no longer wired, or the withdrawn grant.
+                                if self.worker_sender.capacity() > 0 {
+                                    let _ = self.worker_sender.send(TransientChange).await;
+                                }
                             }
                         }
                         PipewireReceiver::ApplicationAdded(node) => {
