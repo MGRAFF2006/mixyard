@@ -161,6 +161,10 @@ pub enum PWCommandResponse {
 pub struct DaemonStatus {
     pub config: DaemonConfig,
     pub audio: AudioConfiguration,
+    /// Mixyard: grows with each patch sent, which sets it too. A client that has just read the
+    /// status leaves out a patch with a serial it already has.
+    #[serde(default)]
+    pub serial: u64,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]

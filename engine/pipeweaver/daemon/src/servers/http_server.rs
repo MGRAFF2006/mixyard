@@ -23,14 +23,15 @@ use pipeweaver_pipewire::DeviceCut;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use tokio::sync::broadcast::Sender as BroadcastSender;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::{Receiver, Sender as BroadcastSender};
 use tokio::sync::oneshot::Sender;
-use tokio::sync::{RwLock, mpsc, watch};
+use tokio::sync::{Mutex, RwLock, mpsc, watch};
 use ulid::Ulid;
 
 const WEB_CONTENT: Dir = include_dir!("./daemon/web-content/");
-type ClientCounter = Arc<AtomicUsize>;
+/// Mixyard: held while the metering is switched, so that the switches come in the counter's order.
+type ClientCounter = Arc<Mutex<usize>>;
 
 /// Mixyard: how many requests of one WebSocket may wait for their reply.
 const MAX_REQUESTS: usize = 1024;
@@ -81,7 +82,7 @@ pub async fn spawn_http_server(
     manager_alive_rx: watch::Receiver<bool>,
     settings: HttpSettings,
 ) {
-    let client_counter = Arc::new(AtomicUsize::new(0));
+    let client_counter = Arc::new(Mutex::new(0));
     let server = HttpServer::new(move || {
         let cors = Cors::default()
             .allowed_origin_fn(|origin, _req_head| {
@@ -202,7 +203,15 @@ async fn websocket(
 
                 Ok(()) = status_wanted.changed() => {}
 
-                Ok(patch) = broadcast_rx.recv(), if !status_wanted_now => {
+                patch = broadcast_rx.recv(), if !status_wanted_now => {
+                    // Mixyard: a client that missed a patch no longer has the state the next one
+                    // changes. The UI connects again and reads all of it.
+                    let Ok(patch) = patch else {
+                        break Some(CloseReason {
+                            code: CloseCode::Again,
+                            description: Some("Too slow for the changes".to_string()),
+                        });
+                    };
                     let message = WsResponse(WebsocketResponse {
                         id: u64::MAX,
                         data: DaemonResponse::Patch(patch.data),
@@ -312,7 +321,8 @@ async fn websocket_meter(
 ) -> Result<HttpResponse, actix_web::Error> {
     let (response, mut session, msg_stream) = actix_ws::handle(&req, body)?;
     let data = app_data.read().await;
-    if !*data.manager_alive.borrow() {
+    let mut manager_alive = data.manager_alive.clone();
+    if !*manager_alive.borrow_and_update() {
         actix_web::rt::spawn(async move {
             let _ = session
                 .close(Some(CloseReason {
@@ -328,12 +338,13 @@ async fn websocket_meter(
     let messenger = data.messenger.clone();
     let client_counter = data.client_counter.clone();
     let mut meter_rx = data.meter_tx.subscribe();
-    let mut manager_alive = data.manager_alive.clone();
 
     actix_web::rt::spawn(async move {
-        // Is this the first client?
-        if client_counter.fetch_add(1, Ordering::SeqCst) == 0 {
-            debug!("First Client Connected, starting metering...");
+        // Mixyard: every client asks for the metering, not only the first. After a restart of the
+        // engine, clients of the old one can still be counted; it does nothing if it is on.
+        {
+            let mut clients = client_counter.lock().await;
+            *clients += 1;
             let request = DaemonRequest::Daemon(SetMetering(true));
             let _ = handle_packet(request, &messenger).await;
         }
@@ -341,16 +352,19 @@ async fn websocket_meter(
         let mut msg_stream = msg_stream.aggregate_continuations();
         let close_reason = loop {
             tokio::select! {
-                changed = manager_alive.changed() => {
-                    if changed.is_ok() && !*manager_alive.borrow() {
-                        break Some(CloseReason {
-                            code: CloseCode::Restart,
-                            description: Some("PipeWire manager stopped".to_string()),
-                        });
-                    }
+                // Mixyard: any change, as a slow client can see only that the next engine is up,
+                // and that one starts without metering.
+                _ = manager_alive.changed() => {
+                    break Some(CloseReason {
+                        code: CloseCode::Restart,
+                        description: Some("PipeWire manager stopped".to_string()),
+                    });
                 }
 
-                Ok(event) = meter_rx.recv() => {
+                event = next_event(&mut meter_rx) => {
+                    let Some(event) = event else {
+                        break None;
+                    };
                     if let Err(e) = send_message(&event, &mut session).await {
                         break e;
                     }
@@ -396,7 +410,9 @@ async fn websocket_meter(
         let _ = session.close(close_reason).await;
 
         // If we're metering, and this is the last client, stop metering
-        if client_counter.fetch_sub(1, Ordering::SeqCst) == 1 {
+        let mut clients = client_counter.lock().await;
+        *clients -= 1;
+        if *clients == 0 {
             // Last client disconnected
             debug!("Last Client disconnected, stopping metering");
             let request = DaemonRequest::Daemon(SetMetering(false));
@@ -469,6 +485,19 @@ async fn answer(
     send_message(&WsResponse(WebsocketResponse { id, data }), session).await
 }
 
+/// Mixyard: the next event, past those that came too fast for this receiver; none once there are
+/// no more. `Ok(event) = receiver.recv()` in a `select!` would wait for its other branches after
+/// missing one: a meter that stands still for good.
+pub(crate) async fn next_event<T: Clone>(receiver: &mut Receiver<T>) -> Option<T> {
+    loop {
+        match receiver.recv().await {
+            Ok(event) => return Some(event),
+            Err(RecvError::Lagged(missed)) => debug!("Missed {missed} event(s)"),
+            Err(RecvError::Closed) => return None,
+        }
+    }
+}
+
 /// Serialises a serialisable into a JSON mess, and send to websocket
 async fn send_message<T>(value: &T, session: &mut Session) -> Result<(), Option<CloseReason>>
 where
@@ -521,5 +550,22 @@ async fn get_status(app_data: Data<RwLock<AppData>>) -> Result<DaemonStatus> {
     match result {
         DaemonResponse::Status(status) => Ok(status),
         _ => Err(anyhow!("Unexpected Daemon Status Result: {:?}", result)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn events_go_on_after_missed_ones() {
+        let (sender, mut receiver) = tokio::sync::broadcast::channel(2);
+        for n in 0..5 {
+            sender.send(n).unwrap();
+        }
+        assert_eq!(next_event(&mut receiver).await, Some(3));
+        assert_eq!(next_event(&mut receiver).await, Some(4));
+        drop(sender);
+        assert_eq!(next_event(&mut receiver).await, None);
     }
 }

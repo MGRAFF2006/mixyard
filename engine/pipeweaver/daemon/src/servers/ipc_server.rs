@@ -1,5 +1,5 @@
 use crate::handler::packet::{Messenger, handle_packet};
-use crate::servers::http_server::PatchEvent;
+use crate::servers::http_server::{PatchEvent, next_event};
 use crate::{APP_NAME, Stop};
 use anyhow::{Context, Result, bail};
 use interprocess::local_socket::tokio::prelude::{LocalSocketListener, LocalSocketStream};
@@ -237,7 +237,7 @@ async fn handle_connection(
                 }
             }
 
-            Ok(event) = subscriber.recv() => {
+            Some(event) = next_event(&mut subscriber) => {
                 let patch = DaemonResponse::Patch(event.data);
                 if let Err(e) = socket.send(patch).await {
                     warn!("Couldn't send PatchEvent to {:?}: {}", socket.address(), e);
