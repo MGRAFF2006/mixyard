@@ -358,6 +358,7 @@ impl Store {
                 // Real-time thread: FilterRt::process takes no locks and never
                 // allocates, frees or panics.
                 let frames = usize::try_from(position.clock.duration).unwrap_or(usize::MAX);
+                rt.processor.set_driver(position.clock.id);
                 rt.process(frames);
             })
             .register()

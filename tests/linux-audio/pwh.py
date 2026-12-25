@@ -534,6 +534,37 @@ def cmd_stats(args):
     return out(res, res["non_finite"] == 0)
 
 
+def cmd_steady(args):
+    """A tone that goes on without a gap or a jump, on every channel, from half a second after its
+    onset to the end. A sine's next sample follows from the last two; a sample off that by more
+    than 2 % of the amplitude is a jump. A pitch off by a part in a thousand, as while a clock is
+    corrected, stays far below that."""
+    rate, ch, samp = read_wav(args.captured)
+    frames = len(samp) // ch
+    onset = first_sound(frames_of(samp, ch))
+    res = {"check": "steady", "captured": args.captured, "frames": frames, "onset_frame": onset}
+    if onset is None:
+        return out({**res, "error": "captured is silent"}, False)
+    start = onset + rate // 2
+    k = 2 * math.cos(2 * math.pi * args.freq / rate)
+    jumps, worst = [], 0.0
+    for c in range(ch):
+        x = samp[start * ch + c::ch]
+        last = -rate
+        for i in range(1, len(x) - 1):
+            off = abs(x[i + 1] + x[i - 1] - k * x[i]) / args.amplitude
+            worst = max(worst, off)
+            if not off <= 0.02:
+                if i - last > rate // 50:
+                    jumps.append({"channel": c, "s": round((start + i) / rate, 3)})
+                last = i
+    # The quietest channel's: silence has no jumps either.
+    peak = min(max((abs(v) for v in samp[start * ch + c::ch]), default=0.0) for c in range(ch))
+    seconds = (frames - start) / rate
+    res.update(seconds=round(seconds, 2), jumps=len(jumps), first=jumps[:10], worst=worst, peak=peak)
+    return out(res, not jumps and seconds >= args.min_seconds and peak >= 0.9 * args.amplitude)
+
+
 def cmd_mutate(args):
     """Writes a copy with --frames samples from --frame replaced by --value,
     multiplied by --gain, mixed with --add-tone FREQ=AMPLITUDE, or removed
@@ -1978,6 +2009,13 @@ def main():
     p = sub.add_parser("stats", help="frames, peak, rms, onset, non-finite count")
     p.add_argument("--captured", required=True)
     p.set_defaults(fn=cmd_stats)
+
+    p = sub.add_parser("steady", help="a tone goes on without a gap or a jump")
+    p.add_argument("--captured", required=True)
+    p.add_argument("--freq", type=float, required=True)
+    p.add_argument("--amplitude", type=float, required=True)
+    p.add_argument("--min-seconds", type=float, required=True)
+    p.set_defaults(fn=cmd_steady)
 
     p = sub.add_parser("mutate", help="copy a WAV with one sample replaced (negative controls)")
     p.add_argument("--captured", required=True)
