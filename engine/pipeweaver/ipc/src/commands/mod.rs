@@ -17,6 +17,10 @@ pub enum DaemonRequest {
     /// This fetches the full status for all devices
     GetStatus,
 
+    /// Mixyard: the status before the command that runs now, if one does. `GetStatus` waits for
+    /// that command, which would hold up a revoke or a disarm that looks its device up.
+    GetLastStatus,
+
     Daemon(DaemonCommand),
     Pipewire(APICommand),
 }

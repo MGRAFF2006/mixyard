@@ -24,8 +24,16 @@ async fn main() -> Result<()> {
         Box::new(IPCClient::connect(path).await?)
     };
 
-    // Poll the Status
-    let status = client.get_status().await?;
+    // Poll the Status. Mixyard: a revoke or a disarm does not wait for a command before it.
+    let status = match cli.command.as_ref().and_then(taken_from) {
+        Some((kind, device)) => match client.send(&DaemonRequest::GetLastStatus).await {
+            Ok(DaemonResponse::Status(status)) if find_device(&status, kind, device).is_ok() => {
+                status
+            }
+            _ => client.get_status().await?,
+        },
+        None => client.get_status().await?,
+    };
 
     let msg = cli.command.map(|command| match command {
         cli::Commands::Node { command } => handle_node_command(&status, command),
@@ -300,6 +308,17 @@ fn get_node_id_by_name(status: &DaemonStatus, name: &str) -> Result<Ulid> {
 
     // This name wasn't found, so return none
     bail!("Node name {} not Found", name);
+}
+
+/// The device a command revokes or disarms.
+fn taken_from(command: &cli::Commands) -> Option<(DeviceType, &str)> {
+    match command {
+        cli::Commands::Consent {
+            command: cli::ConsentCommands::Revoke { device },
+        } => Some((DeviceType::Source, device)),
+        cli::Commands::Disarm { device } => Some((DeviceType::Target, device)),
+        _ => None,
+    }
 }
 
 /// A real device the daemon lists, by PipeWire node id or node.name: its node id and the id

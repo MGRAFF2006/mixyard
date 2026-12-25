@@ -770,7 +770,13 @@ fn device_command(
     output: &mut impl Write,
 ) -> Result<(), CliError> {
     let mut engine = Engine::connect().map_err(not_reachable)?;
-    let status = engine.status().map_err(transport)?;
+    // A revoke or a disarm does not wait for a command before it. The daemon may list a new device
+    // only once that one is done.
+    let last = (!on).then(|| engine.last_status().ok()).flatten();
+    let status = match last {
+        Some(status) if find_device(&status, side, device).is_ok() => status,
+        _ => engine.status().map_err(transport)?,
+    };
     let found = find_device(&status, side, device)?;
     let command = if side == DeviceType::Source {
         APICommand::SetMicConsent(found.node_id, found.id, on)

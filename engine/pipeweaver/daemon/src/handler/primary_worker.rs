@@ -27,7 +27,7 @@ use pipeweaver_shared::Quantum;
 use std::collections::HashSet;
 use std::fs::create_dir_all;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 use std::{env, fs};
 use tokio::sync::broadcast::Sender;
@@ -36,6 +36,13 @@ use tokio::time::sleep;
 use tokio::{select, task, time};
 
 type Manage = mpsc::Sender<ManagerMessage>;
+
+/// Mixyard: a copy of the worker's last status, for requests that do not wait for the worker.
+static LAST_STATUS: LazyLock<Mutex<DaemonStatus>> = LazyLock::new(Default::default);
+
+pub(crate) fn last_status() -> DaemonStatus {
+    (LAST_STATUS.lock().unwrap_or_else(PoisonError::into_inner)).clone()
+}
 
 pub struct PrimaryWorker {
     last_status: Option<DaemonStatus>,
@@ -528,6 +535,10 @@ impl PrimaryWorker {
             }
         }
 
+        LAST_STATUS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone_from(&status);
         self.last_status = Some(status);
         true
     }

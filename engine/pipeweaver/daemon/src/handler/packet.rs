@@ -5,6 +5,7 @@ use tokio::sync::oneshot;
 
 use crate::handler::messaging::DaemonMessage;
 use crate::handler::pipewire::components::session::device_cut_ahead;
+use crate::handler::primary_worker::last_status;
 use pipeweaver_ipc::commands::{DaemonRequest, DaemonResponse, PWCommandResponse};
 
 pub type Messenger = Sender<DaemonMessage>;
@@ -27,6 +28,7 @@ pub async fn handle_packet(request: DaemonRequest, sender: &Messenger) -> Respon
             let result = rx.await.context("Error from device manager")?;
             Ok(DaemonResponse::Status(result))
         }
+        DaemonRequest::GetLastStatus => Ok(DaemonResponse::Status(last_status())),
         DaemonRequest::Daemon(daemon_command) => {
             let (tx, rx) = oneshot::channel();
             sender
