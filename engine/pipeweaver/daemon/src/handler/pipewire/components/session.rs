@@ -16,6 +16,9 @@
 //! Every link to or from a real device is created by [`SessionGrants::capture_link`] and
 //! [`SessionGrants::playback_link`], and refused once more where links are made
 //! (`links.rs`), so link recovery cannot bring one back without a grant either.
+//!
+//! A revoke or a disarm also cuts the device off in the PipeWire thread as soon as the daemon
+//! gets it ([`device_cut_ahead`]), so a command that waits for PipeWire does not hold it up.
 
 use crate::handler::pipewire::components::filters::FilterManagement;
 use crate::handler::pipewire::components::links::LinkManagement;
@@ -25,11 +28,12 @@ use crate::handler::pipewire::components::physical::PhysicalDevices;
 use crate::handler::pipewire::manager::PipewireManager;
 use anyhow::{Result, anyhow, bail};
 use log::{debug, info, warn};
-use pipeweaver_ipc::commands::AttachmentState;
-use pipeweaver_pipewire::{DeviceNode, LinkType, MediaClass};
+use pipeweaver_ipc::commands::{APICommand, AttachmentState};
+use pipeweaver_pipewire::{CutSide, DeviceCut, DeviceCutter, DeviceNode, LinkType, MediaClass};
 use pipeweaver_profile::PhysicalDeviceDescriptor;
 use pipeweaver_shared::{DeviceType, NodeType};
 use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use ulid::Ulid;
 
@@ -117,15 +121,28 @@ impl Grants {
     }
 }
 
-fn lists(attached: &[PhysicalDeviceDescriptor], name: &Option<String>) -> bool {
-    name.is_some() && attached.iter().any(|device| &device.name == name)
+/// Cuts devices off in the engine running now. There is one engine per daemon.
+static CUTTER: Mutex<Option<DeviceCutter>> = Mutex::new(None);
+
+pub(crate) fn device_cuts_through(cutter: DeviceCutter) {
+    *CUTTER.lock().unwrap_or_else(PoisonError::into_inner) = Some(cutter);
 }
 
-/// Whether `node` is still the device a client listed with this serial and node name. A grant
-/// names both: after a PipeWire restart node ids and serials start over, so the serial alone
-/// can match another device (#167).
-fn still_listed(node: &DeviceNode, serial: u32, name: &str) -> bool {
-    node.serial == serial && node.name.as_deref() == Some(name)
+/// If `command` revokes consent or disarms, takes the device's audio away at once, before the
+/// command waits its turn. Hold the cut until the command was handled: until then the grant is
+/// still there, and a command before it may link the device.
+pub(crate) fn device_cut_ahead(command: &APICommand) -> Option<DeviceCut> {
+    let (node, side) = match command {
+        APICommand::SetMicConsent(node, _, false) => (*node, CutSide::Capture),
+        APICommand::SetOutputArmed(node, _, false) => (*node, CutSide::Playback),
+        _ => return None,
+    };
+    let cutter = CUTTER.lock().unwrap_or_else(PoisonError::into_inner);
+    cutter.as_ref().map(|cutter| cutter.cut(node, side))
+}
+
+fn lists(attached: &[PhysicalDeviceDescriptor], name: &Option<String>) -> bool {
+    name.is_some() && attached.iter().any(|device| &device.name == name)
 }
 
 pub(crate) trait SessionGrants {
@@ -146,24 +163,17 @@ pub(crate) trait SessionGrants {
     /// Unlinks a target strip from a real output.
     async fn playback_unlink(&mut self, strip: Ulid, node_id: u32) -> Result<()>;
 
-    /// Grants or revokes microphone consent. Granting needs the serial and the node name the
-    /// caller saw, so a device that changed since is not granted by mistake (see
-    /// [`still_listed`]). Revoking ignores both: it only ever takes audio away.
-    async fn set_mic_consent(
-        &mut self,
-        node_id: u32,
-        serial: u32,
-        name: &str,
-        granted: bool,
-    ) -> Result<()>;
+    /// Whether `listing` is the id under which the daemon lists this device now. Every listing gets
+    /// a new one, so it also tells apart what PipeWire does not: after its restart node ids and
+    /// serials start over, and two identical devices can swap names (#167, #189).
+    fn is_listing(&self, node_id: u32, listing: Ulid) -> bool;
+
+    /// Grants or revokes microphone consent. Granting needs the listing the caller saw, so a
+    /// device that changed since is not granted by mistake (see [`Self::is_listing`]). Revoking
+    /// ignores it: it only ever takes audio away.
+    async fn set_mic_consent(&mut self, node_id: u32, listing: Ulid, granted: bool) -> Result<()>;
     /// Arms or disarms a real output, like [`Self::set_mic_consent`].
-    async fn set_output_armed(
-        &mut self,
-        node_id: u32,
-        serial: u32,
-        name: &str,
-        armed: bool,
-    ) -> Result<()>;
+    async fn set_output_armed(&mut self, node_id: u32, listing: Ulid, armed: bool) -> Result<()>;
 
     /// Whether a dropped link to or from a real device should come back: only while the
     /// device still holds its grant and the user has not detached it.
@@ -176,6 +186,11 @@ pub(crate) trait SessionGrants {
 }
 
 impl SessionGrants for PipewireManager {
+    fn is_listing(&self, node_id: u32, listing: Ulid) -> bool {
+        (self.node_list.values().flatten())
+            .any(|device| device.node_id == node_id && device.id == listing)
+    }
+
     fn capture_allowed(&self, node_id: u32) -> bool {
         (self.device_nodes.get(&node_id))
             .is_some_and(|node| self.grants.allows(Grant::Capture, node))
@@ -269,13 +284,7 @@ impl SessionGrants for PipewireManager {
         }
     }
 
-    async fn set_mic_consent(
-        &mut self,
-        node_id: u32,
-        serial: u32,
-        name: &str,
-        granted: bool,
-    ) -> Result<()> {
+    async fn set_mic_consent(&mut self, node_id: u32, listing: Ulid, granted: bool) -> Result<()> {
         let node = (self.device_nodes.get(&node_id).cloned())
             .ok_or_else(|| anyhow!("Unknown device {}", node_id))?;
 
@@ -301,11 +310,14 @@ impl SessionGrants for PipewireManager {
             return result;
         }
 
-        if !still_listed(&node, serial, name) {
+        if !self.is_listing(node_id, listing) {
             bail!("This device changed since it was listed; check it again before granting");
         }
         if self.name_is_shared(&node.name, DeviceType::Source) {
-            bail!("More than one input is named {name:?}, so consent could reach the wrong one");
+            bail!(
+                "More than one input is named {:?}, so consent could reach the wrong one",
+                node.name.as_deref().unwrap_or_default()
+            );
         }
         self.grants.give(Grant::Capture, &node)?;
         info!("Consent granted for {:?}", node.name);
@@ -333,13 +345,7 @@ impl SessionGrants for PipewireManager {
         result
     }
 
-    async fn set_output_armed(
-        &mut self,
-        node_id: u32,
-        serial: u32,
-        name: &str,
-        armed: bool,
-    ) -> Result<()> {
+    async fn set_output_armed(&mut self, node_id: u32, listing: Ulid, armed: bool) -> Result<()> {
         let node = (self.device_nodes.get(&node_id).cloned())
             .ok_or_else(|| anyhow!("Unknown device {}", node_id))?;
         let targets = &self.profile.devices.targets;
@@ -369,11 +375,14 @@ impl SessionGrants for PipewireManager {
             return result;
         }
 
-        if !still_listed(&node, serial, name) {
+        if !self.is_listing(node_id, listing) {
             bail!("This device changed since it was listed; check it again before arming");
         }
         if self.name_is_shared(&node.name, DeviceType::Target) {
-            bail!("More than one output is named {name:?}, so the wrong one could play");
+            bail!(
+                "More than one output is named {:?}, so the wrong one could play",
+                node.name.as_deref().unwrap_or_default()
+            );
         }
         self.grants.give(Grant::Playback, &node)?;
         info!("Output armed: {:?}", node.name);
@@ -581,13 +590,13 @@ impl SessionGrantsLocal for PipewireManager {
     }
 
     async fn grant_withdraw(&mut self, node_id: u32, grant: Grant) {
-        let Some(serial) = self.device_nodes.get(&node_id).map(|node| node.serial) else {
+        if !self.device_nodes.contains_key(&node_id) {
             return;
-        };
-        // A revoke checks neither the serial nor the name.
+        }
+        // A revoke does not check the listing.
         let result = match grant {
-            Grant::Capture => Box::pin(self.set_mic_consent(node_id, serial, "", false)).await,
-            Grant::Playback => Box::pin(self.set_output_armed(node_id, serial, "", false)).await,
+            Grant::Capture => Box::pin(self.set_mic_consent(node_id, Ulid::nil(), false)).await,
+            Grant::Playback => Box::pin(self.set_output_armed(node_id, Ulid::nil(), false)).await,
         };
         if let Err(e) = result {
             warn!("Withdrawing the grant of device {node_id} left an error: {e}");
@@ -685,19 +694,6 @@ mod tests {
         grants.forget(7);
         assert!(!grants.allows(Grant::Capture, &headset));
         assert!(!grants.allows(Grant::Playback, &headset));
-    }
-
-    #[test]
-    fn a_grant_needs_the_serial_and_the_name_the_client_saw() {
-        let mic = node(MediaClass::Source, Some("alsa_input.usb-mic"), 7);
-        assert!(still_listed(&mic, 7, "alsa_input.usb-mic"));
-        // PipeWire restarted and gave the serial to another device.
-        assert!(!still_listed(&mic, 7, "alsa_input.usb-other"));
-        // The device came back as a new node.
-        assert!(!still_listed(&mic, 9, "alsa_input.usb-mic"));
-        assert!(!still_listed(&mic, 7, ""));
-        let anonymous = node(MediaClass::Source, None, 7);
-        assert!(!still_listed(&anonymous, 7, ""));
     }
 
     #[test]

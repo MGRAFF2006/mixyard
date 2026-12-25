@@ -56,6 +56,12 @@ impl Store {
         // Create a Parent ID for this link set
         let parent_id = Ulid::generate();
 
+        #[cfg(feature = "fault-injection")]
+        if self.fault_stuck(&group) {
+            self.add_pending_link(parent_id, group);
+            return Ok(parent_id);
+        }
+
         // Find the first portmap and begin creation
         for port in PortLocation::iter() {
             let entry = &mut group.links[port];
@@ -321,6 +327,16 @@ impl Store {
         self.managed_links
             .retain(|_, link| link.source != id && link.destination != id);
         self.pending_link_cancel(|group| group.source == id || group.destination == id);
+    }
+
+    /// Mixyard: removes every link group, made or still being made, whose ends `matches` picks.
+    pub(crate) fn managed_links_remove_where(
+        &mut self,
+        matches: impl Fn(&LinkType, &LinkType) -> bool,
+    ) {
+        self.managed_links
+            .retain(|_, link| !matches(&link.source, &link.destination));
+        self.pending_link_cancel(|group| matches(&group.source, &group.destination));
     }
 
     /// Mixyard: drop link groups still being created, so one that completes

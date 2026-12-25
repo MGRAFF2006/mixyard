@@ -1,5 +1,5 @@
 use crate::APP_NAME;
-use crate::handler::packet::{Messenger, handle_packet};
+use crate::handler::packet::{Messenger, device_cut_ahead, handle_packet};
 use crate::servers::http_guard::loopback_guard;
 use actix_cors::Cors;
 use actix_web::dev::ServerHandle;
@@ -19,17 +19,21 @@ use pipeweaver_ipc::commands::{
     DaemonCommand, DaemonRequest, DaemonResponse, DaemonStatus, HttpSettings, WebsocketRequest,
     WebsocketResponse,
 };
+use pipeweaver_pipewire::DeviceCut;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::broadcast::Sender as BroadcastSender;
 use tokio::sync::oneshot::Sender;
-use tokio::sync::{RwLock, watch};
+use tokio::sync::{RwLock, mpsc, watch};
 use ulid::Ulid;
 
 const WEB_CONTENT: Dir = include_dir!("./daemon/web-content/");
 type ClientCounter = Arc<AtomicUsize>;
+
+/// Mixyard: how many requests of one WebSocket may wait for their reply.
+const MAX_REQUESTS: usize = 1024;
 
 /// Mixyard: requests only the user who runs the daemon may send, over its private socket
 /// (any local user can reach the HTTP API).
@@ -154,9 +158,32 @@ async fn websocket(
     let mut broadcast_rx = data.broadcast_tx.subscribe();
     let mut manager_alive = data.manager_alive.clone();
 
+    // Mixyard: requests are handled one after the other, in a task of their own, so that the loop
+    // below goes on reading while one waits. What was read is handled even if the client goes away.
+    let (requests, mut queue) =
+        mpsc::channel::<(WebsocketRequest, Option<DeviceCut>)>(MAX_REQUESTS);
+    let (status_due, mut status_wanted) = watch::channel(false);
+    let mut replies = session.clone();
+    actix_web::rt::spawn(async move {
+        while let Some((request, _cut)) = queue.recv().await {
+            let status = matches!(request.data, DaemonRequest::GetStatus);
+            if status {
+                let _ = status_due.send(true);
+            }
+            if let Err(reason) = answer(request, &usb_tx, &mut replies).await {
+                let _ = replies.clone().close(reason).await;
+            }
+            if status {
+                let _ = status_due.send(false);
+            }
+        }
+    });
+
     actix_web::rt::spawn(async move {
         let mut msg_stream = msg_stream.aggregate_continuations();
         let close_reason = loop {
+            // A status on its way comes before the patches that change it.
+            let status_wanted_now = *status_wanted.borrow_and_update();
             tokio::select! {
                 changed = manager_alive.changed() => {
                     if changed.is_ok() && !*manager_alive.borrow() {
@@ -167,7 +194,9 @@ async fn websocket(
                     }
                 }
 
-                Ok(patch) = broadcast_rx.recv() => {
+                Ok(()) = status_wanted.changed() => {}
+
+                Ok(patch) = broadcast_rx.recv(), if !status_wanted_now => {
                     let message = WsResponse(WebsocketResponse {
                         id: u64::MAX,
                         data: DaemonResponse::Patch(patch.data),
@@ -190,53 +219,17 @@ async fn websocket(
                         AggregatedMessage::Text(msg) => {
                             match serde_json::from_slice::<WebsocketRequest>(msg.as_ref()) {
                                 Ok(request) => {
-                                    let request_id = request.id;
-                                    let result = handle_http_packet(request.data, &usb_tx).await;
-                                    let response = match result {
-                                        Ok(resp) => {
-                                            match resp {
-                                                DaemonResponse::Ok => {
-                                                    WsResponse(WebsocketResponse {
-                                                        id: request_id,
-                                                        data: DaemonResponse::Ok,
-                                                    })
-                                                }
-                                                DaemonResponse::Err(error) => {
-                                                    WsResponse(WebsocketResponse {
-                                                        id: request_id,
-                                                        data: DaemonResponse::Err(error),
-                                                    })
-                                                }
-                                                DaemonResponse::Status(status) => {
-                                                    WsResponse(WebsocketResponse {
-                                                        id: request_id,
-                                                        data: DaemonResponse::Status(status),
-                                                    })
-                                                }
-                                                DaemonResponse::Pipewire(result) => {
-                                                    WsResponse(WebsocketResponse {
-                                                        id: request_id,
-                                                        data: DaemonResponse::Pipewire(result),
-                                                    })
-                                                }
-                                                _ => {
-                                                    // This should never fucking happen
-                                                    break Some(CloseReason {
-                                                        code: CloseCode::Abnormal,
-                                                        description: Some("Unexpected Message Type".to_string()),
-                                                    });
-                                                }
-                                            }
-                                        },
-                                        Err(error) => {
-                                            WsResponse(WebsocketResponse {
-                                                id: request_id,
-                                                data: DaemonResponse::Err(error.to_string()),
-                                            })
-                                        }
+                                    // A revoke or disarm cuts its device off now, however long
+                                    // the requests before it take (#160, #164).
+                                    let cut = match &request.data {
+                                        DaemonRequest::Pipewire(command) => device_cut_ahead(command),
+                                        _ => None,
                                     };
-                                    if let Err(e) = send_message(&response, &mut session).await {
-                                        break e;
+                                    if requests.try_send((request, cut)).is_err() {
+                                        break Some(CloseReason {
+                                            code: CloseCode::Policy,
+                                            description: Some("Too many unanswered requests".to_string()),
+                                        });
                                     }
                                 }
                                 Err(error) => {
@@ -442,6 +435,32 @@ async fn get_devices(app_data: Data<RwLock<AppData>>) -> HttpResponse {
         return HttpResponse::Ok().json(&response);
     }
     HttpResponse::InternalServerError().finish()
+}
+
+/// Handles a request that came over a websocket and sends its reply.
+async fn answer(
+    request: WebsocketRequest,
+    messenger: &Messenger,
+    session: &mut Session,
+) -> Result<(), Option<CloseReason>> {
+    let data = match handle_http_packet(request.data, messenger).await {
+        Ok(
+            data @ (DaemonResponse::Ok
+            | DaemonResponse::Err(_)
+            | DaemonResponse::Status(_)
+            | DaemonResponse::Pipewire(_)),
+        ) => data,
+        Ok(_) => {
+            // This should never fucking happen
+            return Err(Some(CloseReason {
+                code: CloseCode::Abnormal,
+                description: Some("Unexpected Message Type".to_string()),
+            }));
+        }
+        Err(error) => DaemonResponse::Err(error.to_string()),
+    };
+    let id = request.id;
+    send_message(&WsResponse(WebsocketResponse { id, data }), session).await
 }
 
 /// Serialises a serialisable into a JSON mess, and send to websocket

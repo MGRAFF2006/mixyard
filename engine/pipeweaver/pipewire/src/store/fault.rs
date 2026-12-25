@@ -7,6 +7,9 @@
 //! `MIXYARD_FAULT_LINK_LANDS_ON=<decoy>:<victim>`: each port link Mixyard asks for into the real
 //! device whose `node.name` is `<decoy>` is requested from PipeWire with the same channel's input
 //! port of `<victim>` instead. Mixyard's own records keep `<decoy>`.
+//!
+//! `MIXYARD_FAULT_LINK_STUCK=<device>`: PipeWire is never asked for a link into the real device of
+//! that `node.name`, so it never answers and the caller waits for its timeout (#160).
 
 use super::{ManagedLink, PortLocation, Store};
 use crate::{Direction, LinkType};
@@ -15,7 +18,21 @@ use strum::IntoEnumIterator;
 
 pub(crate) const LINK_LANDS_ON: &str = "MIXYARD_FAULT_LINK_LANDS_ON";
 
+const LINK_STUCK: &str = "MIXYARD_FAULT_LINK_STUCK";
+
 impl Store {
+    pub(crate) fn fault_stuck(&self, group: &ManagedLink) -> bool {
+        let LinkType::UnmanagedNode(node, _) = group.destination else {
+            return false;
+        };
+        let name = (self.unmanaged_device_nodes.get(&node)).and_then(|device| device.name.clone());
+        let stuck = name.is_some() && name == std::env::var(LINK_STUCK).ok();
+        if stuck {
+            warn!("Fault injection: not asking PipeWire for the link into {name:?}");
+        }
+        stuck
+    }
+
     pub(crate) fn fault_misdirect(&self, group: &mut ManagedLink) {
         let Ok(spec) = std::env::var(LINK_LANDS_ON) else {
             return;

@@ -43,6 +43,8 @@ export MIXYARD_PW_RATE=$RATE
 # whenever it links ci_hw_decoy (engine/pipeweaver/pipewire/src/store/fault.rs). No other case
 # uses either device.
 export MIXYARD_FAULT_LINK_LANDS_ON=ci_hw_decoy:ci_hw_victim
+# Case 13: PipeWire never answers for a link into ci_hw_stuck.
+export MIXYARD_FAULT_LINK_STUCK=ci_hw_stuck
 source "$MIXYARD_HARNESS/session.sh"
 source "$MIXYARD_HARNESS/lib.sh"
 source "$MIXYARD_HARNESS/matrix.sh"

@@ -17,6 +17,10 @@ pub enum DaemonRequest {
     /// This fetches the full status for all devices
     GetStatus,
 
+    /// Mixyard: the status before the command that runs now, if one does. `GetStatus` waits for
+    /// that command, which would hold up a revoke or a disarm that looks its device up.
+    GetLastStatus,
+
     Daemon(DaemonCommand),
     Pipewire(APICommand),
 }
@@ -98,13 +102,13 @@ pub enum APICommand {
     RemovePhysicalNode(Ulid, usize),
 
     /// Mixyard: microphone consent for a real input, for this engine session.
-    /// Node id, then the `serial` and `name` its status shows, then granted. Granting fails
-    /// when the serial or the node name no longer matches (the device changed, or PipeWire
-    /// restarted and gave the id and serial to another device). Revoking checks neither: it
+    /// Node id, then the `id` its status shows for this listing of the device, then granted.
+    /// Granting fails when the daemon lists the node under another id now (the device changed,
+    /// or PipeWire restarted and another device has its node id). Revoking does not check: it
     /// unlinks whichever device the node id names now.
-    SetMicConsent(u32, u32, String, bool),
+    SetMicConsent(u32, Ulid, bool),
     /// Mixyard: arm or disarm a real output, like `SetMicConsent`.
-    SetOutputArmed(u32, u32, String, bool),
+    SetOutputArmed(u32, Ulid, bool),
 
     // Used for Application Routing
     SetApplicationRoute(AppDefinition, Ulid),

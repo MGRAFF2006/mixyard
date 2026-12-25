@@ -15,7 +15,7 @@ use crate::reconcile::{self, Step};
 use crate::status;
 use mixyard::Config;
 use mixyard::profiles::{self, Edit, Snapshot, Store};
-use pipeweaver_ipc::commands::{APICommand, DaemonStatus};
+use pipeweaver_ipc::commands::{APICommand, DaemonStatus, PhysicalDevice};
 use pipeweaver_profile::{MAX_SEND_DB, MIN_SEND_DB};
 use pipeweaver_shared::DeviceType;
 use serde_json::json;
@@ -722,12 +722,12 @@ fn stop_unlocked(mut engine: Engine, output: &mut impl Write) -> Result<(), CliE
     )
 }
 
-/// A real device by PipeWire node id or `node.name`: its node id, serial and name.
-fn find_device(
-    status: &DaemonStatus,
+/// A real device by PipeWire node id or `node.name`.
+fn find_device<'a>(
+    status: &'a DaemonStatus,
     side: DeviceType,
     device: &str,
-) -> Result<(u32, u32, String), CliError> {
+) -> Result<&'a PhysicalDevice, CliError> {
     let devices = &status.audio.devices[side];
     let by_name = devices.iter().find(|d| d.name.as_deref() == Some(device));
     let by_id = device
@@ -749,20 +749,18 @@ fn find_device(
         }
         (a, b) => a.or(b),
     };
-    found
-        .map(|d| (d.node_id, d.serial, d.name.clone().unwrap_or_default()))
-        .ok_or_else(|| {
-            let kind = if side == DeviceType::Source {
-                "input"
-            } else {
-                "output"
-            };
-            CliError::new(
-                "no-such-device",
-                format!("The daemon lists no {kind} device {device:?}"),
-                3,
-            )
-        })
+    found.ok_or_else(|| {
+        let kind = if side == DeviceType::Source {
+            "input"
+        } else {
+            "output"
+        };
+        CliError::new(
+            "no-such-device",
+            format!("The daemon lists no {kind} device {device:?}"),
+            3,
+        )
+    })
 }
 
 fn device_command(
@@ -773,20 +771,26 @@ fn device_command(
     output: &mut impl Write,
 ) -> Result<(), CliError> {
     let mut engine = Engine::connect().map_err(not_reachable)?;
-    let status = engine.status().map_err(transport)?;
-    let (node_id, serial, name) = find_device(&status, side, device)?;
+    // A revoke or a disarm does not wait for a command before it. The daemon may list a new device
+    // only once that one is done.
+    let last = (!on).then(|| engine.last_status().ok()).flatten();
+    let status = match last {
+        Some(status) if find_device(&status, side, device).is_ok() => status,
+        _ => engine.status().map_err(transport)?,
+    };
+    let found = find_device(&status, side, device)?;
     let command = if side == DeviceType::Source {
-        APICommand::SetMicConsent(node_id, serial, name.clone(), on)
+        APICommand::SetMicConsent(found.node_id, found.id, on)
     } else {
-        APICommand::SetOutputArmed(node_id, serial, name.clone(), on)
+        APICommand::SetOutputArmed(found.node_id, found.id, on)
     };
     if let Err(message) = engine.run(command).map_err(transport)? {
         return Err(rejected(message));
     }
     write_json(
         output,
-        &json!({"schemaVersion": 1, "mode": mode, "device": name, "nodeId": node_id,
-            "serial": serial, "enabled": on,
+        &json!({"schemaVersion": 1, "mode": mode, "device": found.name, "nodeId": found.node_id,
+            "serial": found.serial, "enabled": on,
             "until": "the audio engine restarts or the device goes away"}),
     )
 }
@@ -848,7 +852,6 @@ mod tests {
 
     #[test]
     fn a_device_is_found_by_node_id_or_name_and_an_ambiguous_selector_is_refused() {
-        use pipeweaver_ipc::commands::PhysicalDevice;
         let mut status = DaemonStatus::default();
         for (node_id, name) in [(42, "mic.node"), (7, "42")] {
             status.audio.devices[DeviceType::Source].push(PhysicalDevice {
@@ -858,8 +861,8 @@ mod tests {
             });
         }
         let found = |selector: &str| find_device(&status, DeviceType::Source, selector);
-        assert_eq!(found("mic.node").unwrap().0, 42);
-        assert_eq!(found("7").unwrap().0, 7);
+        assert_eq!(found("mic.node").unwrap().node_id, 42);
+        assert_eq!(found("7").unwrap().node_id, 7);
         // "42" is mic.node's id and the other device's node.name.
         assert_eq!(found("42").unwrap_err().code, "ambiguous-device");
         assert_eq!(found("nope").unwrap_err().code, "no-such-device");

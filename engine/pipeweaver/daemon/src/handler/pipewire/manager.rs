@@ -9,7 +9,7 @@ use crate::handler::pipewire::components::matrix::{MatrixManagement, MatrixState
 use crate::handler::pipewire::components::mute::MuteManager;
 pub(crate) use crate::handler::pipewire::components::mute::OwnedDeviceMutes;
 use crate::handler::pipewire::components::physical::PhysicalDevices;
-use crate::handler::pipewire::components::session::{Grants, SessionGrants};
+use crate::handler::pipewire::components::session::{Grants, SessionGrants, device_cuts_through};
 use crate::handler::pipewire::components::volume::VolumeManager;
 use crate::handler::pipewire::ipc::IPCHandler;
 use crate::handler::primary_worker::WorkerMessage::{ManagerStopped, TransientChange};
@@ -371,7 +371,10 @@ impl PipewireManager {
         // and the shutdown deadline would otherwise wait behind them.
         let pipewire = task::block_in_place(|| PipewireRunner::new(send.clone()));
         self.pipewire = match pipewire {
-            Ok(pipewire) => Some(pipewire),
+            Ok(pipewire) => {
+                device_cuts_through(pipewire.device_cutter());
+                Some(pipewire)
+            }
             Err(e) => {
                 error!("Error Connecting to Pipewire: {}", e);
 
@@ -683,15 +686,11 @@ impl PipewireManager {
                             // Mixyard: PipeWire also reports a device whose ports changed as
                             // removed, while its node and links stay. Unlink it as a revoke or
                             // disarm would, before its grants go.
-                            if self.capture_allowed(id)
-                                && let Some(serial) = self.device_nodes.get(&id).map(|n| n.serial)
-                            {
-                                let _ = guard!(&mut exit_rx, self.set_mic_consent(id, serial, "", false), pipewire_exited);
+                            if self.capture_allowed(id) {
+                                let _ = guard!(&mut exit_rx, self.set_mic_consent(id, Ulid::nil(), false), pipewire_exited);
                             }
-                            if self.playback_allowed(id)
-                                && let Some(serial) = self.device_nodes.get(&id).map(|n| n.serial)
-                            {
-                                let _ = guard!(&mut exit_rx, self.set_output_armed(id, serial, "", false), pipewire_exited);
+                            if self.playback_allowed(id) {
+                                let _ = guard!(&mut exit_rx, self.set_output_armed(id, Ulid::nil(), false), pipewire_exited);
                             }
                             if let Some(node) = self.device_nodes.remove(&id) {
                                 // Mixyard: consent and arming end with this appearance of the device.

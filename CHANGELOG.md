@@ -89,6 +89,13 @@ branch provides today.
   (#157). While two devices share a name, neither can be attached, armed or
   given consent; one that already plays goes on alone. An input can no longer
   be attached to an output strip, or the other way round.
+- **Revoking and disarming act at once,** also while the engine is busy with
+  another device that PipeWire leaves hanging (#160, #164). A grant or arm
+  names the listing of the device the client saw, so a client that missed a
+  PipeWire restart cannot grant another device by mistake (#189). The control
+  API's `SetMicConsent` and `SetOutputArmed` now take the node id, the
+  device's `id` from the status, and on or off; `mixyard-client` and `mixyard`
+  must have the daemon's version.
 - **The engine starts again when PipeWire goes away** in the middle of its
   start, or while it waits for PipeWire's answer, instead of waiting for ever
   (#202).

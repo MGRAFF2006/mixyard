@@ -24,8 +24,16 @@ async fn main() -> Result<()> {
         Box::new(IPCClient::connect(path).await?)
     };
 
-    // Poll the Status
-    let status = client.get_status().await?;
+    // Poll the Status. Mixyard: a revoke or a disarm does not wait for a command before it.
+    let status = match cli.command.as_ref().and_then(taken_from) {
+        Some((kind, device)) => match client.send(&DaemonRequest::GetLastStatus).await {
+            Ok(DaemonResponse::Status(status)) if find_device(&status, kind, device).is_ok() => {
+                status
+            }
+            _ => client.get_status().await?,
+        },
+        None => client.get_status().await?,
+    };
 
     let msg = cli.command.map(|command| match command {
         cli::Commands::Node { command } => handle_node_command(&status, command),
@@ -34,28 +42,28 @@ async fn main() -> Result<()> {
         cli::Commands::Mix { command } => handle_mix_command(&status, command),
         cli::Commands::Consent { command } => match command {
             cli::ConsentCommands::Grant { device } => {
-                let (id, serial, name) = find_device(&status, DeviceType::Source, &device)?;
+                let (id, listing) = find_device(&status, DeviceType::Source, &device)?;
                 Ok(DaemonRequest::Pipewire(APICommand::SetMicConsent(
-                    id, serial, name, true,
+                    id, listing, true,
                 )))
             }
             cli::ConsentCommands::Revoke { device } => {
-                let (id, serial, name) = find_device(&status, DeviceType::Source, &device)?;
+                let (id, listing) = find_device(&status, DeviceType::Source, &device)?;
                 Ok(DaemonRequest::Pipewire(APICommand::SetMicConsent(
-                    id, serial, name, false,
+                    id, listing, false,
                 )))
             }
         },
         cli::Commands::Arm { device } => {
-            let (id, serial, name) = find_device(&status, DeviceType::Target, &device)?;
+            let (id, listing) = find_device(&status, DeviceType::Target, &device)?;
             Ok(DaemonRequest::Pipewire(APICommand::SetOutputArmed(
-                id, serial, name, true,
+                id, listing, true,
             )))
         }
         cli::Commands::Disarm { device } => {
-            let (id, serial, name) = find_device(&status, DeviceType::Target, &device)?;
+            let (id, listing) = find_device(&status, DeviceType::Target, &device)?;
             Ok(DaemonRequest::Pipewire(APICommand::SetOutputArmed(
-                id, serial, name, false,
+                id, listing, false,
             )))
         }
         cli::Commands::Daemon { command } => handle_daemon_command(&status, command),
@@ -302,20 +310,27 @@ fn get_node_id_by_name(status: &DaemonStatus, name: &str) -> Result<Ulid> {
     bail!("Node name {} not Found", name);
 }
 
-/// A real device the daemon lists, by PipeWire node id or node.name: its node id, serial and
-/// node name, as a grant names it.
-fn find_device(
-    status: &DaemonStatus,
-    kind: DeviceType,
-    device: &str,
-) -> Result<(u32, u32, String)> {
+/// The device a command revokes or disarms.
+fn taken_from(command: &cli::Commands) -> Option<(DeviceType, &str)> {
+    match command {
+        cli::Commands::Consent {
+            command: cli::ConsentCommands::Revoke { device },
+        } => Some((DeviceType::Source, device)),
+        cli::Commands::Disarm { device } => Some((DeviceType::Target, device)),
+        _ => None,
+    }
+}
+
+/// A real device the daemon lists, by PipeWire node id or node.name: its node id and the id
+/// of its listing, as a grant names it.
+fn find_device(status: &DaemonStatus, kind: DeviceType, device: &str) -> Result<(u32, Ulid)> {
     let devices = &status.audio.devices[kind];
     let found = match device.parse::<u32>() {
         Ok(id) => devices.iter().find(|d| d.node_id == id),
         Err(_) => devices.iter().find(|d| d.name.as_deref() == Some(device)),
     };
     match found {
-        Some(d) => Ok((d.node_id, d.serial, d.name.clone().unwrap_or_default())),
+        Some(d) => Ok((d.node_id, d.id)),
         None => bail!("No {:?} device {} found", kind, device),
     }
 }
