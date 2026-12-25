@@ -688,6 +688,21 @@ cli node edit Speakers set-target-mute-state unmuted
 cli node edit Speakers2 remove
 sleep 0.5
 check "deleting Speakers2 leaves ci_hw_sink unlinked" pwh_ok hw-sink-none links --to ci_hw_sink --expect-count 0
+# A muted synced strip is silent itself, so a device that does not take the mute plays nothing.
+m_restart_players
+cli node edit Speakers attach-physical-node "$(pw_id ci_hw_sink)"
+cli node edit Speakers set-target-mute-state muted
+sleep 0.5
+pw-cli set-param "$(pw_id ci_hw_sink)" Props '{ mute: false }' > /dev/null
+sleep 0.5
+check "ci_hw_sink itself is not muted" pwh_ok sync-forced controls ci_hw_sink --expect-mute false
+check "a muted synced strip sends it exact silence" c_silent ci_hw_sink sync-strip-muted
+cli node edit Speakers set-target-mute-state unmuted
+sleep 0.5
+expect_fail "unmuted, it plays Alpha" c_silent ci_hw_sink sync-strip-unmuted
+cli node edit Speakers set-volume 40
+sleep 0.5
+cli node edit Speakers remove-physical-node 0
 
 # ------------------------------------------------------------------------------
 note "== 11. no other output: the desktop's fallback ends when a real one returns"

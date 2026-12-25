@@ -468,20 +468,10 @@ impl NodeManagementLocal for PipewireManager {
     }
 
     async fn node_create_physical_target(&mut self, desc: &DeviceDescription) -> Result<()> {
-        let node = self
-            .get_physical_target(desc.id)
-            .ok_or(anyhow!("Cannot Find Target"))?;
-
-        // If this node is supposed to sync with the attached devices, we'll create a passthrough
-        // node instead, otherwise create a volume filter.
-        if node.sync_with_devices {
-            self.filter_pass_create_id(desc.name.clone(), desc.id)
-                .await?;
-        } else {
-            // A 'Physical' Target is just a volume filter by itself with the ID of the device
-            self.filter_volume_create_id(desc.name.clone(), desc.id)
-                .await?;
-        }
+        // A 'Physical' Target is just a volume filter by itself with the ID of the device
+        // (Mixyard: see target_filter_volume for one that syncs with its devices).
+        self.filter_volume_create_id(desc.name.clone(), desc.id)
+            .await?;
 
         self.physical_target.insert(desc.id, vec![]);
 
