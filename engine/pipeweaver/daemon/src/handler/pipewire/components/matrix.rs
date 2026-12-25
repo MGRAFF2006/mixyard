@@ -50,6 +50,9 @@ pub(crate) struct MatrixState {
     /// are not reused until a sync has confirmed a core without them.
     retired_sources: HashSet<MatrixSlot>,
     retired_mixes: HashSet<MatrixSlot>,
+
+    /// A source that is being removed: its sends are silent.
+    pub(crate) faded_out: Option<Ulid>,
 }
 
 impl MatrixState {
@@ -65,6 +68,7 @@ impl MatrixState {
             edges: HashSet::new(),
             retired_sources: HashSet::new(),
             retired_mixes: HashSet::new(),
+            faded_out: None,
         }
     }
 
@@ -165,8 +169,8 @@ pub(crate) trait MatrixManagement {
     async fn matrix_attach_source(&mut self, id: Ulid) -> Result<()>;
     /// Unlink a source; `free` also releases its slot (the source is gone).
     async fn matrix_detach_source(&mut self, id: Ulid, free: bool) -> Result<()>;
-    /// Drop a source's sends from the profile and wait until they have faded out, before the
-    /// source is removed: its links go one channel at a time (#172).
+    /// Silence a source that is about to be removed, and wait until its sends have faded out. The
+    /// profile keeps them until it is gone.
     async fn matrix_fade_out_source(&mut self, id: Ulid);
     /// Relink a source after the end of its chain changed.
     async fn matrix_rewire_source(&mut self, id: Ulid) -> Result<()>;
@@ -314,7 +318,10 @@ impl MatrixManagement for PipewireManager {
     }
 
     async fn matrix_fade_out_source(&mut self, id: Ulid) {
-        self.profile.forget_source(id);
+        if !self.profile.sends.iter().any(|send| send.source == id) {
+            return;
+        }
+        self.matrix.faded_out = Some(id);
         // The source is removed either way.
         if let Err(e) = self.matrix_sync(true).await {
             warn!("[Matrix] Removing source {id} without its fade: {e}");
@@ -479,6 +486,7 @@ impl MatrixLocal for PipewireManager {
             .profile
             .sends
             .iter()
+            .filter(|send| self.matrix.faded_out != Some(send.source))
             .filter_map(|send| {
                 Some(MatrixSend {
                     source: *sources.get(&send.source)?,
