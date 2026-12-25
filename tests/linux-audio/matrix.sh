@@ -194,9 +194,8 @@ m_loss() {
     --amplitude "$AMP" --ramp-ms 10 --max-ratio 2 --min-zero-frames "$RATE" --min-full-ms 500 || return 1
   # Only the sources that still sound: in the second of the loss, the lost tone's
   # end leaks into an absent-send measurement. The after-loss capture checks those.
-  # Charlie is fitted but not checked; its 10 ms fade and the tail the resampler adds
-  # to it touch up to three adjacent 10 ms
-  # blocks, which may glitch on either channel.
+  # Charlie is fitted but not checked; its 10 ms fade and the short tail after it
+  # touch up to three adjacent 10 ms blocks, which may glitch on either channel.
   for mix in rec aux; do
     LEVELS_JSON+=("$CASE_OUT/levels-loss-$mix.json")
     # shellcheck disable=SC2046
@@ -207,7 +206,7 @@ m_loss() {
       return 1
   done
   # Negative control: 40 ms at 10 % gain on one channel, off the block grid,
-  # is more glitched blocks than one loss accounts for.
+  # is more wrong blocks than one loss accounts for.
   pwh_ok loss-dip-wav mutate --captured "$CASE_OUT/loss-rec.wav" --out "$CASE_OUT/loss-dip.wav" \
     --frame $((RATE / 2 + RATE / 200)) --frames $((RATE / 25)) --channel 1 --gain 0.1
   # shellcheck disable=SC2046
