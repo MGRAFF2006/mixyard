@@ -1168,9 +1168,11 @@ def cmd_metadata_changes(args):
 
 # One message in PipeWire's own protocol log (PIPEWIRE_DEBUG=conn.protocol-native:4),
 # followed by its content, one value per line.
-PROTOCOL_OUT = re.compile(r">>> out: id:(\d+) op:(\d+) ")
-PROTOCOL_OTHER = re.compile(r">>> out: done|<<< in")
-PROTOCOL_VALUE = re.compile(r"spa_debugc?_pod_value\(\)\] +(?:(Int) (-?\d+)|(String) \"(.*)\"|(None)|(\w+).*)$")
+# Matched from the start of the line, so that no value can pass for something else.
+PROTOCOL_LINE = r"[^|]*\| *\[[^\]]*\] "
+PROTOCOL_OUT = re.compile(PROTOCOL_LINE + r">+ out: id:(\d+) op:(\d+) ")
+PROTOCOL_OTHER = re.compile(PROTOCOL_LINE + r"(?:>+ out: done|<+ in)")
+PROTOCOL_VALUE = re.compile(PROTOCOL_LINE + r" *(?:(Int) (-?\d+)|(String) \"(.*)|(None)|(\w+).*)")
 METADATA_SET, METADATA_CLEAR = 1, 2  # methods of PipeWire:Interface:Metadata
 
 
@@ -1178,15 +1180,15 @@ def sent_messages(lines):
     """The messages a client sent: (object id, method, [values])."""
     message = None
     for line in lines:
-        start = PROTOCOL_OUT.search(line)
-        if start or PROTOCOL_OTHER.search(line):
+        start = PROTOCOL_OUT.match(line)
+        if start or PROTOCOL_OTHER.match(line):
             if message:
                 yield message
             message = (int(start.group(1)), int(start.group(2)), []) if start else None
         elif message:
-            m = PROTOCOL_VALUE.search(line)
+            m = PROTOCOL_VALUE.match(line)
             if m and m.group(6) != "Struct":
-                message[2].append(int(m.group(2)) if m.group(1) else m.group(4) if m.group(3)
+                message[2].append(int(m.group(2)) if m.group(1) else m.group(4).rstrip("\n").removesuffix('"') if m.group(3)
                                   else None if m.group(5) else m.group(6))
     if message:
         yield message

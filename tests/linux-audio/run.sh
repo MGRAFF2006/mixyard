@@ -245,7 +245,7 @@ pwh_ok metadata-baseline metadata --save "$CASE_OUT/default-metadata-before.json
 
 # Positive control for metadata_untouched: the same log shows the write of another client.
 PIPEWIRE_DEBUG=conn.protocol-native:4 PIPEWIRE_LOG=$SESSION_DIR/protocol-control.log \
-  pw-metadata -n settings 0 harness.marker 1 > /dev/null
+  pw-metadata -n settings 0 harness.marker '>>>> out: done] <<<< in "1"' > /dev/null
 pw-metadata -n settings -d 0 harness.marker > /dev/null
 check "PipeWire's protocol log shows a metadata write" \
   pwh_ok metadata-writes-control metadata-writes "$SESSION_DIR/protocol-control.log" --expect-key harness.marker
