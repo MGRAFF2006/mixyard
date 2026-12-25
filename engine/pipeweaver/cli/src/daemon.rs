@@ -9,7 +9,7 @@ use pipeweaver_ipc::commands::{
     APICommand, DaemonCommand, DaemonRequest, DaemonResponse, DaemonStatus, ENGINE_NOT_READY,
     PWCommandResponse,
 };
-use pipeweaver_ipc::socket_path::{DAEMON_LOCK, socket_path};
+use pipeweaver_ipc::socket_path::{DAEMON_LOCK, DAEMON_STOPPED, socket_path};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::MetadataExt;
@@ -234,8 +234,14 @@ impl DaemonLock {
 
     /// Why the daemon could not stop cleanly, once it has ended.
     pub fn failure(&mut self) -> Option<String> {
-        let mut reason = String::new();
-        self.file.read_to_string(&mut reason).ok()?;
-        (!reason.is_empty()).then_some(reason)
+        let mut result = String::new();
+        if let Err(e) = self.file.read_to_string(&mut result) {
+            return Some(format!("its lock file cannot be read ({e})"));
+        }
+        match result.as_str() {
+            DAEMON_STOPPED => None,
+            "" => Some("it was killed or crashed before it was done".into()),
+            _ => Some(result),
+        }
     }
 }

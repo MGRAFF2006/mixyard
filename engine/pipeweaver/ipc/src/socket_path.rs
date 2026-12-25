@@ -27,6 +27,10 @@ pub const SOCKET_FILE_NAME: &str = "daemon.socket";
 /// cleanly. Whoever has the file open keeps the one of that daemon.
 pub const DAEMON_LOCK: &str = "daemon.lock";
 
+/// What a daemon that stopped cleanly writes into its [`DAEMON_LOCK`] at the end. One that could
+/// not writes the reason, and one that was killed or crashed leaves the file empty.
+pub const DAEMON_STOPPED: &str = "stopped";
+
 /// The socket path for this user, from `$XDG_RUNTIME_DIR`, after checking that the runtime
 /// directory is private to this user.
 pub fn socket_path() -> Result<PathBuf> {

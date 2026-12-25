@@ -171,6 +171,13 @@ fn back_up_layout(store: &Path, status: &DaemonStatus) -> std::io::Result<PathBu
         .recursive(true)
         .mode(0o700)
         .create(&directory)?;
+    // Not through a symbolic link: `preview.sh uninstall --purge` leaves such a directory alone.
+    if !directory.symlink_metadata()?.is_dir() {
+        return Err(std::io::Error::new(
+            ErrorKind::NotADirectory,
+            format!("{} is a symbolic link", directory.display()),
+        ));
+    }
     let layout = serde_json::to_vec_pretty(&status.audio.profile)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -179,14 +186,16 @@ fn back_up_layout(store: &Path, status: &DaemonStatus) -> std::io::Result<PathBu
     let path = std::iter::once(format!("engine-layout-{now}.json"))
         .chain((1..).map(|n| format!("engine-layout-{now}-{n}.json")))
         .map(|name| directory.join(name))
-        .find(|path| path.symlink_metadata().is_err())
+        .find(|path| {
+            path.symlink_metadata().is_err()
+                && path.with_extension("json.tmp").symlink_metadata().is_err()
+        })
         .expect("the names do not end");
     // Complete and on disk under its name before the engine changes.
     let unfinished = path.with_extension("json.tmp");
     let mut file = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .open(&unfinished)?;
     let written = (file.write_all(&layout))
