@@ -34,7 +34,9 @@ branch provides today.
   disarmed, device missing, mix peak above full scale); `consent`, `arm` and
   `stop` reach the daemon over its private local socket. A profile that routes
   a microphone or feeds a recording input needs `--reviewed`
-  ([CLI guide](docs/cli.md)).
+  ([CLI guide](docs/cli.md)). Before `apply` removes strips or mixes that no
+  earlier `apply` made, it saves the engine's layout to a file the daemon can
+  load again (#181).
 - **Linux preview from source.** `scripts/preview.sh` checks the build tools
   and the PipeWire session, builds with `--locked`, runs the daemon in a
   terminal or installs it as a systemd user service, and uninstalls it

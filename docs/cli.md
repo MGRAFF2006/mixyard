@@ -92,8 +92,18 @@ into it, usually to the default output. An output strip set (in the web UI)
 to sync mute and volume with its devices is muted through those devices,
 which the desktop can unmute (#185). Filters, colours, order, mute buttons,
 input trim and application assignments are not part of a profile and stay
-as they are. A
-profile that routes a microphone or feeds a recording input needs
+as they are.
+
+Before it removes a strip or mix from an engine that does not match the last
+draft (a layout built in the web UI, say), `apply` saves the engine's whole
+layout, filters included, as `engine-layout-<unix time>.json` in a directory
+next to the profile store (`~/.local/share/mixyard/profiles-replaced`) and
+reports the path as `replacedLayoutSavedAs` (otherwise `null`). To go back to it, stop the daemon,
+copy that file over `~/.config/mixyard-daemon/mixyard-profile.json` and start
+the daemon; real devices then need attaching again. If the file cannot be
+written, the engine is not changed. Only `scripts/preview.sh uninstall --purge` deletes these files.
+
+A profile that routes a microphone or feeds a recording input needs
 `--reviewed`; the check runs before anything is written or sent.
 
 ### `status`
@@ -139,7 +149,7 @@ profile that routes a microphone or feeds a recording input needs
 | 0 | done (a status or plan may still report problems; `apply` exits 0 when only `blocked` devices keep the engine from the draft, so check `matchesDesired`) |
 | 2 | usage |
 | 3 | invalid input or policy (`review-required`, `unsupported-by-engine`, `invalid-policy`, `no-such-send`, `no-such-output`, `no-such-device`, `ambiguous-device`, `no-desired-state`) |
-| 4 | I/O, or no daemon (`daemon-not-running`, `daemon-unreachable`, `stop-timeout`, `lock-failed`); after the draft was saved the message says so |
+| 4 | I/O, or no daemon (`daemon-not-running`, `daemon-unreachable`, `stop-timeout`, `lock-failed`, `backup-failed`); after the draft was saved the message says so |
 | 5 | profile store conflict |
 | 6 | the engine refused a change, or differs from the draft after `apply` (`engine-rejected`, `engine-differs`) |
 

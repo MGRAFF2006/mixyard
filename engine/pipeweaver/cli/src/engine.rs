@@ -20,7 +20,8 @@ use pipeweaver_profile::{MAX_SEND_DB, MIN_SEND_DB};
 use pipeweaver_shared::DeviceType;
 use serde_json::json;
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -138,11 +139,73 @@ fn without_double_dash(args: &[OsString], at: usize) -> Vec<OsString> {
     args
 }
 
-fn open_store(path: Option<PathBuf>) -> Result<Store, CliError> {
-    Ok(Store::new(match path {
+fn store_directory(path: Option<PathBuf>) -> Result<PathBuf, CliError> {
+    Ok(match path {
         Some(p) => p,
         None => profiles::default_directory()?,
-    })?)
+    })
+}
+
+fn open_store(path: Option<PathBuf>) -> Result<Store, CliError> {
+    Ok(Store::new(store_directory(path)?)?)
+}
+
+/// Whether `plan` removes strips or mixes that no `mixyard apply` put there: the engine is not in
+/// the state of the draft before this one, so it was changed in the web UI or never applied to.
+fn removes_unsaved_layout(
+    plan: &reconcile::Plan,
+    before: Option<&Desired>,
+    status: &DaemonStatus,
+) -> bool {
+    let removes = plan.steps.iter().any(|s| {
+        matches!(
+            s.command,
+            APICommand::RemoveNode(_) | APICommand::DeleteMix(_)
+        )
+    });
+    removes
+        && before.is_none_or(|before| {
+            let differs = reconcile::plan(before, status);
+            !differs.steps.is_empty() || !differs.waiting.is_empty()
+        })
+}
+
+/// Keep the engine's layout as a file the daemon can load, in `<store>-replaced`: the store's own
+/// directory may hold nothing but its data.
+fn back_up_layout(store: &Path, status: &DaemonStatus) -> std::io::Result<PathBuf> {
+    let store = std::path::absolute(store)?;
+    let mut name = store.file_name().ok_or(ErrorKind::InvalidInput)?.to_owned();
+    name.push("-replaced");
+    let directory = store.with_file_name(name);
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&directory)?;
+    let layout = serde_json::to_vec_pretty(&status.audio.profile)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |t| t.as_secs());
+    let mut name = format!("engine-layout-{now}.json");
+    for n in 1.. {
+        let path = directory.join(&name);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path);
+        match file {
+            Ok(mut file) => {
+                file.write_all(&layout)?;
+                file.sync_all()?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && n < 100 => {
+                name = format!("engine-layout-{now}-{n}.json");
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
 }
 
 fn map(config: &Config) -> Result<Desired, CliError> {
@@ -181,7 +244,8 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         return Err(usage());
     }
     let dry_run = opts.flags.contains(&"--dry-run");
-    let store = open_store(opts.store)?;
+    let directory = store_directory(opts.store)?;
+    let store = Store::new(&directory)?;
     let file: Option<Config> = opts
         .positional
         .first()
@@ -237,6 +301,8 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
             }),
         );
     }
+    // A draft this version cannot map counts as none: the engine is then not known to match it.
+    let before = snapshot.draft.as_ref().and_then(|c| map(c).ok());
     // The config becomes the desired draft before the engine changes.
     let (store_revision, desired) = match file {
         Some(config) => {
@@ -248,6 +314,7 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     };
 
     let mut done: Vec<Step> = Vec::new();
+    let mut backup = None;
     let mut last = None;
     let mut previous: Option<Vec<(String, String, String)>> = None;
     for _ in 0..max_passes(&desired) {
@@ -272,6 +339,22 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
             break;
         }
         previous = Some(this);
+        if done.is_empty() && removes_unsaved_layout(&plan, before.as_ref(), &status) {
+            let saved = back_up_layout(&directory, &status).map_err(|e| {
+                CliError::new(
+                    "backup-failed",
+                    format!(
+                        "The engine holds strips or mixes this profile removes, and its layout \
+                         could not be saved next to {} first: {e}. The engine was not changed; \
+                         desired revision {} is saved.",
+                        directory.display(),
+                        desired.revision
+                    ),
+                    4,
+                )
+            })?;
+            backup = Some(saved);
+        }
         for step in plan.steps {
             let result = engine
                 .run(step.command.clone())
@@ -281,12 +364,16 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
                 Err(message) => {
                     return Err(rejected(format!(
                         "The engine refused {} {} ({}): {message}. {} earlier step(s) were \
-                         applied; desired revision {} is saved; `mixyard status` shows the rest.",
+                         applied; desired revision {} is saved; `mixyard status` shows the rest.{}",
                         step.action,
                         step.subject,
                         step.detail,
                         done.len(),
-                        desired.revision
+                        desired.revision,
+                        backup.as_ref().map_or(String::new(), |p| format!(
+                            " The layout before is saved in {}.",
+                            p.display()
+                        ))
                     )));
                 }
             }
@@ -311,6 +398,7 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
             "schemaVersion": 1, "mode": "engine-apply", "dryRun": false,
             "desiredRevision": desired.revision, "storeRevision": store_revision,
             "steps": done, "blocked": report.blocked,
+            "replacedLayoutSavedAs": backup,
             "matchesDesired": report.matches_desired, "audioApplied": report.audio_applied,
             "devices": report.devices, "warnings": report.warnings, "notes": report.notes,
         }),

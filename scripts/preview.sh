@@ -273,6 +273,13 @@ check_unit_ours() {
 # refuses such a store, it leaves one alone that has a symbolic link in its path or
 # holds anything but its own regular files; it never deletes recursively.
 purge_store() {
+  # The layouts `mixyard apply` saved before replacing them, next to the store.
+  local replaced=$STORE-replaced
+  if [ -d "$replaced" ] && ! symlink_in_path "$replaced"; then
+    rm -f -- "$replaced"/engine-layout-*.json
+    rmdir -- "$replaced" 2> /dev/null && say "Deleted $replaced" ||
+      say "Kept $replaced: it holds files that are not Mixyard's; delete it yourself"
+  fi
   [ -e "$STORE" ] || [ -L "$STORE" ] || return 0
   local foreign
   if symlink_in_path "$STORE"; then
