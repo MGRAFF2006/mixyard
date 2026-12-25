@@ -38,6 +38,7 @@ const OWN_HOST: &str = "127.0.0.1";
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Rejection {
     OtherUser,
+    UnknownUser,
     MissingHost,
     RepeatedHeader,
     ForeignHost,
@@ -48,6 +49,9 @@ impl Rejection {
     fn message(&self) -> &'static str {
         match self {
             Rejection::OtherUser => "Forbidden: another user runs this Mixyard daemon",
+            Rejection::UnknownUser => {
+                "Forbidden: Mixyard cannot tell which user connects (see the daemon's log)"
+            }
             Rejection::MissingHost => "Forbidden: missing Host header",
             Rejection::RepeatedHeader => "Forbidden: repeated Host or Origin header",
             Rejection::ForeignHost => "Forbidden: this API only answers to Host 127.0.0.1",
@@ -61,7 +65,7 @@ fn is_own_authority(authority: &str, port: u16) -> bool {
 }
 
 /// Whether the kernel lists user `uid` as the owner of the socket at `peer` that is connected to
-/// 127.0.0.1:`port`. `tables` are the contents of `/proc/net/tcp` and `/proc/net/tcp6`; a client
+/// 127.0.0.1:`port`. `tables` are the contents of `/proc/self/net/tcp` and `tcp6`; a client
 /// that uses an IPv6 socket for an IPv4 address is in the second. A closed socket belongs to
 /// nobody (the kernel shows user 0 without a socket inode for it).
 fn belongs_to(uid: u32, peer: SocketAddr, port: u16, tables: &[String]) -> bool {
@@ -87,17 +91,56 @@ fn belongs_to(uid: u32, peer: SocketAddr, port: u16, tables: &[String]) -> bool 
     })
 }
 
-/// Whether the client of this request is the daemon's own user. Anything unclear is a no.
-fn from_own_user(peer: Option<SocketAddr>) -> bool {
+/// Whether the kernel shows `uid` for this user only. In a user namespace that maps just some
+/// users, it shows all the others as the overflow user.
+fn is_unique(uid: u32, uid_map: &str, overflow: &str) -> bool {
+    let every_user = uid_map
+        .split_ascii_whitespace()
+        .eq(["0", "0", "4294967295"]);
+    every_user
+        || overflow
+            .trim()
+            .parse()
+            .is_ok_and(|overflow: u32| overflow != uid)
+}
+
+/// Accepts the daemon's own user as the client of a request. Anything unclear is a no.
+fn check_user(peer: Option<SocketAddr>) -> Result<(), Rejection> {
     let Some(peer) = peer else {
         // Requests that came over a connection always have a peer; unit tests make some without.
-        return cfg!(test);
+        return if cfg!(test) {
+            Ok(())
+        } else {
+            Err(Rejection::UnknownUser)
+        };
     };
-    let tables = ["/proc/net/tcp", "/proc/net/tcp6"]
-        .map(|path| std::fs::read_to_string(path).unwrap_or_default());
+    let read = |path: &str| {
+        std::fs::read_to_string(path).map_err(|e| {
+            warn!("[HTTP] Cannot read {path}: {e}");
+            Rejection::UnknownUser
+        })
+    };
     // SAFETY: geteuid has no preconditions and cannot fail.
     let uid = unsafe { libc::geteuid() };
-    belongs_to(uid, peer, crate::HTTP_PORT, &tables)
+    if !is_unique(
+        uid,
+        &read("/proc/self/uid_map")?,
+        // Not there when a service sees only the process part of /proc.
+        &std::fs::read_to_string("/proc/sys/kernel/overflowuid").unwrap_or("65534".to_string()),
+    ) {
+        warn!("[HTTP] In this user namespace, user {uid} stands for others too");
+        return Err(Rejection::UnknownUser);
+    }
+    // The second is missing without IPv6.
+    let tables = [
+        read("/proc/self/net/tcp")?,
+        std::fs::read_to_string("/proc/self/net/tcp6").unwrap_or_default(),
+    ];
+    if belongs_to(uid, peer, crate::HTTP_PORT, &tables) {
+        Ok(())
+    } else {
+        Err(Rejection::OtherUser)
+    }
 }
 
 /// Decide whether a request may reach the control API.
@@ -135,8 +178,8 @@ pub(crate) async fn loopback_guard(
             .collect::<Vec<_>>()
     };
     let (hosts, origins) = (values(HOST), values(ORIGIN));
-    let verdict = if !from_own_user(req.peer_addr()) {
-        Err(Rejection::OtherUser)
+    let verdict = if let Err(rejection) = check_user(req.peer_addr()) {
+        Err(rejection)
     } else if hosts.len() > 1 || origins.len() > 1 {
         Err(Rejection::RepeatedHeader)
     } else {
@@ -174,6 +217,16 @@ mod tests {
     use super::*;
 
     const PORT: u16 = 6498;
+
+    #[test]
+    fn the_overflow_user_counts_only_where_every_user_is_mapped() {
+        let (host, container) = ("         0          0 4294967295\n", " 65534 100000 1\n");
+        assert!(is_unique(1000, host, "65534\n"));
+        assert!(is_unique(65534, host, "65534\n"));
+        assert!(is_unique(1000, container, "65534\n"));
+        assert!(!is_unique(65534, container, "65534\n"));
+        assert!(!is_unique(1000, container, ""));
+    }
 
     #[test]
     #[cfg(target_endian = "little")]
