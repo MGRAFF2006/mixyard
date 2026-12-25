@@ -58,6 +58,12 @@ export class Websocket {
         self.#disconnect_callback = undefined
       }
 
+      // Mixyard: no answer comes any more, so nothing may go on waiting for one.
+      const waiting = Object.keys(self.#message_queue)
+      for (const id of waiting) {
+        self.#fulfill_promise(id, 'The connection to Mixyard was lost', false)
+      }
+
       self.#websocket.close()
     })
 
@@ -251,8 +257,9 @@ export function runWebsocket() {
             websocket_meter.connect();
           }
         })
-      // No .catch() here — if get_status() rejects, it's because the socket
-      // closed, which already triggers on_disconnect above
+        // If get_status() rejects, it's because the socket closed, which
+        // already triggers on_disconnect above
+        .catch(() => {})
     })
     .catch(() => {
       // Only reached if connect() itself failed

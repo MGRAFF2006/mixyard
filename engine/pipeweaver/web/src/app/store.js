@@ -112,6 +112,12 @@ export const store = reactive({
       return;
     }
 
+    // Mixyard: a patch that was on its way while the status was read is in it already.
+    const serial = json.Patch.find((patch) => patch.path === '/serial')?.value
+    if (serial <= this.status.serial) {
+      return;
+    }
+
     for (let patch of json.Patch) {
       if (this.pausedPaths.includes(patch.path)) {
         continue
