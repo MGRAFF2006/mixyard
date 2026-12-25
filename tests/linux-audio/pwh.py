@@ -1487,6 +1487,7 @@ def cmd_terminal(args):
     def terminal():
         os.setsid()
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)  # a suite started with nohup ignores it
 
     closing = []
     signal.signal(signal.SIGUSR1, lambda *_: closing.append(True))
