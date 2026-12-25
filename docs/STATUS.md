@@ -47,5 +47,5 @@ the removed stack is in Git history before its removal.
   [`nightly.yml`](../.github/workflows/nightly.yml) runs the core on Windows,
   macOS, beta and the release toolchain plus the DSP render; it also gates
   [`release.yml`](../.github/workflows/release.yml), which builds the Linux
-  engine archive.
+  engine archive with its installer.
 - Shipped changes: [CHANGELOG](../CHANGELOG.md) and GitHub releases.

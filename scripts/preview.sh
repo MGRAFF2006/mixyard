@@ -10,13 +10,17 @@
 #                                         ~/.local/bin and the login autostart entry
 #   scripts/preview.sh uninstall --purge  also delete Mixyard's settings, profiles and logs
 #
+# In a release archive this script is `install.sh`, next to the programs: it then checks, runs,
+# installs and uninstalls those and builds nothing.
+#
 # Guide: docs/install-linux.md. Nothing here needs root, and nothing touches your
 # PipeWire or WirePlumber configuration.
 set -euo pipefail
 
+SELF=scripts/preview.sh
 say() { printf '%s\n' "$*"; }
 die() {
-  printf 'preview.sh: %s\n' "$*" >&2
+  printf '%s: %s\n' "${SELF##*/}" "$*" >&2
   exit 1
 }
 
@@ -39,19 +43,23 @@ plain_path() {
   [[ $2 == *[!/]* ]] || die "$1=$2 is not supported"
 }
 
-# The checkout this script is in, through symbolic links as the kernel resolved them.
+# The directory this script is in, through symbolic links, also one to the script itself.
 unset CDPATH
-plain_chars "the script's path" "${BASH_SOURCE[0]}"
-case ${BASH_SOURCE[0]} in
-  */*) ROOT=${BASH_SOURCE[0]%/*}/.. ;;
-  *) ROOT=.. ;;
-esac
 # The trailing "." keeps a final newline that command substitution would drop.
-ROOT=$(cd -P -- "$ROOT" && pwd -P && echo .)
-ROOT=${ROOT%$'\n.'}
-plain_path "the checkout's path" "$ROOT"
-ENGINE=$ROOT/engine/pipeweaver
-BUILD_DIR=$ENGINE/target/release
+HERE=$(readlink -f -- "${BASH_SOURCE[0]}" && echo .)
+HERE=${HERE%$'\n.'}
+if [ "${HERE##*/}" = install.sh ]; then
+  # In a release archive. Its path ends up in no file, so it may be any.
+  HERE=${HERE%/*}
+  SELF=./install.sh
+  ENGINE=""
+  BUILD_DIR=$HERE
+else
+  HERE=${HERE%/*}
+  plain_path "the checkout's path" "${HERE%/*}"
+  ENGINE=${HERE%/*}/engine/pipeweaver
+  BUILD_DIR=$ENGINE/target/release
+fi
 BINARIES=(mixyard-daemon mixyard mixyard-client)
 UI_URL=http://127.0.0.1:6498
 UI_PORT=6498
@@ -132,7 +140,22 @@ pkg_hint() {
 PROBLEMS=()
 problem() { PROBLEMS+=("$*"); }
 
+# check_programs: the archive's programs start on this system (its processor, C library and
+# PipeWire library).
+check_programs() {
+  local bin error
+  for bin in "${BINARIES[@]}"; do
+    if ! error=$("$BUILD_DIR/$bin" --help 2>&1 > /dev/null); then
+      problem "$bin does not run on this system: ${error:-no error message}"
+    fi
+  done
+}
+
 check_build_tools() {
+  if [ -z "$ENGINE" ]; then
+    check_programs
+    return
+  fi
   local v
   if ! command -v cargo > /dev/null || ! command -v rustc > /dev/null; then
     problem "Rust is missing. Install it with rustup: https://rustup.rs (then open a new terminal)"
@@ -203,12 +226,16 @@ cmd_check() {
   [ "$(uname -s)" = Linux ] || die "the preview runs on Linux only"
   check_build_tools
   check_session
-  report "build tools and a PipeWire session with WirePlumber"
+  report "$NEEDS and a PipeWire session with WirePlumber"
 }
+
+NEEDS="build tools"
+[ -n "$ENGINE" ] || NEEDS="the programs in this directory"
 
 cmd_build() {
   check_build_tools
-  report "build tools"
+  report "$NEEDS"
+  [ -n "$ENGINE" ] || return 0
   say "Building in $ENGINE (the first build takes a few minutes)..."
   # The target directory is fixed so the binaries used below are the ones just built,
   # whatever CARGO_TARGET_DIR or a cross-compile target in the environment says.
@@ -379,6 +406,12 @@ cmd_run() {
   exec "$BUILD_DIR/mixyard-daemon" --background
 }
 
+# is_program PATH: a program of Mixyard's, and not one of the user's with its name. The names of
+# the engine's crates are in each of the three.
+is_program() {
+  [ -f "$1" ] && [ ! -L "$1" ] && [ "$(head -c 4 -- "$1" | tr -d '\0')" = $'\x7fELF' ] && grep -q mixyard_engine_ -- "$1"
+}
+
 # service_up: the daemon answers with its engine up, and the service's process is this user's only
 # daemon, so the answer is its own and not that of another one that was started meanwhile.
 service_up() {
@@ -388,9 +421,47 @@ service_up() {
   [ "${pid:-0}" != 0 ] && [ "$(pgrep -u "$(id -u)" -x mixyard-daemon)" = "$pid" ]
 }
 
+wait_for_service() {
+  local _
+  for _ in $(seq 60); do
+    service_up && return 0 # with the number: end_install calls this from a trap
+    sleep 0.5
+  done
+  return 1
+}
+
+# activate DIR: put the programs in DIR in place of the installed ones and start the service.
+activate() {
+  local bin
+  for bin in "${BINARIES[@]}"; do
+    [ ! -e "$1/$bin" ] || mv -f -- "$1/$bin" "$INSTALL_DIR/$bin" || return 1
+  done
+  systemctl --user reset-failed "$UNIT_NAME" 2> /dev/null || true
+  systemctl --user restart "$UNIT_NAME" && wait_for_service
+}
+
+# end_install: at the script's end, also after an error or Ctrl-C. An update that did not get to
+# a daemon that answers is undone.
+STAGE=""
+ACTIVATING=0
+end_install() {
+  # Nothing may stop this: not a second Ctrl-C, and not a terminal that is gone, for which each
+  # message has its `|| true`.
+  trap '' HUP INT PIPE
+  if [ $ACTIVATING = 1 ] && [ -e "$STAGE/old/mixyard-daemon" ]; then
+    say "Going back to the programs before the update..." >&2 || true
+    if activate "$STAGE/old"; then
+      say "They run again." >&2 || true
+    else
+      say "They are back in $INSTALL_DIR, but the service does not come up with them either." >&2 || true
+    fi
+  fi
+  rm -rf -- "$STAGE"
+}
+
 cmd_install() {
   if ! command -v systemctl > /dev/null || ! systemctl --user show-environment > /dev/null 2>&1; then
-    die "no systemd user manager here; use 'scripts/preview.sh run' instead"
+    die "no systemd user manager here; use '$SELF run' instead"
   fi
   cmd_build
   check_session
@@ -409,15 +480,29 @@ cmd_install() {
     die "cannot write a service for $INSTALL_DIR: the path contains a quote, backslash, \$ or %" ;;
   esac
 
-  mkdir -p "$INSTALL_DIR" "${unit%/*}"
   local bin
   for bin in "${BINARIES[@]}"; do
-    install -m 0755 "$BUILD_DIR/$bin" "$INSTALL_DIR/$bin"
+    if [ -e "$INSTALL_DIR/$bin" ] || [ -L "$INSTALL_DIR/$bin" ]; then
+      is_program "$INSTALL_DIR/$bin" ||
+        die "$INSTALL_DIR/$bin exists and is not a program of Mixyard's; move it away first"
+    fi
   done
-  local tmp
-  tmp=$(mktemp "${unit%/*}/.$UNIT_NAME.XXXXXX")
-  cat > "$tmp" << EOF
-$UNIT_MARK; 'scripts/preview.sh uninstall' removes it.
+  # An update keeps "start on login" switched off if the user did that in the UI.
+  # (A unit without programs is from an install that did not get far.)
+  local enable=1
+  if [ -f "$unit" ] && [ -e "$INSTALL_DIR/mixyard-daemon" ] && ! systemctl --user is-enabled --quiet "$UNIT_NAME"; then enable=0; fi
+
+  # Everything is ready before the first program is replaced.
+  mkdir -p "$INSTALL_DIR" "${unit%/*}"
+  STAGE=$(mktemp -d "$INSTALL_DIR/.mixyard.XXXXXX")
+  trap end_install EXIT
+  mkdir "$STAGE/old"
+  for bin in "${BINARIES[@]}"; do
+    install -m 0755 "$BUILD_DIR/$bin" "$STAGE/$bin"
+    [ ! -e "$INSTALL_DIR/$bin" ] || cp -p -- "$INSTALL_DIR/$bin" "$STAGE/old/$bin"
+  done
+  cat > "$STAGE/$UNIT_NAME" << EOF
+$UNIT_MARK; '$SELF uninstall' removes it.
 [Unit]
 Description=Mixyard audio routing daemon (Linux preview)
 Documentation=https://github.com/MGRAFF2006/mixyard/blob/main/docs/install-linux.md
@@ -434,34 +519,25 @@ RestartSec=5
 [Install]
 WantedBy=default.target
 EOF
-  chmod 0644 "$tmp"
-  mv -f -- "$tmp" "$unit"
+  install -m 0644 "$STAGE/$UNIT_NAME" "$unit"
   systemctl --user daemon-reload
   # A failed query stops here and keeps the unit; only a different answer rolls back.
   loaded=$(loaded_unit)
   if [ "$loaded" != "$unit" ]; then
     rm -f -- "$unit"
     systemctl --user daemon-reload
-    die "systemd's user manager does not load units from ${unit%/*} (is XDG_CONFIG_HOME different in your session?); use 'scripts/preview.sh run' instead"
+    die "systemd's user manager does not load units from ${unit%/*} (is XDG_CONFIG_HOME different in your session?); use '$SELF run' instead"
   fi
   # The service replaces the UI's "start on login" entry; both would race at login.
   remove_autostart
-  systemctl --user enable "$UNIT_NAME"
-  # A reinstall replaces the binary the running service uses.
-  systemctl --user restart "$UNIT_NAME"
-
-  local _ up=0
-  for _ in $(seq 60); do
-    if service_up; then
-      up=1
-      break
-    fi
-    sleep 0.5
-  done
-  [ $up = 1 ] ||
-    die "the service did not come up. See: journalctl --user -u $UNIT_NAME -n 50"
+  [ $enable = 0 ] || systemctl --user enable "$UNIT_NAME"
+  # A reinstall replaces the programs of the running service.
+  ACTIVATING=1
+  activate "$STAGE" || die "the service did not come up. See: journalctl --user -u $UNIT_NAME -n 100"
+  ACTIVATING=0
   say ""
-  say "Installed ${BINARIES[*]} in $INSTALL_DIR and started $UNIT_NAME (it starts with your session)."
+  say "Installed ${BINARIES[*]} in $INSTALL_DIR and started $UNIT_NAME."
+  [ $enable = 0 ] || say "It starts with your session."
   case ":$PATH:" in *":$INSTALL_DIR:"*) ;; *) say "Add $INSTALL_DIR to your PATH to run 'mixyard' directly." ;; esac
   say "Mixyard UI: $UI_URL"
 }
@@ -471,7 +547,7 @@ cmd_uninstall() {
   case "$#:${1:-}" in
     0:) ;;
     1:--purge) purge=1 ;;
-    *) die "usage: scripts/preview.sh uninstall [--purge]" ;;
+    *) die "usage: $SELF uninstall [--purge]" ;;
   esac
 
   # First stop everything that runs Mixyard; nothing is removed before it has exited.
@@ -490,7 +566,7 @@ cmd_uninstall() {
   # a no-op when nothing listens.
   local bin mixyard=""
   for bin in "$INSTALL_DIR/mixyard" "$BUILD_DIR/mixyard"; do
-    [ -x "$bin" ] && { mixyard=$bin; break; }
+    is_program "$bin" && { mixyard=$bin; break; }
   done
   if daemon_alive; then
     [ -n "$mixyard" ] || die "a mixyard-daemon runs, but no mixyard command is here to stop it; stop it yourself and run this again"
@@ -517,9 +593,11 @@ cmd_uninstall() {
   # that the UI's "start on login" setting writes.
   local path
   for path in "$INSTALL_DIR/mixyard-daemon" "$INSTALL_DIR/mixyard" "$INSTALL_DIR/mixyard-client"; do
-    if [ -e "$path" ]; then
+    if is_program "$path"; then
       rm -f -- "$path"
       say "Removed $path"
+    elif [ -e "$path" ] || [ -L "$path" ]; then
+      say "Kept $path: it is not a program of Mixyard's"
     fi
   done
   remove_autostart
@@ -545,12 +623,28 @@ cmd_uninstall() {
     for path in "${dirs[@]}"; do
       if [ -e "$path" ]; then say "Kept $path"; fi
     done
-    say "Settings, profiles and logs are kept. 'scripts/preview.sh uninstall --purge' deletes them."
+    say "Settings, profiles and logs are kept. '$SELF uninstall --purge' deletes them."
   fi
-  say "The build stays: $ENGINE/target ('cargo clean' there removes it), $ENGINE/web/node_modules and $ENGINE/daemon/web-content."
+  [ -z "$ENGINE" ] || say "The build stays: $ENGINE/target ('cargo clean' there removes it), $ENGINE/web/node_modules and $ENGINE/daemon/web-content."
 }
 
-usage() { sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() {
+  if [ -n "$ENGINE" ]; then
+    sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    return
+  fi
+  cat << 'EOF'
+Run or install the Mixyard Linux preview from this directory.
+
+  ./install.sh check              check what running needs
+  ./install.sh run                run the daemon in this terminal (Ctrl-C stops it)
+  ./install.sh install            copy the programs to ~/.local/bin and start a systemd user
+                                  service that starts with your session; also updates one
+  ./install.sh uninstall          stop Mixyard; remove the service, the programs in
+                                  ~/.local/bin and the login autostart entry
+  ./install.sh uninstall --purge  also delete Mixyard's settings, profiles and logs
+EOF
+}
 
 command=${1:-}
 [ $# -gt 0 ] && shift
@@ -559,7 +653,10 @@ case "$command" in
 esac
 case "$command" in
   check) cmd_check ;;
-  build) cmd_build ;;
+  build)
+    [ -n "$ENGINE" ] || die "there is nothing to build here: use './install.sh install'"
+    cmd_build
+    ;;
   run) cmd_run ;;
   install) cmd_install ;;
   uninstall) cmd_uninstall "$@" ;;

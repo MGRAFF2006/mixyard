@@ -36,6 +36,8 @@ branch provides today.
   a microphone or feeds a recording input needs `--reviewed`
   ([CLI guide](docs/cli.md)). Before `apply` removes strips or mixes, it saves
   the engine's layout to a file the daemon can load again (#181).
+- **Installer in the release archive.** `./install.sh install` sets Mixyard up
+  as a service of the user, updates it and uninstalls it, without building.
 - **Linux preview from source.** `scripts/preview.sh` checks the build tools
   and the PipeWire session, builds with `--locked`, runs the daemon in a
   terminal or installs it as a systemd user service, and uninstalls it
