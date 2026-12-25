@@ -228,8 +228,7 @@ async fn websocket(
                                     // A revoke or disarm cuts its device off now, however long
                                     // the requests before it take (#160, #164).
                                     let cut = match &request.data {
-                                        DaemonRequest::Pipewire(command)
-                                        | DaemonRequest::PipewireAt(_, command) => device_cut_ahead(command),
+                                        DaemonRequest::Pipewire(command) => device_cut_ahead(command),
                                         _ => None,
                                     };
                                     if requests.try_send((request, cut)).is_err() {
@@ -455,7 +454,9 @@ async fn answer(
             data @ (DaemonResponse::Ok
             | DaemonResponse::Err(_)
             | DaemonResponse::Status(_)
-            | DaemonResponse::Pipewire(_)),
+            | DaemonResponse::Pipewire(_)
+            | DaemonResponse::PipewireAt(..)
+            | DaemonResponse::ProfileChanged),
         ) => data,
         Ok(_) => {
             // This should never fucking happen

@@ -3,7 +3,7 @@ use crate::handler::pipewire::manager::{
     OwnedDeviceMutes, PipewireManagerConfig, run_pipewire_manager,
 };
 use crate::handler::primary_worker::ManagerMessage::{
-    Execute, GetAudioConfiguration, SetAudioQuantum, SetMetering,
+    Execute, ExecuteAt, GetAudioConfiguration, SetAudioQuantum, SetMetering,
 };
 use crate::profile_file::{read_profile, write_profile};
 use crate::servers::http_server::{MeterEvent, PatchEvent};
@@ -50,8 +50,6 @@ pub(crate) fn last_status() -> DaemonStatus {
 
 pub struct PrimaryWorker {
     last_status: Option<DaemonStatus>,
-    /// Mixyard: `AudioConfiguration::profile_revision` of `last_status`.
-    profile_revision: u64,
 
     patch_broadcast: Sender<PatchEvent>,
     meter_broadcast: Sender<MeterEvent>,
@@ -71,7 +69,6 @@ impl PrimaryWorker {
     ) -> Self {
         Self {
             last_status: None,
-            profile_revision: 0,
             patch_broadcast: patch,
             meter_broadcast: meter,
             manager_alive,
@@ -455,24 +452,34 @@ impl PrimaryWorker {
                 update = true;
             }
             DaemonMessage::RunPipewire(command, response) => {
-                let (result, handled) = self.run_pipewire(pw_tx, command).await;
-                let _ = response.send(result);
-                update = handled;
+                let (tx, rx) = oneshot::channel();
+                let result = match pw_tx.send(Execute(command, tx)).await {
+                    Ok(()) => rx.await.map_err(|e| e.to_string()),
+                    Err(e) => Err(e.to_string()),
+                };
+                update = result.is_ok();
+                let result = result.unwrap_or_else(PWCommandResponse::Err);
+                let _ = response.send(self.keep(pw_tx, result, &mut update).await);
             }
             DaemonMessage::RunPipewireAt(revision, command, response) => {
-                // The desktop changes volumes and mutes past this worker, so look first.
-                if !self.update_status(pw_tx, false).await {
-                    let message = String::from("The audio engine is not running");
-                    let _ = response.send(Some((revision, PWCommandResponse::Err(message))));
-                    return MessageResult::None;
-                }
-                if revision != self.profile_revision {
-                    let _ = response.send(None);
-                    return MessageResult::None;
-                }
-                let (result, handled) = self.run_pipewire(pw_tx, command).await;
-                let _ = response.send(Some((self.profile_revision, result)));
-                update = handled;
+                let (tx, rx) = oneshot::channel();
+                let result = match pw_tx.send(ExecuteAt(revision, command, tx)).await {
+                    Ok(()) => rx.await.map_err(|e| e.to_string()),
+                    Err(e) => Err(e.to_string()),
+                };
+                update = result.is_ok();
+                let result = match result {
+                    Ok(Some((after, result))) => {
+                        Some((after, self.keep(pw_tx, result, &mut update).await))
+                    }
+                    Ok(None) => {
+                        // The client asks for the status next: it must show what changed.
+                        update = !self.update_status(pw_tx, false).await;
+                        None
+                    }
+                    Err(e) => Some((revision, PWCommandResponse::Err(e))),
+                };
+                let _ = response.send(result);
             }
         }
         if reset {
@@ -484,31 +491,23 @@ impl PrimaryWorker {
         MessageResult::None
     }
 
-    /// Runs one command on the engine. Returns its answer, and whether the engine gave one, so
-    /// that the state may have changed.
-    async fn run_pipewire(
+    /// Mixyard: takes the session's new state before a change is acknowledged, so an engine
+    /// restart right after it continues from that state. If the engine is already gone, the
+    /// change cannot be kept: the answer says so, and there is no state to `update`.
+    async fn keep(
         &mut self,
         pw_tx: &Manage,
-        command: APICommand,
-    ) -> (PWCommandResponse, bool) {
-        let (tx, rx) = oneshot::channel();
-        if let Err(e) = pw_tx.send(Execute(command, tx)).await {
-            return (PWCommandResponse::Err(e.to_string()), false);
-        }
-        let response = match rx.await {
-            Ok(response) => response,
-            Err(e) => return (PWCommandResponse::Err(e.to_string()), false),
-        };
-        // Mixyard: take the session's new state before acknowledging a change, so an engine
-        // restart right after it continues from that state. If the engine is already gone, the
-        // change cannot be kept: say so.
+        response: PWCommandResponse,
+        update: &mut bool,
+    ) -> PWCommandResponse {
         let changed = !matches!(response, PWCommandResponse::Err(_));
         if changed && !self.update_status(pw_tx, false).await {
+            *update = false;
             let message = "The audio engine stopped before the change could be kept; it restarts \
                            from the previous state";
-            return (PWCommandResponse::Err(String::from(message)), false);
+            return PWCommandResponse::Err(String::from(message));
         }
-        (response, true)
+        response
     }
 
     /// Mixyard (#193): reads the status while taking the engine's notifications, so an engine
@@ -550,11 +549,6 @@ impl PrimaryWorker {
         };
 
         status.audio = config;
-        let previous = self.last_status.as_ref().map(|s| &s.audio.profile);
-        if !previous.is_some_and(|p| same_profile(p, &status.audio.profile)) {
-            self.profile_revision += 1;
-        }
-        status.audio.profile_revision = self.profile_revision;
 
         // TODO: We can probably cache this value somewhere instead of querying it every time
         status.config.auto_start = has_autostart().unwrap_or_else(|e| {
@@ -639,11 +633,6 @@ impl PrimaryWorker {
         check_settings_path(path)?;
         write_profile(path, profile)
     }
-}
-
-/// Mixyard: whether two profiles hold the same; the order in their maps does not count.
-fn same_profile(a: &Profile, b: &Profile) -> bool {
-    matches!((serde_json::to_value(a), serde_json::to_value(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Mixyard: how long a stopping engine may take. One stuck in a PipeWire
@@ -850,6 +839,13 @@ pub enum MessageResult {
 #[derive(Debug)]
 pub enum ManagerMessage {
     Execute(APICommand, oneshot::Sender<PWCommandResponse>),
+    /// Mixyard: runs only at this `AudioConfiguration::profile_revision`. The answer holds the
+    /// revision after it; none if it did not run.
+    ExecuteAt(
+        u64,
+        APICommand,
+        oneshot::Sender<Option<(u64, PWCommandResponse)>>,
+    ),
     GetAudioConfiguration(oneshot::Sender<AudioConfiguration>),
     SetMetering(bool),
     SetAudioQuantum(Option<Quantum>, oneshot::Sender<()>),
@@ -1103,69 +1099,43 @@ mod tests {
         );
     }
 
-    /// Mixyard (#184): a command decided on an older profile does not reach the engine.
+    /// Mixyard (#184): the engine compares the revision; a client whose command did not run
+    /// finds in the status what it was decided without.
     #[tokio::test]
-    async fn a_command_runs_only_at_its_profile_revision() {
+    async fn a_command_for_an_older_profile_leaves_the_newer_one_in_the_status() {
         let (pw_tx, mut rx) = mpsc::channel(8);
         let engine = tokio::spawn(async move {
-            // Its profile gets a mix with each command, and one from elsewhere after the first.
-            let (mut profile, mut executed) = (Profile::default(), 0);
+            let mut revision = 7;
             while let Some(message) = rx.recv().await {
                 match message {
-                    ManagerMessage::Execute(_, reply) => {
-                        executed += 1;
-                        profile.mixes.push(mix());
-                        let _ = reply.send(PWCommandResponse::Ok);
+                    ManagerMessage::ExecuteAt(at, _, reply) => {
+                        let runs = at == revision;
+                        revision += u64::from(runs);
+                        let _ = reply.send(runs.then_some((revision, PWCommandResponse::Ok)));
                     }
                     ManagerMessage::GetAudioConfiguration(reply) => {
                         let audio = AudioConfiguration {
-                            profile: profile.clone(),
+                            profile_revision: revision,
                             ..AudioConfiguration::default()
                         };
                         let _ = reply.send(audio);
                     }
-                    ManagerMessage::SetMetering(_) => profile.mixes.push(mix()),
                     other => panic!("unexpected message: {other:?}"),
                 }
             }
-            executed
         });
         let mut worker = worker();
-        assert!(worker.update_status(&pw_tx, true).await);
-        let start = worker.profile_revision;
-        assert!(worker.update_status(&pw_tx, false).await);
-        assert_eq!(worker.profile_revision, start, "nothing changed");
-        async fn at(
-            worker: &mut PrimaryWorker,
-            pw_tx: &Manage,
-            revision: u64,
-        ) -> Option<(u64, PWCommandResponse)> {
+        for (at, answer) in [(6, None), (7, Some(8))] {
             let (tx, rx) = oneshot::channel();
             let command = APICommand::RemoveNode(Ulid::nil());
-            let message = DaemonMessage::RunPipewireAt(revision, command, tx);
-            let _ = worker.handle_message(pw_tx, message).await;
-            rx.await.unwrap()
+            let message = DaemonMessage::RunPipewireAt(at, command, tx);
+            let _ = worker.handle_message(&pw_tx, message).await;
+            assert_eq!(rx.await.unwrap().map(|(after, _)| after), answer);
+            let status = worker.last_status.as_ref().unwrap();
+            assert_eq!(status.audio.profile_revision, at + 1);
         }
-
-        let Some((next, PWCommandResponse::Ok)) = at(&mut worker, &pw_tx, start).await else {
-            panic!("the command did not run");
-        };
-        assert!(next > start);
-        assert!(at(&mut worker, &pw_tx, start).await.is_none(), "own change");
-        // A change that this worker has not read yet.
-        pw_tx.send(SetMetering(true)).await.unwrap();
-        assert!(at(&mut worker, &pw_tx, next).await.is_none(), "elsewhere");
-        let now = worker.profile_revision;
-        assert!(at(&mut worker, &pw_tx, now).await.is_some());
         drop(pw_tx);
-        assert_eq!(engine.await.unwrap(), 2);
-    }
-
-    fn mix() -> pipeweaver_profile::Mix {
-        pipeweaver_profile::Mix {
-            id: Ulid::generate(),
-            name: String::from("Mix"),
-        }
+        engine.await.unwrap();
     }
 
     #[tokio::test]

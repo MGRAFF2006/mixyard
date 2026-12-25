@@ -175,7 +175,8 @@ pub struct DaemonStatus {
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct AudioConfiguration {
     pub profile: Profile,
-    /// Mixyard: grows whenever `profile` changes, while the daemon runs.
+    /// Mixyard: grows whenever `profile` changes or a device appears, goes or is replaced, while
+    /// the daemon runs.
     #[serde(default)]
     pub profile_revision: u64,
     pub filter_config: HashMap<Ulid, FilterConfig>,
