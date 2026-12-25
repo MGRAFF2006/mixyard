@@ -125,8 +125,9 @@ fn check_user(peer: Option<SocketAddr>) -> Result<(), Rejection> {
     if !is_unique(
         uid,
         &read("/proc/self/uid_map")?,
-        // Not there when a service sees only the process part of /proc.
-        &std::fs::read_to_string("/proc/sys/kernel/overflowuid").unwrap_or("65534".to_string()),
+        // Not there when a service sees only the process part of /proc: then unclear, unless
+        // every user is mapped.
+        &std::fs::read_to_string("/proc/sys/kernel/overflowuid").unwrap_or_default(),
     ) {
         warn!("[HTTP] In this user namespace, user {uid} stands for others too");
         return Err(Rejection::UnknownUser);
