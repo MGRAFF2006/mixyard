@@ -1203,7 +1203,8 @@ def cmd_metadata_writes(args):
     metadata, writes = set(), []
     with open(args.log, encoding="utf-8", errors="replace") as f:
         for target, method, values in sent_messages(f):
-            if len(values) == 4 and values[1] == "PipeWire:Interface:Metadata":
+            # By its types too: a property could have the interface's name as its key.
+            if [type(v) for v in values] == [int, str, int, int] and values[1] == "PipeWire:Interface:Metadata":
                 metadata.add(values[3])  # registry.bind(global, type, version, new id)
             elif method == METADATA_SET and len(values) == 4 and isinstance(values[0], int) \
                     and all(v is None or isinstance(v, str) for v in values[1:]):

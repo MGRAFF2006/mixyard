@@ -243,14 +243,23 @@ pwh node-names > "$CASE_OUT/baseline-nodes.txt" || fail "no baseline node list"
 pwh tone "$CASE_OUT/low.wav" --tone "$LOW=$AMP" --seconds "$TONE_SECONDS" --rate "$RATE" > /dev/null
 pwh_ok metadata-baseline metadata --save "$CASE_OUT/default-metadata-before.json"
 
-# Positive control for metadata_untouched: the same log shows the write of another client.
+# Positive control for metadata_untouched: the same log shows the write of another client, also
+# with a key and a value that look like something else in the log.
+CONTROL_KEY=PipeWire:Interface:Metadata
 PIPEWIRE_DEBUG=conn.protocol-native:4 PIPEWIRE_LOG=$SESSION_DIR/protocol-control.log \
-  pw-metadata -n settings 0 harness.marker '>>>> out: done] <<<< in "1"' > /dev/null
-pw-metadata -n settings -d 0 harness.marker > /dev/null
+  pw-metadata -n settings 0 "$CONTROL_KEY" '>>>> out: done] <<<< in "1"' > /dev/null
+pw-metadata -n settings -d 0 "$CONTROL_KEY" > /dev/null
 check "PipeWire's protocol log shows a metadata write" \
-  pwh_ok metadata-writes-control metadata-writes "$SESSION_DIR/protocol-control.log" --expect-key harness.marker
+  pwh_ok metadata-writes-control metadata-writes "$SESSION_DIR/protocol-control.log" --expect-key "$CONTROL_KEY"
 expect_fail "metadata-writes detects a metadata write" \
   pwh_quiet negative-metadata-writes metadata-writes "$SESSION_DIR/protocol-control.log"
+# The same log with a clear() (method 2, no arguments) in place of the write; the metadata is
+# the third object pw-metadata makes on its connection.
+sed -E '/ out: id:3 op:1 /,/ out: done/{s/ op:1 / op:2 /;/ (Int|String|None)/d}' \
+  "$SESSION_DIR/protocol-control.log" > "$SESSION_DIR/protocol-clear.log"
+expect_fail "metadata-writes detects a clear" \
+  pwh_quiet negative-metadata-clear metadata-writes "$SESSION_DIR/protocol-clear.log"
+check "and it is a clear that it detects" grep -q '"clear": 3' "$CASE_OUT/negative-metadata-clear.json"
 
 # fake_app BINARY NAME: a playback stream into harness.app.sink whose client
 # reports application.process.binary=BINARY and application.name=NAME, the
