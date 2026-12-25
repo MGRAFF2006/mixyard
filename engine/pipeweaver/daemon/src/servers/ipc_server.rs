@@ -8,8 +8,9 @@ use interprocess::local_socket::{GenericFilePath, ListenerOptions, ToFsName};
 use log::{debug, info, warn};
 use pipeweaver_ipc::clients::ipc::Socket;
 use pipeweaver_ipc::commands::{DaemonCommand, DaemonRequest, DaemonResponse};
-use std::fs;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use pipeweaver_ipc::socket_path::DAEMON_LOCK;
+use std::fs::{self, File};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use tokio::select;
 use tokio::sync::broadcast::Sender;
@@ -98,10 +99,19 @@ async fn ipc_tidy() -> Result<()> {
     Err(ErrorState::AlreadyRunning.into())
 }
 
-pub async fn bind_socket() -> Result<LocalSocketListener> {
+/// Binds the socket and makes this daemon's [`DAEMON_LOCK`], to be kept until the process ends.
+pub async fn bind_socket() -> Result<(LocalSocketListener, File)> {
     let socket_path = get_socket_path()?;
     prepare_socket_dir(&socket_path)?;
+    // Mixyard: one daemon at a time from here to the bound socket, so that the lock file is that
+    // of the daemon that got the socket.
+    let starting = File::open(socket_path.parent().context("no socket directory")?)?;
+    starting
+        .lock()
+        .context("Cannot lock the socket directory")?;
     ipc_tidy().await?;
+    let lock = daemon_lock(&socket_path.with_file_name(DAEMON_LOCK))
+        .context("Cannot make the daemon's lock file")?;
 
     let name = socket_path.clone().to_fs_name::<GenericFilePath>()?;
     let opts = ListenerOptions::new().name(name.clone());
@@ -110,7 +120,24 @@ pub async fn bind_socket() -> Result<LocalSocketListener> {
         .context("Cannot restrict the IPC socket to 0600")?;
 
     info!("Bound IPC Socket @ {:?}", name);
-    Ok(listener)
+    Ok((listener, lock))
+}
+
+/// Mixyard: a new file, as an older daemon may still hold the last one or a `mixyard stop` may
+/// still have to read it.
+fn daemon_lock(path: &Path) -> std::io::Result<File> {
+    if let Err(e) = fs::remove_file(path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(e);
+    }
+    let file = (fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600))
+    .open(path)?;
+    file.lock()?;
+    Ok(file)
 }
 
 pub async fn spawn_ipc_server(

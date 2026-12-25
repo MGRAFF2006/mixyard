@@ -9,13 +9,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Listens on the socket in argv[1] and answers one request per connection with the next of the
-/// answers in argv[3:] ("" closes the connection without one). After the last it removes the
-/// socket, as the daemon does first, and ends argv[2] seconds later, or at once with the error
-/// the daemon leaves when it could not stop cleanly if argv[2] is "fail".
+/// Holds the lock file next to the socket in argv[1], listens there and answers one request per
+/// connection with the next of the answers in argv[3:] ("" closes the connection without one).
+/// After the last it removes the socket, as the daemon does first, and ends argv[2] seconds later.
+/// If argv[2] is "fail" it ends after a second with the reason in the lock file, which another
+/// daemon has replaced by then; if it is "old", it never makes one.
 const DAEMON: &str = r#"
-import os, socket, sys, time
+import fcntl, os, socket, sys, time
 path, linger, answers = sys.argv[1], sys.argv[2], sys.argv[3:]
+lock_path = os.path.join(os.path.dirname(path), "daemon.lock")
+if linger != "old":
+    lock = open(lock_path, "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
 s = socket.socket(socket.AF_UNIX)
 s.bind(path)
 s.listen()
@@ -29,10 +34,13 @@ for answer in answers:
     c.close()
 os.unlink(path)
 if linger == "fail":
-    with open(os.path.join(os.path.dirname(path), "stop-error"), "w") as f:
-        f.write("the engine hung")
-    sys.exit(1)
-time.sleep(float(linger))
+    os.unlink(lock_path)
+    successor = open(lock_path, "w")
+    time.sleep(1)
+    lock.write("the engine hung")
+    lock.flush()
+elif linger != "old":
+    time.sleep(float(linger))
 "#;
 
 struct Fixture {
@@ -100,6 +108,30 @@ fn stop_waits_for_the_process_not_only_the_socket() {
     let started = Instant::now();
     assert_stopped(&fixture.stop());
     assert!(started.elapsed() >= Duration::from_secs(2));
+}
+
+#[test]
+fn a_stop_that_comes_when_the_socket_is_gone_waits_too() {
+    let fixture = Fixture::new("late", "2", &[r#""Ok""#]);
+    let first = fixture.command().stdout(Stdio::piped()).spawn().unwrap();
+    while fixture.root.join("mixyard-daemon/daemon.socket").exists() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let started = Instant::now();
+    assert_stopped(&fixture.stop());
+    assert!(started.elapsed() >= Duration::from_secs(1));
+    assert_stopped(&first.wait_with_output().unwrap());
+    // Now nothing runs any more.
+    let answer: Value = serde_json::from_slice(&fixture.stop().stdout).unwrap();
+    assert_eq!(answer["wasRunning"], false);
+}
+
+#[test]
+fn a_daemon_without_a_lock_file_is_not_called_stopped() {
+    let fixture = Fixture::new("old", "old", &[r#""Ok""#]);
+    let answer: Value = serde_json::from_slice(&fixture.stop().stdout).unwrap();
+    assert_eq!(answer["wasRunning"], true);
+    assert_eq!(answer["stopped"], Value::Null);
 }
 
 #[test]

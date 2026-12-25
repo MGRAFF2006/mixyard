@@ -20,14 +20,13 @@ use file_rotate::suffix::AppendCount;
 use file_rotate::{ContentLimit, FileRotate};
 use log::{LevelFilter, error, info};
 use pipeweaver_ipc::commands::{DaemonCommand, HttpSettings};
-use pipeweaver_ipc::socket_path::{STOP_ERROR, socket_path};
 use simplelog::{
     ColorChoice, CombinedLogger, ConfigBuilder, SharedLogger, TermLogger, TerminalMode, WriteLogger,
 };
 use std::env;
-use std::fs::create_dir_all;
+use std::fs::{File, create_dir_all};
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::{RwLock, broadcast, mpsc, oneshot, watch};
 use tokio::time;
@@ -146,9 +145,8 @@ async fn main() -> Result<()> {
         }
     }
 
-    let ipc_socket = ipc_socket?;
-    // Mixyard: an earlier daemon's failure; `mixyard stop` must not blame this one for it.
-    let _ = std::fs::remove_file(socket_path()?.with_file_name(STOP_ERROR));
+    let (ipc_socket, lock) = ipc_socket?;
+    LOCK.get_or_init(|| lock);
     let communications_handle = tokio::spawn(spawn_ipc_server(
         ipc_socket,
         manager_send.clone(),
@@ -246,6 +244,10 @@ async fn main() -> Result<()> {
 /// waits for the engine (sending it Quit, then its stop result: 15 s each).
 const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(35);
 
+/// Mixyard: this daemon's lock file ([`pipeweaver_ipc::socket_path::DAEMON_LOCK`]), held until the
+/// process ends.
+static LOCK: OnceLock<File> = OnceLock::new();
+
 /// Mixyard: report `e` as returning it from `main` would, and exit with status 1 at once,
 /// without waiting for runtime threads.
 fn exit_failed(e: anyhow::Error) -> ! {
@@ -254,8 +256,8 @@ fn exit_failed(e: anyhow::Error) -> ! {
     // Not eprintln!, which panics when the terminal is gone.
     let _ = writeln!(std::io::stderr(), "Error: {:?}", e);
     // `mixyard stop` cannot read this process's exit status, only that it ended.
-    if let Ok(socket) = socket_path() {
-        let _ = std::fs::write(socket.with_file_name(STOP_ERROR), format!("{e:#}"));
+    if let Some(mut lock) = LOCK.get() {
+        let _ = write!(lock, "{e:#}");
     }
     std::process::exit(1)
 }
