@@ -443,10 +443,16 @@ pub fn plan(desired: &Desired, status: &DaemonStatus) -> Plan {
             } else {
                 DeviceType::Source
             };
-            match status.audio.devices[side]
+            let mut named = status.audio.devices[side]
                 .iter()
-                .find(|d| d.name.as_deref() == Some(device.as_str()))
-            {
+                .filter(|d| d.name.as_deref() == Some(device.as_str()));
+            match named.next() {
+                // The daemon does not attach a device whose name another one has too.
+                Some(_) if named.next().is_some() => out.blocked.push(Blocked {
+                    reason: "ambiguous-device",
+                    strip: name.clone(),
+                    device: device.clone(),
+                }),
                 Some(found) if found.is_usable => attach.push(step(
                     "attach-device",
                     name,
@@ -1121,6 +1127,11 @@ mod tests {
             plan(&desired(), &status).blocked[0].reason,
             "unusable-device"
         );
+        // Two devices with the name: neither is attached.
+        status.audio.devices[DeviceType::Source] = vec![mic_device(true), mic_device(true)];
+        let plan_twins = plan(&desired(), &status);
+        assert!(plan_twins.steps.is_empty());
+        assert_eq!(plan_twins.blocked[0].reason, "ambiguous-device");
     }
 
     #[test]
