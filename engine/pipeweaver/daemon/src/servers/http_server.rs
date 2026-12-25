@@ -23,15 +23,15 @@ use pipeweaver_pipewire::DeviceCut;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::broadcast::{Receiver, Sender as BroadcastSender};
 use tokio::sync::oneshot::Sender;
-use tokio::sync::{RwLock, mpsc, watch};
+use tokio::sync::{Mutex, RwLock, mpsc, watch};
 use ulid::Ulid;
 
 const WEB_CONTENT: Dir = include_dir!("./daemon/web-content/");
-type ClientCounter = Arc<AtomicUsize>;
+/// Mixyard: held while the metering is switched, so that the switches come in the counter's order.
+type ClientCounter = Arc<Mutex<usize>>;
 
 /// Mixyard: how many requests of one WebSocket may wait for their reply.
 const MAX_REQUESTS: usize = 1024;
@@ -82,7 +82,7 @@ pub async fn spawn_http_server(
     manager_alive_rx: watch::Receiver<bool>,
     settings: HttpSettings,
 ) {
-    let client_counter = Arc::new(AtomicUsize::new(0));
+    let client_counter = Arc::new(Mutex::new(0));
     let server = HttpServer::new(move || {
         let cors = Cors::default()
             .allowed_origin_fn(|origin, _req_head| {
@@ -340,9 +340,11 @@ async fn websocket_meter(
     let mut manager_alive = data.manager_alive.clone();
 
     actix_web::rt::spawn(async move {
-        // Is this the first client?
-        if client_counter.fetch_add(1, Ordering::SeqCst) == 0 {
-            debug!("First Client Connected, starting metering...");
+        // Mixyard: every client asks for the metering, not only the first. After a restart of the
+        // engine, clients of the old one can still be counted; it does nothing if it is on.
+        {
+            let mut clients = client_counter.lock().await;
+            *clients += 1;
             let request = DaemonRequest::Daemon(SetMetering(true));
             let _ = handle_packet(request, &messenger).await;
         }
@@ -408,7 +410,9 @@ async fn websocket_meter(
         let _ = session.close(close_reason).await;
 
         // If we're metering, and this is the last client, stop metering
-        if client_counter.fetch_sub(1, Ordering::SeqCst) == 1 {
+        let mut clients = client_counter.lock().await;
+        *clients -= 1;
+        if *clients == 0 {
             // Last client disconnected
             debug!("Last Client disconnected, stopping metering");
             let request = DaemonRequest::Daemon(SetMetering(false));
