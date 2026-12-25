@@ -37,7 +37,7 @@ type ClientCounter = Arc<Mutex<usize>>;
 const MAX_REQUESTS: usize = 1024;
 
 /// Mixyard: requests only the user who runs the daemon may send, over its private socket
-/// (any local user can reach the HTTP API).
+/// (web pages and proxies of the user can reach the HTTP API).
 const SOCKET_ONLY: &str = "Stopping the daemon is accepted on its local socket only (mixyard stop)";
 
 /// Mixyard: `handle_packet` for a request that came over HTTP or a WebSocket.

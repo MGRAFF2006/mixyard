@@ -443,7 +443,8 @@ the service `journalctl --user -u mixyard-daemon`.
 - **Linux only.** Windows and macOS have no audio engine yet.
 - **No access control between your own programs.** The local API at
   `127.0.0.1:6498` answers only the user who runs the daemon, but any program
-  of that user can control Mixyard.
+  of that user can control Mixyard. On a computer you share, read the limits
+  in [SECURITY.md](../SECURITY.md).
 - Mixyard cannot move applications into its devices for you (use your sound
   settings).
 - Not packaged: no published release, distribution package or desktop entry
