@@ -131,7 +131,7 @@ rt_cases() {
     --rate "$RATE" > /dev/null
   play_into mixyard_fx "$CASE_OUT/tone-fx.wav"
   play=$PLAY_PID
-  sleep 1
+  sleep 2 # the voice detector has been seen to need more than one
 
   # Each effect is in the signal path. RNNoise (on by default) passes the
   # tone only because its voice detector, which runs the denoiser's network,
