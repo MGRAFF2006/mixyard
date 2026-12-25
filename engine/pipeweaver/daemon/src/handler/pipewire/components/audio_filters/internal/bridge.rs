@@ -109,6 +109,12 @@ const WINDOW: usize = 48000;
 // once in a window, in which correction and drift move the reserve by 60 samples.
 const SLACK: usize = 128;
 
+/// What must be left after a cycle beyond the difference in how the cycles fall: a quarter of a
+/// capture cycle much longer than the playback cycle, for when it comes late.
+fn lateness(capture: usize, playback: usize) -> usize {
+    SLACK.max((capture / 4).saturating_sub(playback))
+}
+
 /// For each step of 1/[`PHASES`] between two samples, the filter's weights: a sinc under a Kaiser
 /// window.
 static KERNEL: LazyLock<Vec<[f32; TAPS]>> = LazyLock::new(|| {
@@ -167,7 +173,7 @@ impl Margin {
         // the shorter one: with cycles of one length it stays the same for minutes, then changes
         // by a whole cycle at once. So one step more must always be left.
         let shorter = capture.min(playback);
-        let low = shorter + SLACK;
+        let low = shorter + lateness(capture, playback);
         let high = low + shorter.max(SLACK);
         let step = if self.lowest < low {
             -1
@@ -228,9 +234,23 @@ impl BridgePlaybackFilter {
         (BridgeControl, playback)
     }
 
+    /// Forget the samples before a gap, which the interpolation would still play.
+    fn forget(&mut self) {
+        for line in &mut self.lines {
+            line[..TAPS].fill(0.0);
+        }
+    }
+
     /// How many samples to read this cycle: what the rings must have, and what stays in them.
     /// Returns (samples to drop first, samples to play).
-    fn take(&mut self, channels: usize, frames: usize, wanted: usize) -> (usize, usize) {
+    /// `apart`: the two sides follow different drivers.
+    fn take(
+        &mut self,
+        channels: usize,
+        frames: usize,
+        wanted: usize,
+        apart: bool,
+    ) -> (usize, usize) {
         let held = |consumers: &[Consumer]| {
             consumers
                 .iter()
@@ -244,13 +264,22 @@ impl BridgePlaybackFilter {
         // The reserve is one capture cycle plus one playback cycle: enough that each cycle here
         // finds its samples however the two sides' cycles fall against each other. A capture
         // cycle much longer than the playback cycle leaves a quarter of itself instead, for when
-        // it comes late.
+        // it comes late. On different drivers it starts where the correction keeps it, so that
+        // nothing runs dry before the first decision.
         // Read after `available`: a cycle's length is stored before its samples are pushed.
         let capture = match self.cycle.cycle.load(Ordering::Acquire) {
             0 => frames,
             capture => capture,
         };
-        let reserve = capture + frames.max(capture / 4);
+        let reserve = if apart {
+            capture + frames + capture.min(frames) + lateness(capture, frames)
+        } else {
+            capture + frames.max(capture / 4)
+        };
+        // The capture side skipped cycles while this side stalled: start again from live audio.
+        if self.cycle.stale.load(Ordering::Relaxed) {
+            self.playing = false;
+        }
         if !self.playing {
             // Start from the reserve itself, so that both orders of the two sides stay within
             // the bounds below.
@@ -262,11 +291,13 @@ impl BridgePlaybackFilter {
             // Looked at after the drop made room, so that no cycle is skipped from here on.
             if self.cycle.stale.swap(false, Ordering::Relaxed) {
                 // The rings hold audio from before a gap: drop it and wait for live samples.
+                self.forget();
                 return (available, 0);
             }
             if available < reserve {
                 return (0, 0);
             }
+            self.forget();
             self.playing = true;
             self.step = 0;
             self.margin.restart((capture, frames));
@@ -285,11 +316,8 @@ impl BridgePlaybackFilter {
             self.playing = false;
         }
 
-        // On one driver the two sides cannot drift, and the copy stays exact.
-        if self.driver == self.cycle.driver.load(Ordering::Relaxed) {
+        if !apart || self.margin.cycles != (capture, frames) || backlog > 0 {
             self.step = 0;
-            self.margin.restart((capture, frames));
-        } else if self.margin.cycles != (capture, frames) || backlog > 0 {
             self.margin.restart((capture, frames));
         } else if let Some(step) = self.margin.record(available - ready) {
             self.step = step;
@@ -317,13 +345,17 @@ impl FilterProcessor for BridgePlaybackFilter {
         if frames == 0 || frames > MAX_FRAMES {
             self.playing = false;
             self.phase = 0;
-            for line in &mut self.lines {
-                line[..TAPS].fill(0.0);
-            }
+            self.forget();
             silence(outputs);
             return;
         }
 
+        // On one driver the two sides cannot drift: the copy is exact, once a correction from
+        // before has moved on to a whole sample.
+        let apart = self.driver != self.cycle.driver.load(Ordering::Relaxed);
+        if !apart {
+            self.step = 0;
+        }
         // Where each output frame lies: `moving` frames move on by a phase each.
         if self.step != 0 {
             self.direction = self.step;
@@ -343,7 +375,7 @@ impl FilterProcessor for BridgePlaybackFilter {
         let (wanted, next) = position(frames);
         self.phase = next;
 
-        let (backlog, ready) = self.take(outputs.len(), frames, wanted);
+        let (backlog, ready) = self.take(outputs.len(), frames, wanted, apart);
         for ((consumer, line), output) in self
             .consumers
             .iter()
@@ -623,11 +655,66 @@ mod tests {
         }
     }
 
+    #[test]
+    fn audio_from_before_a_stall_is_not_played() {
+        // Playback stalls while playing: the rings fill, and the capture side skips cycles.
+        let mut bench = Bench::new(64);
+        for event in "ccpcpcpcccccccccc".chars() {
+            if event == 'c' {
+                bench.push(8)
+            } else {
+                bench.play(8, 8)
+            }
+        }
+        bench.played = Default::default();
+        for _ in 0..10 {
+            bench.play(8, 8);
+            bench.push(8);
+        }
+        let live = 8.0 * 14.0; // the cycles before
+        let [left, right] = bench.played;
+        assert_eq!(left, right);
+        assert!(left.iter().all(|s| *s == 0.0 || *s > live), "{left:?}");
+        assert!(left.iter().any(|s| *s > live), "nothing played");
+    }
+
+    #[test]
+    fn a_correction_ends_when_the_drivers_become_one() {
+        let mut bench = Bench::new(4096);
+        bench.capture.set_driver(1);
+        bench.playback.set_driver(2);
+        for _ in 0..8 {
+            bench.push(64);
+        }
+        bench.play(64, 64);
+        bench.playback.step = 1;
+        bench.push(64);
+        bench.play(64, 64);
+        assert_eq!(bench.playback.phase, 64);
+        bench.capture.set_driver(2);
+        for _ in 0..PHASES / 64 {
+            bench.push(64);
+            bench.play(64, 64);
+        }
+        assert_eq!((bench.playback.phase, bench.playback.step), (0, 0));
+        bench.played = Default::default();
+        bench.push(64);
+        bench.play(64, 64);
+        let played = &bench.played[0];
+        assert!(
+            played.windows(2).all(|pair| pair[1] == pair[0] + 1.0),
+            "not an exact copy: {played:?}"
+        );
+    }
+
     /// Plays a tone through a bridge for `seconds`, the capture side's clock `ppm` faster than the
-    /// playback side's, and asserts that it goes on without a gap, a skip or a growing delay.
-    fn assert_steady(capture: usize, playback: usize, ppm: f64, seconds: f64) {
+    /// playback side's and every seventh cycle `late` frames late, and asserts that it goes on
+    /// without a gap, a skip or a growing delay.
+    fn assert_steady(capture: usize, playback: usize, ppm: f64, late: usize, seconds: f64) {
         const RATE: f64 = 48000.0;
-        let case = format!("{capture} into {playback} at {ppm} ppm");
+        let case = format!("{capture} into {playback} at {ppm} ppm, {late} late");
+        let bound = 2 * (capture + playback + capture.min(playback) + SLACK)
+            + 2 * lateness(capture, playback);
         let mut bench = Bench::new(BRIDGE_BUFFER_SIZE);
         bench.capture.set_driver(1);
         bench.playback.set_driver(2);
@@ -636,7 +723,8 @@ mod tests {
         let (mut before, mut last, mut quiet) = (0.0, 0.0, 0);
         while (played as f64) < seconds * RATE {
             // Whichever cycle is due first; the playback side's fall a third of a cycle later.
-            let capture_due = (captured + capture) as f64 / (1.0 + ppm / 1e6);
+            let delayed = if captured / capture % 7 == 6 { late } else { 0 };
+            let capture_due = (captured + capture) as f64 / (1.0 + ppm / 1e6) + delayed as f64;
             let playback_due = (played + playback) as f64 + playback as f64 / 3.0;
             if capture_due <= playback_due {
                 let block: Vec<f32> = (captured..captured + capture)
@@ -650,7 +738,7 @@ mod tests {
             played += playback;
             let [left, right] = std::mem::take(&mut bench.played);
             assert_eq!(left, right, "{case}");
-            let started = played > 4 * (capture + playback) + 2 * TAPS;
+            let started = played > 2 * bound;
             for sample in left.into_iter().map(f64::from) {
                 // A sine's next sample follows from the last two.
                 let bend = sample + before - 2.0 * turn.cos() * last;
@@ -662,10 +750,7 @@ mod tests {
                 (before, last) = (last, sample);
             }
             let held = bench.playback.consumers[0].available();
-            assert!(
-                held <= 2 * (capture + playback + SLACK),
-                "{case}: {held} held"
-            );
+            assert!(held <= bound, "{case}: {held} held");
         }
     }
 
@@ -674,8 +759,22 @@ mod tests {
         // Long enough for cycles of 256 frames to slip against each other twice.
         for ppm in [-300.0, 300.0] {
             for (capture, playback) in [(256, 256), (64, 256), (256, 64), (120, 128), (1024, 64)] {
-                assert_steady(capture, playback, ppm, 40.0);
+                assert_steady(capture, playback, ppm, 0, 40.0);
             }
+        }
+    }
+
+    #[test]
+    fn the_shortest_cycles_do_not_run_dry_before_the_first_correction() {
+        for ppm in [-400.0, 400.0] {
+            assert_steady(16, 16, ppm, 0, 20.0);
+        }
+    }
+
+    #[test]
+    fn a_long_capture_cycle_may_come_late_however_long_the_correction_runs() {
+        for ppm in [-300.0, 300.0] {
+            assert_steady(8192, 64, ppm, 1500, 60.0);
         }
     }
 

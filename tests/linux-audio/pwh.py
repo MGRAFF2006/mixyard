@@ -558,7 +558,8 @@ def cmd_steady(args):
                 if i - last > rate // 50:
                     jumps.append({"channel": c, "s": round((start + i) / rate, 3)})
                 last = i
-    peak = max((abs(v) for v in samp[start * ch:]), default=0.0)
+    # The quietest channel's: silence has no jumps either.
+    peak = min(max((abs(v) for v in samp[start * ch + c::ch]), default=0.0) for c in range(ch))
     seconds = (frames - start) / rate
     res.update(seconds=round(seconds, 2), jumps=len(jumps), first=jumps[:10], worst=worst, peak=peak)
     return out(res, not jumps and seconds >= args.min_seconds and peak >= 0.9 * args.amplitude)
