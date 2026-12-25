@@ -137,7 +137,10 @@ jobs:
       run: cargo build --locked --release --features mixyard-daemon/fault-injection
     - run: tests/linux-audio/install-deps.sh
     - name: Audio acceptance suite
-      run: tests/linux-audio/run.sh --bin engine/pipeweaver/target/release --out linux-audio-out --seconds "$CAPTURE_SECONDS"
+      # Real-time priority for PipeWire's data threads, as a desktop's RTKit gives them.
+      run: |
+        sudo prlimit --pid $$ --rtprio=95:95
+        tests/linux-audio/run.sh --bin engine/pipeweaver/target/release --out linux-audio-out --seconds "$CAPTURE_SECONDS"
     # Captures are kept on failure.
     - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
       if: failure()
@@ -176,7 +179,8 @@ jobs:
       run: |
         summary_dir=$(dirname "$GITHUB_STEP_SUMMARY")
         mkdir -p linux-audio-out
-        docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -w /src \
+        # --ulimit: real-time priority, as in the PipeWire 1.0 job.
+        docker run --rm --ulimit rtprio=95 -v "$GITHUB_WORKSPACE:/src:ro" -w /src \
           -v "$GITHUB_WORKSPACE/linux-audio-out:/src/linux-audio-out" \
           -v "$summary_dir:$summary_dir" \
           -e GITHUB_ACTIONS -e GITHUB_STEP_SUMMARY -e CAPTURE_SECONDS \
