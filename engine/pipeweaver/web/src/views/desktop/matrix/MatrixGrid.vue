@@ -80,11 +80,12 @@ export default {
       </tr>
       </tbody>
     </table>
-    <button class="newMix" @click="e => $refs.dialogs.create(e)">
+    <button ref="newMix" class="newMix" @click="e => $refs.dialogs.create(e)">
       <font-awesome-icon :icon="['fas', 'plus']"/>
       New mix
     </button>
-    <MixDialogs ref="dialogs"/>
+    <!-- The button that opened the dialog goes with its row. -->
+    <MixDialogs ref="dialogs" @deleted="$refs.newMix.focus()"/>
   </div>
 </template>
 

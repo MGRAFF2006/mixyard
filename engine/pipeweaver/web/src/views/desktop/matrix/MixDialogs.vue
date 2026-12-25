@@ -7,6 +7,7 @@ import ModalOverlay from "@/views/desktop/components/ModalOverlay.vue";
 export default {
   name: "MixDialogs",
   components: {ModalOverlay},
+  emits: ["deleted"],
 
   data() {
     return {
@@ -52,10 +53,10 @@ export default {
 
     submitDelete() {
       // DeleteMix(Ulid)
-      this.send(this.$refs.deleteModal, {"DeleteMix": this.mix.id});
+      this.send(this.$refs.deleteModal, {"DeleteMix": this.mix.id}, () => this.$emit("deleted"));
     },
 
-    send(modal, command) {
+    send(modal, command, done) {
       // The buttons stay enabled: disabling the focused one would lose the focus, and Escape.
       if (this.busy) return;
       this.busy = true;
@@ -63,7 +64,9 @@ export default {
       const opened = this.opened;
       websocket.send_command(command).then(() => {
         // Closed meanwhile (Escape): nothing left to close.
-        if (opened === this.opened && modal.isOpen()) modal.closeModal();
+        if (opened !== this.opened || !modal.isOpen()) return;
+        modal.closeModal();
+        done?.();
       }, reason => {
         if (opened === this.opened) {
           this.error = typeof reason === "string" ? reason : JSON.stringify(reason);

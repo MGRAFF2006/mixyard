@@ -330,8 +330,8 @@ if the default looks wrong.
   Stopping removes every device and link Mixyard created; applications that
   played into a Mixyard device move to your default output.
 - **Start over** with the first-start layout: stop the daemon, move
-  `~/.config/mixyard-daemon/mixyard-profile.json` somewhere safe and start the
-  daemon again. To get your layout back, stop it and move the file back. The
+  `~/.config/mixyard-daemon/mixyard-profile.json` (with `XDG_CONFIG_HOME` set,
+  in `mixyard-daemon` there) somewhere safe and start the daemon again. To get your layout back, stop it and move the file back. The
   profile you applied with `mixyard apply` is stored separately, so
   `mixyard apply --reviewed` also brings that one back.
 - **Start on login**: the service starts Mixyard with your session. The UI's
