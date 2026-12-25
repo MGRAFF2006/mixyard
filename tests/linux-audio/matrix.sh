@@ -117,6 +117,17 @@ m_stop_players() {
   done
 }
 
+# m_restart_players: Alpha, Bravo and Delta play their tones from the start again: into the new
+# matrix after an engine reset (the players' links went with the old nodes), or because the tones
+# would end before the cases that follow do.
+m_restart_players() {
+  local src
+  m_stop_players
+  for src in alpha bravo delta; do
+    m_play "$src"
+  done
+}
+
 # m_send_mute: Alpha is the only send in Solo; mute it mid-capture. The
 # recorder is linked before the 1.5 s wait, so the tone must be at full level
 # for 800 ms before the fade. The rest of the wait covers the capture's start
