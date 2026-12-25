@@ -1351,9 +1351,10 @@ def cmd_sample(args):
 def cmd_sample_loop(args):
     """Appends one JSON sample per interval to --out until killed. Its xruns are those since the
     sample before, counted per node: a node that goes takes its counter with it. The
-    first error of each test player (pw-cat) is its own start, and is counted apart."""
+    first error of a test player (pw-cat) in the first two samples it is in comes with its start,
+    and is counted apart."""
     pids = parse_pids(args.pid)
-    counted, started = {}, set()
+    counted, started, seen = {}, set(), {}
     start = time.monotonic()
     with open(args.out, "a") as f:
         while True:
@@ -1363,8 +1364,10 @@ def cmd_sample_loop(args):
                 new = {node: n - counted.get(node, 0) if n >= counted.get(node, 0) else n
                        for node, n in errors.items()}
                 starts = [node for node in new
-                          if new[node] and node not in started and node[1].startswith("harness.play.")]
+                          if new[node] and seen.get(node, 0) < 2 and node not in started
+                          and node[1].startswith("harness.play.")]
                 started.update(starts)
+                seen = {node: seen.get(node, 0) + 1 for node in new}
                 for node in starts:
                     new[node] -= 1
                 row["player_starts"] = len(starts)
