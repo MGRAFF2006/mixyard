@@ -454,8 +454,8 @@ matrix_cases() {
 
   note "== 22. above full scale: the mix is neither clipped nor limited"
   cli mix set-send-gain Ramp Tap 6
-  pwh tone "$CASE_OUT/loud.wav" --tone "$M_FREQ_alpha=0.8" --seconds $((SECONDS_PER_CAPTURE + 30)) --rate "$RATE" > /dev/null
-  play_into mixyard_ramp "$CASE_OUT/loud.wav"
+  pwh tone "$CASE_OUT/tone-loud.wav" --tone "$M_FREQ_alpha=0.8" --seconds $((SECONDS_PER_CAPTURE + 30)) --rate "$RATE" > /dev/null
+  play_into mixyard_ramp "$CASE_OUT/tone-loud.wav"
   sleep 0.5
   level_check "a tone at 0.8 through a +6 dB send leaves the mix at 1.596" capture_level mixyard_tap loud \
     --rel-tol "$M_TOL" --expect "$M_FREQ_alpha=$(python3 -c 'print(0.8 * 10 ** (6 / 20))')"
