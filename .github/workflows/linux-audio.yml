@@ -14,7 +14,13 @@ name: Linux audio engine
   schedule:
   # Nightly: the same suite with longer captures.
   - cron: '17 2 * * *'
+  # By hand, optionally with the nightly run's capture length (20).
   workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per capture
+        type: choice
+        options: ["3", "20"]
 permissions:
   contents: read
 concurrency:
@@ -25,7 +31,7 @@ env:
   # Pinned so a new stable Clippy cannot fail unrelated PRs; bump deliberately.
   RUST_TOOLCHAIN: 1.97.1
   NODE_VERSION: 24.13.1
-  CAPTURE_SECONDS: ${{ github.event_name == 'schedule' && '20' || '3' }}
+  CAPTURE_SECONDS: ${{ github.event_name == 'schedule' && '20' || inputs.seconds || '3' }}
 jobs:
   checks:
     name: Engine fmt, clippy and unit tests
@@ -97,7 +103,8 @@ jobs:
   audio-pipewire-1-0:
     name: 'Linux audio: PipeWire 1.0 (Ubuntu 24.04)'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # At 20 seconds per capture the suite alone takes about 20 minutes.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.seconds == '20') && 45 || 15 }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -155,7 +162,7 @@ jobs:
     name: 'Linux audio: PipeWire 1.4 (Debian 13)'
     runs-on: ubuntu-24.04
     # Two runs: the full suite, then the matrix cases at 44.1 kHz.
-    timeout-minutes: 20
+    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.seconds == '20') && 60 || 20 }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:

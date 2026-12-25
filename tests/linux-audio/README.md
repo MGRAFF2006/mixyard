@@ -4,7 +4,7 @@ Headless checks for the Mixyard engine daemon (`engine/pipeweaver`) in a
 private PipeWire session. CI runs it on every pull request in
 [`linux-audio.yml`](../../.github/workflows/linux-audio.yml), on Ubuntu 24.04
 (PipeWire 1.0) and in a `debian:trixie` container (PipeWire 1.4). The nightly
-run repeats it with 20-second captures.
+run repeats it with 20-second captures (by hand: `gh workflow run linux-audio.yml -f seconds=20`).
 
 The oracles do not ask the daemon what it did. They measure the audio and the
 graph:
