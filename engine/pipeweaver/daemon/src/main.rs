@@ -20,6 +20,7 @@ use file_rotate::suffix::AppendCount;
 use file_rotate::{ContentLimit, FileRotate};
 use log::{LevelFilter, error, info};
 use pipeweaver_ipc::commands::{DaemonCommand, HttpSettings};
+use pipeweaver_ipc::socket_path::DAEMON_STOPPED;
 use simplelog::{
     ColorChoice, CombinedLogger, ConfigBuilder, SharedLogger, TermLogger, TerminalMode, WriteLogger,
 };
@@ -131,7 +132,12 @@ async fn main() -> Result<()> {
     let runtime = task::spawn(spawn_runtime(shutdown.clone())?);
 
     // Prepare the IPC Socket
-    let ipc_socket = bind_socket().await;
+    let mut stop = shutdown.clone();
+    let ipc_socket = tokio::select! {
+        bound = bind_socket() => bound,
+        // Mixyard: a stop while it waits for the last daemon to end: nothing has started yet.
+        () = stop.recv() => return Ok(()),
+    };
     if let Err(e) = ipc_socket {
         match e.downcast_ref() {
             Some(ErrorState::AlreadyRunning) => {
@@ -236,6 +242,9 @@ async fn main() -> Result<()> {
     }
     if let Err(e) = ipc {
         exit_failed(anyhow!("the IPC server failed: {}", e));
+    }
+    if let Some(mut lock) = LOCK.get() {
+        let _ = write!(lock, "{DAEMON_STOPPED}");
     }
     Ok(())
 }

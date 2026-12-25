@@ -67,9 +67,10 @@ pub(crate) trait PhysicalDevices {
     /// Mixyard: whether two or more present devices have this node name. None of them is then
     /// attached, consented to or armed; one that already was keeps its links.
     fn name_is_shared(&self, name: &Option<String>, direction: DeviceType) -> bool;
-    /// Mixyard: records that a physical output strip has this device. A strip that syncs mute
-    /// and volume sends them to the devices recorded here, so every way a device joins a strip
-    /// (attach, hotplug, rename) goes through this.
+    /// Mixyard: records that a physical output strip has this device, and brings a new one to the
+    /// mute and volume of a strip that syncs them. Those reach only the devices recorded here, so
+    /// every way a device joins a strip (attach, hotplug, rename, arming) goes through this, and
+    /// before it is linked: nothing may play in between at the device's own level.
     fn output_track(&mut self, strip: Ulid, node_id: u32);
 }
 
@@ -198,27 +199,11 @@ impl PhysicalDevices for PipewireManager {
                     {
                         debug!("Attaching Node {} to {}", node_name, device.description.id);
 
-                        if device.sync_with_devices {
-                            // Sync the volume and mute state of this device
-                            let volume = device.volume;
-                            let muted = match device.mute_state {
-                                MuteState::Muted => true,
-                                MuteState::Unmuted => false,
-                            };
-
-                            let message = PipewireMessage::SetDeviceVolume(node.node_id, volume);
-                            let _ = self.pipewire().send_message(message);
-
-                            let message = PipewireMessage::SetDeviceMute(node.node_id, muted);
-                            let _ = self.pipewire().send_message(message);
-                        }
-
                         // Got a hit, attach to our filter, and bring it into the tree.
                         // Mixyard: only while the output is armed (session.rs).
+                        self.output_track(device.description.id, node.node_id);
                         self.playback_link(device.description.id, node.node_id)
                             .await?;
-
-                        self.output_track(device.description.id, node.node_id);
 
                         let mut descriptor = dev.clone();
                         descriptor.description = node.description.clone();
@@ -248,25 +233,9 @@ impl PhysicalDevices for PipewireManager {
                             device.description.id, node.node_id
                         );
 
-                        if device.sync_with_devices {
-                            // Sync the volume and mute state of this device
-                            let volume = device.volume;
-                            let muted = match device.mute_state {
-                                MuteState::Muted => true,
-                                MuteState::Unmuted => false,
-                            };
-
-                            let message = PipewireMessage::SetDeviceVolume(node.node_id, volume);
-                            let _ = self.pipewire().send_message(message);
-
-                            let message = PipewireMessage::SetDeviceMute(node.node_id, muted);
-                            let _ = self.pipewire().send_message(message);
-                        }
-
+                        self.output_track(device.description.id, node.node_id);
                         self.playback_link(device.description.id, node.node_id)
                             .await?;
-
-                        self.output_track(device.description.id, node.node_id);
 
                         debug!("Updating Profile Node to Name: {:?}", node.name);
                         let mut descriptor = dev.clone();
@@ -512,20 +481,6 @@ impl PhysicalDevices for PipewireManager {
                 }
 
                 device.attached_devices.push(new_node);
-                if sync {
-                    // Adjust the volume if needed first..
-                    let volume = device.volume;
-                    let muted = match device.mute_state {
-                        MuteState::Muted => true,
-                        MuteState::Unmuted => false,
-                    };
-
-                    let message = PipewireMessage::SetDeviceVolume(node.node_id, volume);
-                    let _ = self.pipewire().send_message(message);
-
-                    let message = PipewireMessage::SetDeviceMute(node.node_id, muted);
-                    let _ = self.pipewire().send_message(message);
-                }
 
                 // Mixyard: the attachment is recorded; audio flows only while armed.
                 self.output_track(id, node_id);
@@ -683,8 +638,22 @@ impl PhysicalDevices for PipewireManager {
 
     fn output_track(&mut self, strip: Ulid, node_id: u32) {
         let devices = self.physical_target.entry(strip).or_default();
-        if !devices.contains(&node_id) {
-            devices.push(node_id);
+        if devices.contains(&node_id) {
+            return;
+        }
+        devices.push(node_id);
+        if let Some(target) = self.get_physical_target(strip)
+            && target.sync_with_devices
+        {
+            let (volume, muted) = (target.volume, target.mute_state == MuteState::Muted);
+            for message in [
+                PipewireMessage::SetDeviceVolume(node_id, volume),
+                PipewireMessage::SetDeviceMute(node_id, muted),
+            ] {
+                if let Err(e) = self.pipewire().send_message(message) {
+                    warn!("Cannot bring output {node_id} to its strip's level: {e}");
+                }
+            }
         }
     }
 }
