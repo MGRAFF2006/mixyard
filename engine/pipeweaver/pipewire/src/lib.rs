@@ -78,6 +78,8 @@ pub enum PipewireMessage {
 
     SetDeviceVolume(u32, u8),
     SetDeviceMute(u32, bool),
+    /// Mixyard: report [`PipewireReceiver::InitialDevicesReported`] now, whatever is missing.
+    EndInitialDevices,
     /// Mixyard: mute the device unless PipeWire last reported it muted; the
     /// sender gets the route the mute was sent to, or `None` if it was not.
     MuteDeviceIfUnmuted(u32, oneshot::Sender<Result<Option<DeviceRoute>>>),
@@ -128,6 +130,7 @@ pub enum PipewireInternalMessage {
 
     SetDeviceVolume(u32, u8, oneshot::Sender<Result<()>>),
     SetDeviceMute(u32, bool, oneshot::Sender<Result<()>>),
+    EndInitialDevices(oneshot::Sender<Result<()>>),
     MuteDeviceIfUnmuted(u32, oneshot::Sender<Result<Option<DeviceRoute>>>),
     ReleaseDeviceMute(u32, DeviceRoute, oneshot::Sender<Result<()>>),
 
@@ -378,6 +381,7 @@ impl PipewireRunner {
             PipewireMessage::SetDeviceMute(id, state) => {
                 PipewireInternalMessage::SetDeviceMute(id, state, tx)
             }
+            PipewireMessage::EndInitialDevices => PipewireInternalMessage::EndInitialDevices(tx),
             PipewireMessage::MuteDeviceIfUnmuted(id, sent) => {
                 PipewireInternalMessage::MuteDeviceIfUnmuted(id, sent)
             }

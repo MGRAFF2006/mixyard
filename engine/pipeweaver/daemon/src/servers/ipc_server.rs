@@ -108,13 +108,20 @@ pub async fn bind_socket() -> Result<(LocalSocketListener, File)> {
     // Mixyard: one daemon at a time from here to the bound socket, so that the lock file is that
     // of the daemon that got the socket.
     let starting = File::open(socket_path.parent().context("no socket directory")?)?;
-    lock_soon(&starting, "Another Mixyard daemon is starting").await?;
+    lock_soon(
+        &starting,
+        File::try_lock,
+        "Another Mixyard daemon is starting",
+    )
+    .await?;
     ipc_tidy().await?;
     let lock_path = socket_path.with_file_name(DAEMON_LOCK);
     // A daemon that stops removes its socket first. Until its process has ended it still removes
-    // its devices and saves its profile, so this one does not start beside it.
+    // its devices and saves its profile, so this one does not start beside it. Shared: a
+    // `mixyard stop` that saw it end holds such a lock until it has written its answer.
     if let Ok(last) = File::open(&lock_path) {
-        lock_soon(&last, "The last Mixyard daemon is still stopping").await?;
+        let busy = "The last Mixyard daemon is still stopping";
+        lock_soon(&last, File::try_lock_shared, busy).await?;
     }
     let lock = daemon_lock(&lock_path).context("Cannot make the daemon's lock file")?;
 
@@ -128,13 +135,17 @@ pub async fn bind_socket() -> Result<(LocalSocketListener, File)> {
     Ok((listener, lock))
 }
 
-/// Mixyard: locks `file`, for which another process may still need a while: a daemon that stops
-/// has 35 s for it. Yields while it waits, so a stop signal is heard.
-async fn lock_soon(file: &File, busy: &'static str) -> Result<()> {
+/// Mixyard: takes a lock on `file`, for which another process may still need a while: a daemon that
+/// stops has 35 s for it. Yields while it waits, so a stop signal is heard.
+async fn lock_soon(
+    file: &File,
+    lock: impl Fn(&File) -> Result<(), TryLockError>,
+    busy: &'static str,
+) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(40);
     let mut told = false;
     loop {
-        match file.try_lock() {
+        match lock(file) {
             Ok(()) => return Ok(()),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {}
             Err(TryLockError::WouldBlock) => bail!("{busy}"),

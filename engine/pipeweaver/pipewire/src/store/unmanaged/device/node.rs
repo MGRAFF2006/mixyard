@@ -245,26 +245,48 @@ impl Store {
             .and_then(|pid| self.unmanaged_devices.get(&pid))
         else {
             // No parent, set directly on the node
-            node.set_volume(volume);
-            return Ok(());
+            return node.set_volume(volume);
         };
 
-        let Some(node_profile_port) = node.profile_port() else {
-            return Ok(());
-        };
-
-        let linear_vol = (volume as f32 / 100.0).powi(3);
-        for (route_dev, route) in &parent.active_routes {
-            if route_dev == &node_profile_port {
-                parent.set_volume(*route_dev, route.index, route.n_channels, linear_vol)?;
-            }
+        let port = node.profile_port();
+        if let Some(port) = port
+            && let Some(route) = parent.active_routes.get(&port)
+        {
+            let linear_vol = (volume as f32 / 100.0).powi(3);
+            return parent.set_volume(port, route.index, route.n_channels, linear_vol);
         }
-
+        node.set_volume(volume)?;
+        if let Some(waiting) = self.awaiting_route(id) {
+            waiting.0 = Some(volume);
+        }
         Ok(())
     }
 
+    /// Mixyard: a device node without an active route (none reported yet, or a profile that has
+    /// none, such as "Pro Audio") takes volume and mute itself, as WirePlumber sets them. A route
+    /// that comes later brings its own, so it gets what is noted here.
+    fn awaiting_route(&mut self, id: u32) -> Option<&mut (Option<u8>, Option<bool>)> {
+        let node = self.unmanaged_device_nodes.get(&id)?;
+        let parent = self.unmanaged_devices.get_mut(&node.parent_id?)?;
+        Some(
+            parent
+                .awaiting_route
+                .entry(node.profile_port()?)
+                .or_default(),
+        )
+    }
+
     pub fn unmanaged_node_set_mute(&mut self, id: u32, muted: bool) -> anyhow::Result<()> {
-        self.send_node_mute(id, muted).map(|_| ())
+        if self.send_node_mute(id, muted)? {
+            return Ok(());
+        }
+        if let Some(node) = self.unmanaged_device_nodes.get(&id) {
+            node.set_mute(muted)?;
+        }
+        if let Some(waiting) = self.awaiting_route(id) {
+            waiting.1 = Some(muted);
+        }
+        Ok(())
     }
 
     /// Mixyard: set a device node's mute; whether anything was sent (a node
@@ -280,7 +302,7 @@ impl Store {
         else {
             // No parent, set directly on the node
             // (PipeWire reports no route mute for it, so nothing is pending.)
-            node.set_mute(muted);
+            node.set_mute(muted)?;
             self.pending_unmutes.remove(&id);
             return Ok(true);
         };
@@ -408,6 +430,28 @@ fn muted_outside(muted: bool, unmute_age: Option<Duration>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::registry::device::RegistryDevice;
+    use crate::store::initial::tests::node;
+
+    #[test]
+    fn a_mute_or_volume_no_one_takes_is_an_error() {
+        let mut store = Store::new(std::sync::mpsc::channel().0);
+        // Neither has a PipeWire proxy here; the second belongs to a card that lists no route.
+        store.unmanaged_device_nodes.insert(40, node(true));
+        let card = pipewire::properties::properties! { "object.serial" => "9" };
+        store
+            .unmanaged_devices
+            .insert(9, RegistryDevice::from(card.dict()));
+        let mut on_card = node(true);
+        on_card.parent_id = Some(9);
+        on_card.object_path = Some("alsa:acp:card:1:playback".into());
+        store.unmanaged_device_nodes.insert(41, on_card);
+        for id in [40, 41] {
+            assert!(store.unmanaged_node_set_mute(id, true).is_err());
+            assert!(store.unmanaged_node_set_volume(id, 40).is_err());
+        }
+        assert!(store.unmanaged_devices[&9].awaiting_route.is_empty());
+    }
 
     #[test]
     fn a_muted_report_before_mixyards_unmute_is_not_the_desktops() {

@@ -19,10 +19,11 @@ import {
   faVolumeHigh,
   faVolumeXmark,
   faXmark,
+  faPen,
   faPlus,
 } from "@fortawesome/free-solid-svg-icons";
 
-library.add(faVolumeHigh, faVolumeXmark, faAngleDown, faCircleCheck, faXmark, faCheck, faBars, faGripVertical, faEyeSlash, faXmark, faGear, faPlus);
+library.add(faVolumeHigh, faVolumeXmark, faAngleDown, faCircleCheck, faXmark, faCheck, faBars, faGripVertical, faEyeSlash, faXmark, faGear, faPen, faPlus);
 
 
 const app = createApp(App);

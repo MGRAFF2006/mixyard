@@ -144,7 +144,16 @@ impl Engine {
     }
 
     pub fn status(&mut self) -> anyhow::Result<DaemonStatus> {
-        match self.request(DaemonRequest::GetStatus)? {
+        self.request_status(DaemonRequest::GetStatus)
+    }
+
+    /// The status as of before the command that runs now, if one does.
+    pub fn last_status(&mut self) -> anyhow::Result<DaemonStatus> {
+        self.request_status(DaemonRequest::GetLastStatus)
+    }
+
+    fn request_status(&mut self, request: DaemonRequest) -> anyhow::Result<DaemonStatus> {
+        match self.request(request)? {
             DaemonResponse::Status(status) => Ok(status),
             DaemonResponse::Err(e) if e == ENGINE_NOT_READY => {
                 Err(Unavailable::EngineNotReady.into())

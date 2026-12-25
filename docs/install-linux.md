@@ -132,6 +132,27 @@ of your real microphones or outputs until you attach them, and it never
 changes your default input or output. Applications keep playing where they
 did.
 
+### A first mix in the web UI
+
+Optional, and without a real microphone or speaker: send one application into
+the empty **Chat Mic** mix and watch it arrive. Close calls and recordings
+first, because anything that listens to **Mixyard Chat Mic** hears this mix.
+
+1. In your desktop's sound settings (or pavucontrol), set the output of one
+   playing application to **Mixyard Browser**. The name routes nothing by
+   itself. You no longer hear that application, as no speaker is attached.
+2. In the UI's **Mixes** tab, click **+** where the **Chat Mic** row meets the
+   **Browser** column. A fader appears at 0 dB and the mix's meter moves.
+3. To check the receiving end, choose **Mixyard Chat Mic** as the input of an
+   application with an input meter, such as your sound settings.
+4. Click **M** in that cell: both meters fall to silence. Click it again to
+   restore the send.
+5. To undo it, click **×** in the cell and give the application its old output
+   back.
+
+If the meters stay flat, check the application's output first. The next part
+replaces this layout with a profile.
+
 ## 4. First run: mixes, a microphone and your headphones
 
 This walk-through builds a small setup from
@@ -145,8 +166,8 @@ This walk-through builds a small setup from
   that a call or recording app can pick, and the `monitor` mix on your
   headphones.
 
-The web UI cannot create or delete mixes yet, so this part uses the `mixyard`
-command. The UI shows the result: a strip per source and output, and the
+This part uses the `mixyard` command and a profile file, which you can keep
+and apply again. The UI can build the same setup by hand, and shows the result: a strip per source and output, and the
 send levels in its **Mixes** tab. It also has the consent and arming
 switches.
 
@@ -308,6 +329,12 @@ if the default looks wrong.
   next session; `systemctl --user disable mixyard-daemon` stops that).
   Stopping removes every device and link Mixyard created; applications that
   played into a Mixyard device move to your default output.
+- **Start over** with the first-start layout: stop the daemon, move
+  `~/.config/mixyard-daemon/mixyard-profile.json` (with `XDG_CONFIG_HOME` set,
+  in `mixyard-daemon` there) somewhere safe and start the daemon again. To get
+  your layout back, stop it and move the file back. The profile you applied with
+  `mixyard apply` is stored separately, so `mixyard apply --reviewed` also
+  brings that one back.
 - **Start on login**: the service starts Mixyard with your session, and the
   UI's "Start on login" setting turns that on and off. Without the service the
   setting writes a desktop autostart entry
@@ -415,8 +442,7 @@ the service `journalctl --user -u mixyard-daemon`.
 - **Linux only.** Windows and macOS have no audio engine yet.
 - **No access control on the local API.** Any program or user on your
   computer that can reach `127.0.0.1:6498` can control Mixyard.
-- The UI cannot create, rename or delete mixes yet (use profiles), and
-  Mixyard cannot move applications into its devices for you (use your sound
+- Mixyard cannot move applications into its devices for you (use your sound
   settings).
 - Not packaged: no release archive, distribution package or desktop entry
   yet.
