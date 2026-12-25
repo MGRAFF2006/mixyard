@@ -749,7 +749,7 @@ DAEMON_LOG=$CASE_OUT/daemon-terminal.log
 # Not through the pwh function, whose background subshell would take the signal below.
 python3 -I "$MIXYARD_HARNESS/pwh.py" terminal --log "$DAEMON_LOG" -- "$BIN/mixyard-daemon" --background &
 DAEMON_PID=$! # the terminal; closing it is all this case does to the daemon
-wait_node mixyard_system > /dev/null || fail "the daemon did not start in a terminal: $(tail -5 "$DAEMON_LOG")"
+wait_node mixyard_matrix > /dev/null || fail "the daemon did not start in a terminal: $(tail -5 "$DAEMON_LOG")"
 engine_up || fail "the daemon in a terminal did not answer"
 kill -USR1 "$DAEMON_PID"
 rc=0

@@ -33,7 +33,7 @@ control API.
 | `mute`/`unmute OUTPUT` | Mutes one output |
 | `consent grant\|revoke DEVICE` | Lets the engine capture a microphone, or stops it |
 | `arm`/`disarm DEVICE` | Lets an output device play, or stops it |
-| `stop` | Stops the daemon as SIGTERM does and waits until its process has ended: its devices are gone and a new daemon can start. (Where the kernel does not identify the process, such as a daemon in another container, it waits only for the socket to go) |
+| `stop` | Stops the daemon as SIGTERM does and waits until its process has ended: its devices are gone and a new daemon can start. (Where the kernel does not identify the process, such as a daemon in another container, it waits only for the socket to go.) A daemon that ended without a clean stop gives `stop-failed` |
 
 `apply`, `status`, `set`, `mute` and `unmute` take `--store DIRECTORY` for the
 profile store (default: the per-user store). `DEVICE` is a PipeWire node id or
@@ -139,7 +139,7 @@ profile that routes a microphone or feeds a recording input needs
 | 0 | done (a status or plan may still report problems; `apply` exits 0 when only `blocked` devices keep the engine from the draft, so check `matchesDesired`) |
 | 2 | usage |
 | 3 | invalid input or policy (`review-required`, `unsupported-by-engine`, `invalid-policy`, `no-such-send`, `no-such-output`, `no-such-device`, `ambiguous-device`, `no-desired-state`) |
-| 4 | I/O, or no daemon (`daemon-not-running`, `daemon-unreachable`, `stop-timeout`, `lock-failed`); after the draft was saved the message says so |
+| 4 | I/O, or no daemon (`daemon-not-running`, `daemon-unreachable`, `stop-timeout`, `stop-failed`, `lock-failed`); after the draft was saved the message says so |
 | 5 | profile store conflict |
 | 6 | the engine refused a change, or differs from the draft after `apply` (`engine-rejected`, `engine-differs`) |
 

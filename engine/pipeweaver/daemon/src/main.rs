@@ -20,6 +20,7 @@ use file_rotate::suffix::AppendCount;
 use file_rotate::{ContentLimit, FileRotate};
 use log::{LevelFilter, error, info};
 use pipeweaver_ipc::commands::{DaemonCommand, HttpSettings};
+use pipeweaver_ipc::socket_path::{STOP_ERROR, socket_path};
 use simplelog::{
     ColorChoice, CombinedLogger, ConfigBuilder, SharedLogger, TermLogger, TerminalMode, WriteLogger,
 };
@@ -234,7 +235,7 @@ async fn main() -> Result<()> {
         Err(e) => exit_failed(anyhow!("the primary worker failed: {}", e)),
     }
     if let Err(e) = ipc {
-        bail!("the IPC server failed: {}", e);
+        exit_failed(anyhow!("the IPC server failed: {}", e));
     }
     Ok(())
 }
@@ -250,5 +251,9 @@ fn exit_failed(e: anyhow::Error) -> ! {
     log::logger().flush();
     // Not eprintln!, which panics when the terminal is gone.
     let _ = writeln!(std::io::stderr(), "Error: {:?}", e);
+    // `mixyard stop` cannot read this process's exit status, only that it ended.
+    if let Ok(socket) = socket_path() {
+        let _ = std::fs::write(socket.with_file_name(STOP_ERROR), format!("{e:#}"));
+    }
     std::process::exit(1)
 }

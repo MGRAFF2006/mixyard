@@ -16,6 +16,7 @@ use crate::status;
 use mixyard::Config;
 use mixyard::profiles::{self, Edit, Snapshot, Store};
 use pipeweaver_ipc::commands::{APICommand, DaemonStatus};
+use pipeweaver_ipc::socket_path::STOP_ERROR;
 use pipeweaver_profile::{MAX_SEND_DB, MIN_SEND_DB};
 use pipeweaver_shared::DeviceType;
 use serde_json::json;
@@ -562,6 +563,8 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     };
     let socket = engine.socket.clone();
     let process = engine.process();
+    let stop_error = socket.with_file_name(STOP_ERROR);
+    let _ = std::fs::remove_file(&stop_error);
     let mut asked = engine.stop();
     drop(engine);
     // A PipeWire manager that goes down right then ends the connection with the request unread;
@@ -597,6 +600,17 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
             ));
         }
         std::thread::sleep(Duration::from_millis(100));
+    }
+    if let Ok(reason) = std::fs::read_to_string(&stop_error) {
+        let _ = std::fs::remove_file(&stop_error);
+        return Err(CliError::new(
+            "stop-failed",
+            format!(
+                "The daemon has ended, but it did not stop cleanly: {reason}. Its log has the \
+                 details. The systemd service, if it runs as one, starts it again."
+            ),
+            4,
+        ));
     }
     write_json(
         output,

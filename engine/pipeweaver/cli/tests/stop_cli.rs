@@ -11,10 +11,11 @@ use std::{
 
 /// Listens on the socket in argv[1] and answers one request per connection with the next of the
 /// answers in argv[3:] ("" closes the connection without one). After the last it removes the
-/// socket, as the daemon does first, and ends argv[2] seconds later.
+/// socket, as the daemon does first, and ends argv[2] seconds later, or at once with the error
+/// the daemon leaves when it could not stop cleanly if argv[2] is "fail".
 const DAEMON: &str = r#"
 import os, socket, sys, time
-path, linger, answers = sys.argv[1], float(sys.argv[2]), sys.argv[3:]
+path, linger, answers = sys.argv[1], sys.argv[2], sys.argv[3:]
 s = socket.socket(socket.AF_UNIX)
 s.bind(path)
 s.listen()
@@ -27,7 +28,11 @@ for answer in answers:
         c.sendall(len(answer).to_bytes(4, "big") + answer.encode())
     c.close()
 os.unlink(path)
-time.sleep(linger)
+if linger == "fail":
+    with open(os.path.join(os.path.dirname(path), "stop-error"), "w") as f:
+        f.write("the engine hung")
+    sys.exit(1)
+time.sleep(float(linger))
 "#;
 
 struct Fixture {
@@ -103,4 +108,20 @@ fn stop_asks_again_when_the_engine_went_down_under_the_request() {
         let fixture = Fixture::new(name, "0", &[first, r#""Ok""#]);
         assert_stopped(&fixture.stop());
     }
+}
+
+#[test]
+fn stop_reports_a_daemon_that_ended_without_stopping_cleanly() {
+    let fixture = Fixture::new("failed", "fail", &[r#""Ok""#]);
+    let output = fixture.stop();
+    assert_eq!(output.status.code(), Some(4));
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["code"], "stop-failed");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("the engine hung")
+    );
+    assert!(!fixture.root.join("mixyard-daemon/stop-error").exists());
 }
