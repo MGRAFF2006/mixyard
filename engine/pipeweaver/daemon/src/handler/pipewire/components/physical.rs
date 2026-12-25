@@ -353,9 +353,10 @@ impl PhysicalDevices for PipewireManager {
                         "Disconnecting Source Node {} from Filter {}",
                         node_id, device.description.id
                     );
-                    let _ = self
-                        .link_remove_unmanaged_to_filter(node_id, device.description.id)
-                        .await;
+                    let unlinked = self.capture_unlink(node_id, device.description.id).await;
+                    if let Err(e) = unlinked {
+                        warn!("Unlinking the unusable input {node_id} failed: {e}");
+                    }
                 }
             }
         }

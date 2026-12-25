@@ -171,7 +171,7 @@ c_no_app_reports() {
   status_json | python3 -c '
 import json, sys
 r = json.load(sys.stdin)["audio"]["foreign_links"]["links"]
-sys.exit(any((x["from_name"] or "").startswith("harness.") for x in r))'
+sys.exit(any((x[end] or "").startswith("harness.") for x in r for end in ("from_name", "to_name")))'
 }
 
 # c_misdirected KIND STRIP: case 15 for one kind of output strip. STRIP plays Alpha into
@@ -501,7 +501,10 @@ print(next(n["id"] for n in json.load(sys.stdin)["nodes"] if str(n["id"]) != sys
   sleep 1
   check "the deliberate link stays" pwh_ok f-mic-stays links --from ci_hw_source --to mixyard_bravo --expect-count 2
   check "status reports it as a link from a real source" c_foreign links ci_hw_source mixyard_bravo FromSource
-  check "applications playing into Mixyard are not reported" c_no_app_reports
+  record_start mixyard_mon "$CASE_OUT/f-recorder.wav" --monitor
+  sleep 0.5
+  check "applications playing into Mixyard or recording from it are not reported" c_no_app_reports
+  record_stop 4800
   pwh_ok f-mic-unlink unlink ci_hw_source mixyard_bravo || fail "could not unlink ci_hw_source -> mixyard_bravo"
   sleep 0.5
   check "once gone, it is no longer reported" c_foreign links ci_hw_source mixyard_bravo -
