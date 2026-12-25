@@ -56,8 +56,10 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       `run()` are third-party code, and its URID mapper is not real-time
       safe.
 - [ ] Soak test: 30–60 minutes with bounded xruns and memory.
-- [ ] Source loss gives silence and leaves no nodes or links behind. (Done:
-      removing a source leaves the other sources in every mix untouched.)
+- [x] Source loss gives silence and leaves no nodes or links behind: an
+      unplugged microphone's strip is exactly silent and its capture bridge
+      goes (suite case 13); removing a source leaves the other sources in
+      every mix untouched (case 7).
 - [x] Microphone consent and output arming. An attached real input is
       captured only after `consent grant`, an attached real output plays only
       after `arm`; both are per device, held in memory and forgotten when the
@@ -65,22 +67,20 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       crash, PipeWire restart) or the device's node goes away (a device that
       comes back has a new `object.serial`; a device whose ports change is
       unlinked and listed again without its grant). A grant or arm names the
-      node id, `object.serial` and `node.name` the client saw, and the daemon
-      refuses it when the serial or the name differs, so a client that missed a
-      PipeWire restart cannot grant a device with another `node.name` that now
-      has the id and serial (#167). Two identical devices whose names PipeWire
-      tells apart only by order (`…analog-stereo`, `…analog-stereo.2`) can
-      still trade places across such a restart. Every link to a real device
+      node id and the listing the client saw. The daemon gives every listing
+      a new id and refuses a grant for an older one, so a client that missed a
+      PipeWire restart cannot grant a device that took over the node id, not
+      even one with the same `node.name` (#167, #189). Every link to a real device
       carries the serial its grant was checked against, checked when the link
       is requested and again when PipeWire confirms it (by then PipeWire has
       announced any device that took over a reused id), and a mismatch drops
       the link; a link that lands on another device anyway is destroyed (next
       item). A link to a real device that fails, also when a dropped one is
       made again, withdraws the device's grant, so the status never calls an
-      unlinked device active. Revoking or disarming unlinks as soon as the
-      daemon handles the command. It handles one command at a time, so a
-      grant or arm that PipeWire leaves hanging delays it by up to 5 s for a
-      new capture bridge plus 5 s per link (#160, #164). A dropped link to a
+      unlinked device active. Revoking or disarming cuts the device's
+      links in the PipeWire thread as soon as the daemon gets the command,
+      also while another command waits for PipeWire, and no new link to it is
+      made until the command is done (#160, #164). A dropped link to a
       real device is recovered only while the device holds its grant and its
       strip still lists it, which closes the detach
       race in [#153](https://github.com/MGRAFF2006/mixyard/issues/153); renaming
