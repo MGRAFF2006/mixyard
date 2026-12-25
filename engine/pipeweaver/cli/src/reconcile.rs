@@ -922,10 +922,10 @@ mod tests {
         let mix = status.audio.profile.mixes[0].id;
         let repair = plan(&desired(), &status);
         assert_eq!(actions(&repair), vec![("set-output-mix", "stream-in")]);
-        assert_eq!(
+        assert!(matches!(
             repair.steps[0].command,
-            APICommand::SetTargetMix(output, mix)
-        );
+            APICommand::SetTargetMix(id, played) if id == output && played == mix
+        ));
         status.audio.unwired = vec![source];
         let cut = plan(&desired(), &status);
         assert!(cut.steps.is_empty());

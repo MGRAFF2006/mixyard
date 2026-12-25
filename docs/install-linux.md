@@ -308,11 +308,11 @@ if the default looks wrong.
   next session; `systemctl --user disable mixyard-daemon` stops that).
   Stopping removes every device and link Mixyard created; applications that
   played into a Mixyard device move to your default output.
-- **Start on login**: the service starts Mixyard with your session. The UI's
-  "start on login" setting writes a desktop autostart entry
+- **Start on login**: the service starts Mixyard with your session, and the
+  UI's "Start on login" setting turns that on and off. Without the service the
+  setting writes a desktop autostart entry
   (`~/.config/autostart/io.mixyard.daemon.desktop`) that does the same;
-  `scripts/preview.sh install` removes it, so leave that setting off while the
-  service is installed, or the two race at login.
+  `scripts/preview.sh install` removes it.
 - **Uninstall**: `scripts/preview.sh uninstall` stops the daemon, removes the
   service, the binaries in `~/.local/bin` and the login autostart entry, and
   keeps your settings, profiles and logs. It deletes nothing while a

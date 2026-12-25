@@ -12,7 +12,7 @@ use crate::stop::Stop;
 use crate::{APP_DAEMON_NAME, APP_ID};
 use crate::{APP_NAME_ID, BACKGROUND_PARAM, UI_URL};
 use anyhow::bail;
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use ashpd::desktop::background::Background;
 use ini::Ini;
 use json_patch::diff;
@@ -36,6 +36,10 @@ use tokio::time::sleep;
 use tokio::{select, task, time};
 
 type Manage = mpsc::Sender<ManagerMessage>;
+
+/// Mixyard: the user service of `scripts/preview.sh`, and the start of the line that marks its unit.
+const SERVICE_UNIT: &str = "mixyard-daemon.service";
+const SERVICE_UNIT_MARK: &str = "# Installed by Mixyard's scripts/preview.sh";
 
 pub struct PrimaryWorker {
     last_status: Option<DaemonStatus>,
@@ -391,6 +395,7 @@ impl PrimaryWorker {
                 }
             }
             DaemonMessage::RunDaemon(command, tx) => {
+                let mut response = DaemonResponse::Ok;
                 match command {
                     DaemonCommand::SetMetering(enabled) => {
                         let _ = pw_tx.send(SetMetering(enabled)).await;
@@ -428,10 +433,13 @@ impl PrimaryWorker {
                     // Mixyard: the same shutdown as SIGTERM; the reply goes out first.
                     DaemonCommand::Stop => self.shutdown.trigger(),
                     DaemonCommand::SetAutoStart(enabled) => {
-                        let _ = set_autostart(enabled).await;
+                        if let Err(e) = set_autostart(enabled).await {
+                            warn!("Unable to change start on login: {e:#}");
+                            response = DaemonResponse::Err(format!("{e:#}"));
+                        }
                     }
                 }
-                let _ = tx.send(DaemonResponse::Ok);
+                let _ = tx.send(response);
                 update = true;
             }
             DaemonMessage::RunPipewire(command, response) => {
@@ -633,7 +641,37 @@ async fn engine_stopped_cleanly(stop_receiver: oneshot::Receiver<PipewireStop>) 
     engine_stop(stop_receiver).await == EngineStop::Clean
 }
 
+/// Mixyard: the systemd user unit that `scripts/preview.sh install` writes, if it is there.
+fn service_unit() -> Option<PathBuf> {
+    let unit = user_config_dir()
+        .ok()?
+        .join("systemd/user")
+        .join(SERVICE_UNIT);
+    let text = fs::read_to_string(&unit).ok()?;
+    text.contains(SERVICE_UNIT_MARK).then_some(unit)
+}
+
 async fn set_autostart(enabled: bool) -> Result<()> {
+    // With the service installed, it is what starts Mixyard at login. A desktop entry next to it
+    // would start a second daemon, which systemd does not control.
+    if service_unit().is_some() {
+        let verb = if enabled { "enable" } else { "disable" };
+        let output = tokio::process::Command::new("systemctl")
+            .args(["--user", verb, SERVICE_UNIT])
+            .kill_on_drop(true)
+            .output();
+        let output = tokio::time::timeout(Duration::from_secs(5), output)
+            .await
+            .context("systemctl does not answer")?
+            .context("Cannot run systemctl")?;
+        if !output.status.success() {
+            bail!(
+                "systemctl --user {verb} {SERVICE_UNIT}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        return Ok(());
+    }
     if ashpd::is_sandboxed() {
         println!("Running inside Sandbox, using Background Portal");
 
@@ -697,26 +735,36 @@ async fn set_autostart(enabled: bool) -> Result<()> {
 }
 
 fn has_autostart() -> Result<bool> {
+    if let Some(unit) = service_unit() {
+        // The link that `systemctl --user enable` makes for `WantedBy=default.target`.
+        let wants = unit.with_file_name("default.target.wants");
+        return Ok(wants.join(SERVICE_UNIT).is_symlink());
+    }
     let autostart_file = get_autostart_file()?;
     Ok(autostart_file.exists())
 }
 
-pub fn get_autostart_file() -> Result<PathBuf> {
-    let config_dir = if let Ok(config) = env::var("XDG_CONFIG_HOME") {
-        config
-    } else if let Ok(home) = env::var("HOME") {
-        format!("{home}/.config")
+/// `$XDG_CONFIG_HOME`, or its default when that is unset or empty (XDG specification).
+fn user_config_dir() -> Result<PathBuf> {
+    if let Some(config) = env::var_os("XDG_CONFIG_HOME").filter(|c| !c.is_empty()) {
+        Ok(PathBuf::from(config))
+    } else if let Some(home) = env::var_os("HOME") {
+        Ok(PathBuf::from(home).join(".config"))
     } else {
         bail!("Unable to obtain XDG Config Directory")
-    };
+    }
+}
+
+pub fn get_autostart_file() -> Result<PathBuf> {
+    let config_dir = user_config_dir()?;
 
     // Create the Autostart directory if it doesn't exist
-    if !PathBuf::from(format!("{config_dir}/autostart")).exists() {
-        create_dir_all(format!("{config_dir}/autostart"))?;
+    if !config_dir.join("autostart").exists() {
+        create_dir_all(config_dir.join("autostart"))?;
     }
 
     let filename = format!("{APP_ID}.desktop");
-    let file_path = PathBuf::from(&config_dir).join("autostart").join(filename);
+    let file_path = config_dir.join("autostart").join(filename);
 
     // If we're in the sandbox environment, we're already good.
     if ashpd::is_sandboxed() {
@@ -729,7 +777,7 @@ pub fn get_autostart_file() -> Result<PathBuf> {
     // We'll instead defer to where flatpack (via the XDG background portal) places the file,
     // and move any files in the previously wrong place.
     let bad_file = format!("{APP_ID}.{APP_NAME_ID}.desktop");
-    let bad_path = PathBuf::from(&config_dir).join("autostart").join(bad_file);
+    let bad_path = config_dir.join("autostart").join(bad_file);
     if bad_path.exists() {
         // If the place we're going already exists, remove it and replace it with ours.
         if file_path.exists() {

@@ -79,6 +79,12 @@ branch provides today.
 
 ### Changed
 
+- **"Start on login" controls the installed service** when there is one,
+  instead of adding a second start next to it, and says so when it fails
+  (#197). An open browser tab reloads itself when the daemon was upgraded, and
+  a device is matched by its name only (#190). When another program uses port
+  6498, the daemon says so. `scripts/preview.sh` tells prereleases from
+  releases, and waits for the service's own daemon (#195, #198).
 - **Real devices stay under your control.** A physical output strip that syncs
   mute and volume with its device still does so after a rename; before, its
   mute no longer reached the device, which kept playing (#185). When arming
