@@ -1121,8 +1121,8 @@ def cmd_metadata_changes(args):
     So the monitor recorded no write of another sink, the default source, a
     configured default or a stream target; the fresh reads confirm the end
     state. The writer is not attributed: metadata records none, so a fallback
-    in the window is accepted whoever wrote it (Mixyard's own writes are ruled
-    out by its compiled-in gates; see #154). When Mixyard sinks are no longer
+    in the window is accepted whoever wrote it (metadata-writes rules out
+    Mixyard). When Mixyard sinks are no longer
     picked as the fallback (ROADMAP), the evidence check needs another
     transition to look for. Not seen: a rewrite of an entry to its baseline
     value."""
@@ -1164,6 +1164,54 @@ def cmd_metadata_changes(args):
            "other_sinks_in_window": other_sinks, "fallbacks": fallbacks,
            "unexpected": unexpected, "removals": removals, "restored": restored}
     return out(res, bool(fallbacks) and not other_sinks and not unexpected and not removals)
+
+
+# One message in PipeWire's own protocol log (PIPEWIRE_DEBUG=conn.protocol-native:4),
+# followed by its content, one value per line.
+PROTOCOL_OUT = re.compile(r">>> out: id:(\d+) op:(\d+) ")
+PROTOCOL_OTHER = re.compile(r">>> out: done|<<< in")
+PROTOCOL_VALUE = re.compile(r"spa_debugc?_pod_value\(\)\] +(?:(Int) (-?\d+)|(String) \"(.*)\"|(None)|(\w+).*)$")
+METADATA_SET, METADATA_CLEAR = 1, 2  # methods of PipeWire:Interface:Metadata
+
+
+def sent_messages(lines):
+    """The messages a client sent: (object id, method, [values])."""
+    message = None
+    for line in lines:
+        start = PROTOCOL_OUT.search(line)
+        if start or PROTOCOL_OTHER.search(line):
+            if message:
+                yield message
+            message = (int(start.group(1)), int(start.group(2)), []) if start else None
+        elif message:
+            m = PROTOCOL_VALUE.search(line)
+            if m and m.group(6) != "Struct":
+                message[2].append(int(m.group(2)) if m.group(1) else m.group(4) if m.group(3)
+                                  else None if m.group(5) else m.group(6))
+    if message:
+        yield message
+
+
+def cmd_metadata_writes(args):
+    """A client's PipeWire protocol log shows that it bound the metadata and wrote
+    none of it: no default, no stream target, nothing else. A write is
+    set_property(subject, key, type, value), by its shape on whichever object (the
+    log does not tell a process's connections apart), or clear() on an object
+    bound as metadata."""
+    metadata, writes = set(), []
+    with open(args.log, encoding="utf-8", errors="replace") as f:
+        for target, method, values in sent_messages(f):
+            if len(values) == 4 and values[1] == "PipeWire:Interface:Metadata":
+                metadata.add(values[3])  # registry.bind(global, type, version, new id)
+            elif method == METADATA_SET and len(values) == 4 and isinstance(values[0], int) \
+                    and all(v is None or isinstance(v, str) for v in values[1:]):
+                writes.append({"subject": values[0], "key": values[1], "value": values[3]})
+            elif method == METADATA_CLEAR and not values and target in metadata:
+                writes.append({"clear": target})
+    res = {"check": "metadata-writes", "bound": len(metadata), "writes": writes[:50]}
+    if args.expect_key:
+        return out(res, bool(metadata) and [w.get("key") for w in writes] == [args.expect_key])
+    return out(res, bool(metadata) and not writes)
 
 
 def cmd_metadata(args):
@@ -2089,6 +2137,11 @@ def main():
     p.add_argument("--window-end", type=int, required=True,
                    help="size of the log in bytes when the other sinks started to come back")
     p.set_defaults(fn=cmd_metadata_changes)
+
+    p = sub.add_parser("metadata-writes", help="a client's PipeWire protocol log shows no metadata write")
+    p.add_argument("log")
+    p.add_argument("--expect-key", help="instead, exactly one write, of this key (positive control)")
+    p.set_defaults(fn=cmd_metadata_writes)
 
     p = sub.add_parser("link", help="link SOURCE outputs (or --monitor ports) to TARGET inputs by channel")
     p.add_argument("source")

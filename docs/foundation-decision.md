@@ -204,8 +204,8 @@ every cycle, so the same lag could arise there; since the real-time work of
   exists (accepted for 0.1). Mixyard never writes or configures a default, its
   nodes have the lowest priority, and a real sink takes over again when it
   appears. Suite case 11 checks the fallback and that a real sink wins back;
-  the compiled-in gates and cases 1, 9 and 10 check that Mixyard writes no
-  default (a protocol-level check is #154).
+  the compiled-in gates keep Mixyard from writing a default, and the suite reads
+  in the daemon's PipeWire protocol log that it wrote none.
 - **Microphone mute sync waits for the fade.** With "sync with device" on,
   the microphone hardware is muted once the engine has rendered the 10 ms
   fade to silence, as its callback reports it (cycles the engine skips, say
