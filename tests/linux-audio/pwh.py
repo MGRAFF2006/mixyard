@@ -1435,15 +1435,24 @@ def cmd_rt_audit(args):
                 t = int(cols[2])
                 if args.since <= t <= args.until:
                     events.append((cols[1], t, [int(x, 16) for x in cols[4:]]))
+    maps = read_maps(args.maps) if args.maps and os.path.exists(args.maps) else []
+
+    def own_loop(event):
+        # From 1.6 on PipeWire's event loop has a lock of its own, which other threads take to
+        # add or remove a source: nothing Mixyard's callbacks can hold or wait for.
+        kind, _, trace = event
+        return kind == "wait" and trace and "(libspa-support.so+" in symbolize(trace[:1], maps)[0]
+
+    loop_waits = sum(1 for event in events if own_loop(event))
+    events = [event for event in events if not own_loop(event)]
     counts = {}
     for kind, _, _ in events:
         counts[kind] = counts.get(kind, 0) + 1
     res = {"check": "rt-audit", "log": args.log, "processes": ready, "data_threads": threads,
-           "alive_reports": alive, "events": counts}
+           "alive_reports": alive, "events": counts, "pipewire_loop_waits": loop_waits}
     if events:
         # Only a thread's first 200 events carry a backtrace (rt-audit.c).
         traced = [e for e in events if e[2]]
-        maps = read_maps(args.maps) if args.maps and os.path.exists(args.maps) else []
         res["first"] = [{"kind": k, "stack": symbolize(trace, maps)[:12]} for k, _, trace in traced[:3]]
         if not traced:
             res["first"] = "no backtrace: the thread's first 200 events came before this window"
