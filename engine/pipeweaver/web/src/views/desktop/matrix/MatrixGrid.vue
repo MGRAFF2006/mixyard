@@ -2,13 +2,14 @@
 import {get_device_by_id, getFullSourceList, getFullTargetList} from "@/app/util.js";
 import {store} from "@/app/store.js";
 import SendCell from "@/views/desktop/matrix/SendCell.vue";
+import MixDialogs from "@/views/desktop/matrix/MixDialogs.vue";
 import MixMeter from "@/views/desktop/matrix/MixMeter.vue";
 
 // Source x mix grid. Each cell is a send: present (with dB, mute) or absent, which
 // means the mix does not contain the source. Targets choose their mix on the channel strip.
 export default {
   name: "MatrixGrid",
-  components: {MixMeter, SendCell},
+  components: {MixDialogs, MixMeter, SendCell},
 
   methods: {
     getFullSourceList,
@@ -27,6 +28,14 @@ export default {
         .filter(t => get_device_by_id(t.id).mix === mix)
         .map(t => t.name)
         .join(", ");
+    },
+
+    // The focus is on the button of the deleted mix, or nowhere if its row has gone already.
+    keepFocus(deleted) {
+      const focused = document.activeElement;
+      if (focused === document.body || focused.closest("tr")?.dataset.mix === deleted) {
+        this.$refs.newMix.focus();
+      }
     },
 
     getColour(source, opacity = 0.1) {
@@ -57,9 +66,20 @@ export default {
       </tr>
       </thead>
       <tbody>
-      <tr v-for="mix of getMixes()" :key="mix.id">
+      <tr v-for="mix of getMixes()" :key="mix.id" :data-mix="mix.id">
         <th class="mix" scope="row">
-          <div class="name">{{ mix.name }}</div>
+          <div class="heading">
+            <span class="name">{{ mix.name }}</span>
+            <button :aria-label="`Rename ${mix.name}`" title="Rename this mix"
+                    @click="e => $refs.dialogs.rename(mix, e)">
+              <font-awesome-icon :icon="['fas', 'pen']"/>
+            </button>
+            <button :aria-label="`Delete ${mix.name}`" :disabled="targetsOf(mix.id) !== ''"
+                    :title="targetsOf(mix.id) ? 'A target plays this mix: give it another mix first' : 'Delete this mix'"
+                    @click="e => $refs.dialogs.remove(mix, e)">
+              <font-awesome-icon :icon="['fas', 'xmark']"/>
+            </button>
+          </div>
           <div class="targets">{{ targetsOf(mix.id) || "No target plays this mix" }}</div>
           <MixMeter :mix_id="mix.id"/>
         </th>
@@ -68,6 +88,11 @@ export default {
       </tr>
       </tbody>
     </table>
+    <button ref="newMix" class="newMix" @click="e => $refs.dialogs.create(e)">
+      <font-awesome-icon :icon="['fas', 'plus']"/>
+      New mix
+    </button>
+    <MixDialogs ref="dialogs" @deleted="keepFocus" @focus-lost="$refs.newMix.focus()"/>
   </div>
 </template>
 
@@ -110,6 +135,42 @@ th.mix {
   text-align: left;
   min-width: 160px;
   background: #1C242E;
+}
+
+.heading {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.heading .name {
+  flex: 1;
+  margin-right: 8px;
+}
+
+button {
+  padding: 2px 6px;
+  color: #6e7676;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled), button:focus-visible {
+  color: var(--cyan);
+}
+
+button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+button.newMix {
+  margin-top: 10px;
+  padding: 6px 12px;
+  color: #fff;
+  border: var(--border);
 }
 
 th.mix .targets {

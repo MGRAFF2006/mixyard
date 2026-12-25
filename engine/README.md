@@ -116,6 +116,9 @@ cargo build --locked --release
 ./target/release/mixyard --help
 ```
 
+The install guide has a [first mix in the web UI](../docs/install-linux.md#a-first-mix-in-the-web-ui)
+and says how to [go back to the first-start layout](../docs/install-linux.md#stop-and-uninstall).
+
 `--background` starts the daemon without opening the browser. Stopping it
 (Ctrl-C, closing its terminal, SIGTERM or `mixyard stop`) removes all of its PipeWire nodes and
 links. `mixyard stop` is accepted on the local socket only; the HTTP API and
