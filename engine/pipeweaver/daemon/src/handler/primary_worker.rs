@@ -532,14 +532,19 @@ impl PrimaryWorker {
         });
         status.config.global_settings = *self.settings.read().await;
 
+        let serial = self.last_status.as_ref().map_or(0, |s| s.serial);
+        status.serial = serial + 1;
         if self.patch_broadcast.receiver_count() > 0 && !initial {
             let previous = serde_json::to_value(&self.last_status).unwrap();
             let new = serde_json::to_value(&status).unwrap();
 
             let patch = diff(&previous, &new);
-            if !patch.is_empty() {
+            if patch.len() > 1 {
                 // Something has changed in our config, broadcast it to listeners
                 let _ = self.patch_broadcast.send(PatchEvent { data: patch });
+            } else {
+                // Mixyard: the serial alone.
+                status.serial = serial;
             }
         }
 
@@ -1065,6 +1070,39 @@ mod tests {
             plain.is_err(),
             "without taking the notifications the engine never answers"
         );
+    }
+
+    /// Mixyard: what lets a client tell the patches its status already holds.
+    #[tokio::test]
+    async fn a_patch_and_the_status_after_it_have_the_same_serial() {
+        let (pw_tx, mut rx) = mpsc::channel(8);
+        tokio::spawn(async move {
+            let mut foreign = 0;
+            while let Some(ManagerMessage::GetAudioConfiguration(reply)) = rx.recv().await {
+                let mut audio = AudioConfiguration::default();
+                // Every second read finds a change.
+                audio.profile.audio_node_quantum = (foreign % 4 > 1).then(Quantum::default);
+                foreign += 1;
+                let _ = reply.send(audio);
+            }
+        });
+        let mut worker = worker();
+        let mut patches = worker.patch_broadcast.subscribe();
+        assert!(worker.update_status(&pw_tx, true).await);
+        let mut last = worker.last_status.as_ref().unwrap().serial;
+        for changed in [false, true, false, true] {
+            assert!(worker.update_status(&pw_tx, false).await);
+            let status = serde_json::to_value(&worker.last_status).unwrap();
+            assert_eq!(status["serial"], last + u64::from(changed));
+            last += u64::from(changed);
+            let Ok(patch) = patches.try_recv() else {
+                assert!(!changed);
+                continue;
+            };
+            let patch = serde_json::to_value(patch.data).unwrap();
+            let sets = |op: &&serde_json::Value| op["path"] == "/serial" && op["value"] == last;
+            assert!(patch.as_array().unwrap().iter().any(|op| sets(&op)));
+        }
     }
 
     #[tokio::test]
