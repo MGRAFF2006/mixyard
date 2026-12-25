@@ -2,14 +2,17 @@ use anyhow::Result;
 use pipeweaver_pipewire::{FilterHandler, FilterProcessor};
 use pipeweaver_shared::{FilterProperty, FilterValue};
 use rt_ring::{Consumer, Producer};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 
 // This should never get filled up, but needs to be larger than our maximum configurable quantum
 // (4096 frames), otherwise we cannot populate fast enough for the read rate.
 // Mixyard: the playback side holds up to twice a capture and a playback cycle, so that must fit
 // for PipeWire's largest quantum (8192 frames) on both sides, with room to spare.
 pub const BRIDGE_BUFFER_SIZE: usize = 65536;
+
+// PipeWire's largest quantum: the filter callback never passes a longer cycle.
+const MAX_FRAMES: usize = 8192;
 
 // Mixyard: state the two sides share. They follow different drivers (the device's and
 // Mixyard's), so their cycles can differ in length, drift against each other and run on
@@ -22,6 +25,8 @@ pub struct BridgeState {
     // Set when the capture side skipped a cycle because a ring had no room: what the rings hold
     // is then older than the skipped audio.
     stale: AtomicBool,
+    // The driver of the capture side's last cycle.
+    driver: AtomicU32,
 }
 
 pub type BridgeCycle = Arc<BridgeState>;
@@ -55,6 +60,10 @@ impl BridgeCaptureFilter {
 }
 
 impl FilterProcessor for BridgeCaptureFilter {
+    fn set_driver(&mut self, driver: u32) {
+        self.cycle.driver.store(driver, Ordering::Relaxed);
+    }
+
     fn process_samples(&mut self, inputs: &[&[f32]], _outputs: &mut [&mut [f32]]) {
         // Mixyard: every channel's ring takes the same number of samples each cycle, so the
         // channels stay aligned. A port that is not linked yet gets silence of the cycle's
@@ -85,6 +94,91 @@ impl FilterProcessor for BridgeCaptureFilter {
     }
 }
 
+// Mixyard: drift correction (#170). Two devices' clocks never run at quite the same rate, so on
+// different drivers the reserve slowly grows or shrinks. While it is outside its band, the playback
+// side reads the signal one part in PHASES (0.1 %, under two cents of pitch) faster or slower,
+// interpolating between samples; otherwise it copies samples unchanged.
+const PHASES: usize = 1024;
+// The interpolation filter's length: flat to about 20 kHz at 48 kHz.
+const TAPS: usize = 32;
+// The samples the filter needs ahead of the one it plays: the bridge's added latency.
+const LOOKAHEAD: usize = TAPS / 2 + 1;
+// How long the reserve is watched before each decision, in frames: about a second.
+const WINDOW: usize = 48000;
+
+/// For each step of 1/[`PHASES`] between two samples, the filter's weights: a sinc under a Kaiser
+/// window.
+static KERNEL: LazyLock<Vec<[f32; TAPS]>> = LazyLock::new(|| {
+    let bessel = |x: f64| {
+        let (mut sum, mut term) = (1.0, 1.0);
+        for k in 1..32 {
+            term *= (x / 2.0 / f64::from(k)).powi(2);
+            sum += term;
+        }
+        sum
+    };
+    let half = (TAPS / 2) as f64;
+    (0..PHASES)
+        .map(|phase| {
+            let at = half - 1.0 + phase as f64 / PHASES as f64;
+            let weights: [f64; TAPS] = std::array::from_fn(|tap| {
+                let x = tap as f64 - at;
+                let sinc = if x == 0.0 {
+                    1.0
+                } else {
+                    (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x)
+                };
+                sinc * bessel(8.0 * (1.0 - (x / half).powi(2)).max(0.0).sqrt())
+            });
+            let sum: f64 = weights.iter().sum();
+            weights.map(|weight| (weight / sum) as f32)
+        })
+        .collect()
+});
+
+/// The lowest reserve left after a cycle, over [`WINDOW`] frames of unchanged cycle lengths.
+struct Margin {
+    cycles: (usize, usize), // capture, playback
+    frames: usize,
+    lowest: usize,
+}
+
+impl Margin {
+    fn restart(&mut self, cycles: (usize, usize)) {
+        *self = Self {
+            cycles,
+            frames: 0,
+            lowest: usize::MAX,
+        };
+    }
+
+    /// Which way to correct from here on, once the window is over: 1 reads faster, -1 slower.
+    /// `step` is the way so far.
+    fn record(&mut self, left: usize, step: isize) -> Option<isize> {
+        let (capture, playback) = self.cycles;
+        self.lowest = self.lowest.min(left);
+        self.frames += playback;
+        if self.frames < WINDOW {
+            return None;
+        }
+        // As the cycles fall ever differently against each other, the reserve moves in steps of
+        // the shorter one: with cycles of one length it stays the same for minutes, then changes
+        // by a whole cycle at once. So one step more must always be left, and room for a cycle
+        // that comes late.
+        let shorter = capture.min(playback);
+        let low = shorter.max(capture.max(playback) / 8);
+        let step = if self.lowest < low {
+            -1
+        } else if self.lowest >= low + shorter || (step > 0 && self.lowest > low) {
+            1
+        } else {
+            0
+        };
+        self.restart(self.cycles);
+        Some(step)
+    }
+}
+
 // Playback side, should be linked to the pipeweaver node tree
 pub struct BridgePlaybackFilter {
     consumers: Vec<Consumer>, // one per channel
@@ -93,17 +187,112 @@ pub struct BridgePlaybackFilter {
     discard: Vec<f32>,
     // Mixyard: false until the reserve is held, and again after running short or unlinked.
     playing: bool,
+    driver: u32,
+    margin: Margin,
+    // The correction: 1 reads faster, -1 slower.
+    step: isize,
+    // How far between two samples the next output frame lies, in 1/PHASES. While correcting it
+    // moves by `step` each frame, and afterwards on until it is back at 0.
+    phase: usize,
+    // The direction `phase` moves in.
+    direction: isize,
+    // Per channel: the last TAPS samples read, then room for a cycle's new ones.
+    lines: Vec<Vec<f32>>,
+    kernel: &'static [[f32; TAPS]],
 }
 
 impl BridgePlaybackFilter {
     pub fn new(consumers: Vec<Consumer>, cycle: BridgeCycle) -> (BridgeControl, Self) {
+        let line = vec![0.0; TAPS + MAX_FRAMES + MAX_FRAMES / PHASES + 1];
+        let mut margin = Margin {
+            cycles: (0, 0),
+            frames: 0,
+            lowest: 0,
+        };
+        margin.restart((0, 0));
         let playback = Self {
+            lines: vec![line; consumers.len()],
             consumers,
             cycle,
-            discard: vec![0.0; 8192],
+            discard: vec![0.0; MAX_FRAMES],
             playing: false,
+            driver: 0,
+            margin,
+            step: 0,
+            phase: 0,
+            direction: 1,
+            kernel: &KERNEL,
         };
         (BridgeControl, playback)
+    }
+
+    /// How many samples to read this cycle: what the rings must have, and what stays in them.
+    /// Returns (samples to drop first, samples to play).
+    fn take(&mut self, channels: usize, frames: usize, wanted: usize) -> (usize, usize) {
+        let held = |consumers: &[Consumer]| {
+            consumers
+                .iter()
+                .take(channels)
+                .map(|consumer| consumer.available())
+                .min()
+                .unwrap_or(0)
+        };
+        let mut available = held(&self.consumers);
+
+        // The reserve is one capture cycle plus one playback cycle: enough that each cycle here
+        // finds its samples however the two sides' cycles fall against each other. A capture
+        // cycle much longer than the playback cycle leaves a quarter of itself instead, for when
+        // it comes late.
+        // Read after `available`: a cycle's length is stored before its samples are pushed.
+        let capture = match self.cycle.cycle.load(Ordering::Acquire) {
+            0 => frames,
+            capture => capture,
+        };
+        let reserve = capture + frames.max(capture / 4);
+        if !self.playing {
+            // Start from the reserve itself, so that both orders of the two sides stay within
+            // the bounds below.
+            let excess = available.saturating_sub(reserve);
+            for consumer in self.consumers.iter().take(channels) {
+                discard(consumer, &mut self.discard, excess);
+            }
+            available -= excess;
+            // Looked at after the drop made room, so that no cycle is skipped from here on.
+            if self.cycle.stale.swap(false, Ordering::Relaxed) {
+                // The rings hold audio from before a gap: drop it and wait for live samples.
+                return (available, 0);
+            }
+            if available < reserve {
+                return (0, 0);
+            }
+            self.playing = true;
+            self.step = 0;
+            self.margin.restart((capture, frames));
+        }
+        // Twice the reserve is more than the two sides' cycles leave by themselves. More is what
+        // the capture side pushed before these outputs were linked, or what a much shorter cycle
+        // leaves over; it is dropped down to the reserve rather than kept as latency.
+        let backlog = if available > 2 * reserve {
+            available - reserve
+        } else {
+            0
+        };
+        let ready = (available - backlog).min(wanted);
+        if ready < wanted {
+            // Ran short (a stalled device): build the reserve again before playing on.
+            self.playing = false;
+        }
+
+        // On one driver the two sides cannot drift, and the copy stays exact.
+        if self.driver == self.cycle.driver.load(Ordering::Relaxed) {
+            self.step = 0;
+            self.margin.restart((capture, frames));
+        } else if self.margin.cycles != (capture, frames) || backlog > 0 {
+            self.margin.restart((capture, frames));
+        } else if let Some(step) = self.margin.record(available - ready, self.step) {
+            self.step = step;
+        }
+        (backlog, ready)
     }
 }
 
@@ -114,72 +303,72 @@ impl FilterProcessor for BridgePlaybackFilter {
         true
     }
 
+    fn set_driver(&mut self, driver: u32) {
+        self.driver = driver;
+    }
+
     fn process_samples(&mut self, _inputs: &[&[f32]], outputs: &mut [&mut [f32]]) {
         // Mixyard: take the same number of samples from every channel. A port with no buffer
         // (an empty output) drops its share; a short ring plays silence after its samples
         // instead of what the buffer held before.
         let frames = outputs.iter().map(|output| output.len()).max().unwrap_or(0);
-        if frames == 0 {
+        if frames == 0 || frames > MAX_FRAMES {
             self.playing = false;
+            self.phase = 0;
+            for line in &mut self.lines {
+                line[..TAPS].fill(0.0);
+            }
+            silence(outputs);
             return;
         }
-        let mut held = self
+
+        // Where each output frame lies: `moving` frames move on by a phase each.
+        if self.step != 0 {
+            self.direction = self.step;
+        }
+        let moving = match (self.step, self.phase) {
+            (0, 0) => 0,
+            (0, phase) if self.direction > 0 => frames.min(PHASES - phase),
+            (0, phase) => frames.min(phase),
+            _ => frames,
+        };
+        let (phase, direction) = (self.phase as isize, self.direction);
+        let position = |frame: usize| {
+            let moved = phase + direction * frame.min(moving) as isize;
+            let whole = frame.wrapping_add_signed(moved.div_euclid(PHASES as isize));
+            (whole, moved.rem_euclid(PHASES as isize) as usize)
+        };
+        let (wanted, next) = position(frames);
+        self.phase = next;
+
+        let (backlog, ready) = self.take(outputs.len(), frames, wanted);
+        for ((consumer, line), output) in self
             .consumers
             .iter()
-            .take(outputs.len())
-            .map(|consumer| consumer.available())
-            .min()
-            .unwrap_or(0);
-
-        // The reserve is one capture cycle plus one playback cycle: enough that each cycle here
-        // finds its samples however the two sides' cycles fall against each other.
-        // Read after `held`: a cycle's length is stored before its samples are pushed.
-        let capture = match self.cycle.cycle.load(Ordering::Acquire) {
-            0 => frames,
-            capture => capture,
-        };
-        let reserve = capture + frames;
-        if !self.playing {
-            if self.cycle.stale.swap(false, Ordering::Relaxed) {
-                // The rings hold audio from before a gap: drop it and wait for live samples.
-                for consumer in self.consumers.iter().take(outputs.len()) {
-                    discard(consumer, &mut self.discard, held);
-                }
-                silence(outputs);
-                return;
-            }
-            if held < reserve {
-                silence(outputs);
-                return;
-            }
-            // Start from the reserve itself, so that both orders of the two sides stay within
-            // the bounds below.
-            for consumer in self.consumers.iter().take(outputs.len()) {
-                discard(consumer, &mut self.discard, held - reserve);
-            }
-            held = reserve;
-            self.playing = true;
-        }
-        // Twice the reserve is more than the two sides' cycles leave by themselves. More is what
-        // the capture side pushed before these outputs were linked, or what a faster capture
-        // clock piled up; it is dropped down to the reserve rather than kept as latency.
-        let backlog = if held > 2 * reserve {
-            held - reserve
-        } else {
-            0
-        };
-        let ready = (held - backlog).min(frames);
-        if ready < frames {
-            // Ran short (a slower capture clock, or a stalled device): build the reserve again
-            // before playing on.
-            self.playing = false;
-        }
-        for (consumer, output) in self.consumers.iter().zip(outputs.iter_mut()) {
+            .zip(&mut self.lines)
+            .zip(outputs.iter_mut())
+        {
             discard(consumer, &mut self.discard, backlog);
-            let fits = ready.min(output.len());
-            let played = consumer.pop_slice(&mut output[..fits]);
-            output[played..].fill(0.0);
-            discard(consumer, &mut self.discard, ready - fits);
+            let read = consumer.pop_slice(&mut line[TAPS..TAPS + ready]);
+            line[TAPS + read..TAPS + wanted].fill(0.0);
+            if moving == 0 {
+                let start = TAPS - LOOKAHEAD;
+                output.copy_from_slice(&line[start..start + output.len()]);
+            } else {
+                for (frame, sample) in output.iter_mut().enumerate() {
+                    let (whole, phase) = position(frame);
+                    *sample = if phase == 0 {
+                        line[whole + TAPS - LOOKAHEAD]
+                    } else {
+                        line[whole..whole + TAPS]
+                            .iter()
+                            .zip(&self.kernel[phase])
+                            .map(|(sample, weight)| sample * weight)
+                            .sum()
+                    };
+                }
+            }
+            line.copy_within(wanted..wanted + TAPS, 0);
         }
     }
 }
@@ -213,6 +402,51 @@ mod tests {
         std::iter::from_fn(|| consumer.pop()).collect()
     }
 
+    /// Both sides of a bridge, and what each output has played.
+    struct Bench {
+        capture: BridgeCaptureFilter,
+        playback: BridgePlaybackFilter,
+        next: f32,
+        played: [Vec<f32>; 2],
+    }
+
+    impl Bench {
+        fn new(ring: usize) -> Self {
+            let (producers, consumers) = (0..2).map(|_| rt_ring::new(ring)).unzip();
+            let cycle = BridgeCycle::default();
+            Self {
+                capture: BridgeCaptureFilter::new(producers, cycle.clone()).1,
+                playback: BridgePlaybackFilter::new(consumers, cycle).1,
+                next: 0.0,
+                played: Default::default(),
+            }
+        }
+
+        /// A capture cycle of 1.0, 2.0, 3.0 and so on.
+        fn push(&mut self, frames: usize) {
+            let block: Vec<f32> = (1..=frames).map(|i| self.next + i as f32).collect();
+            self.next += frames as f32;
+            self.capture.process_samples(&[&block, &block], &mut []);
+        }
+
+        fn play(&mut self, left: usize, right: usize) {
+            let (mut left, mut right) = (vec![99.0; left], vec![99.0; right]);
+            self.playback
+                .process_samples(&[], &mut [&mut left, &mut right]);
+            self.played[0].extend(left);
+            self.played[1].extend(right);
+        }
+    }
+
+    /// The interpolation filter's silence, then the samples from `first` on.
+    fn delayed_from(first: usize, frames: usize) -> Vec<f32> {
+        let samples = (first..).map(|i| i as f32);
+        std::iter::repeat_n(0.0, LOOKAHEAD)
+            .chain(samples)
+            .take(frames)
+            .collect()
+    }
+
     #[test]
     fn a_channel_linked_a_cycle_later_stays_aligned() {
         let (producers, consumers) = rings();
@@ -236,21 +470,16 @@ mod tests {
 
     #[test]
     fn an_output_linked_a_cycle_later_stays_aligned() {
-        let (producers, consumers) = rings();
-        for producer in &producers {
-            producer.push_slice(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+        let mut bench = Bench::new(64);
+        bench.push(4);
+        bench.push(4);
+        bench.play(4, 0);
+        for _ in 0..10 {
+            bench.push(4);
+            bench.play(4, 4);
         }
-        let (_, mut playback) = BridgePlaybackFilter::new(consumers, BridgeCycle::default());
-        let mut left = [0.0; 4];
-        let mut right: [f32; 0] = [];
-        playback.process_samples(&[], &mut [&mut left, &mut right]);
-        assert_eq!(left, [1.0, 2.0, 3.0, 4.0]);
-
-        let mut left = [0.0; 4];
-        let mut right = [0.0; 4];
-        playback.process_samples(&[], &mut [&mut left, &mut right]);
-        assert_eq!(left, [5.0, 6.0, 7.0, 8.0]);
-        assert_eq!(right, [5.0, 6.0, 7.0, 8.0]);
+        assert_eq!(bench.played[0], delayed_from(1, 44));
+        assert_eq!(bench.played[1], bench.played[0][4..]);
     }
 
     #[test]
@@ -264,53 +493,40 @@ mod tests {
 
     #[test]
     fn relinking_after_an_unlink_restarts_from_the_reserve() {
-        let (producers, consumers) = rings();
-        let cycle = BridgeCycle::default();
-        let (_, mut capture) = BridgeCaptureFilter::new(producers, cycle.clone());
-        let (_, mut playback) = BridgePlaybackFilter::new(consumers, cycle);
-        let mut next = 0.0;
-        let mut push = |capture: &mut BridgeCaptureFilter| {
-            let block: [f32; 4] = std::array::from_fn(|_| {
-                next += 1.0;
-                next
-            });
-            capture.process_samples(&[&block, &block], &mut []);
-        };
+        let mut bench = Bench::new(64);
         // The reserve is a capture and a playback cycle: 8 samples.
-        push(&mut capture);
-        push(&mut capture);
-        let (mut left, mut right) = ([0.0; 4], [0.0; 4]);
-        playback.process_samples(&[], &mut [&mut left, &mut right]);
-        assert_eq!(left, [1.0, 2.0, 3.0, 4.0]);
-
+        bench.push(4);
+        bench.push(4);
+        bench.play(4, 4);
         // Both outputs unlinked (empty, as the filter callback passes them): the rings are
         // left alone while the capture side goes on.
         for _ in 0..3 {
-            push(&mut capture);
-            playback.process_samples(&[], &mut [&mut [], &mut []]);
+            bench.push(4);
+            bench.play(0, 0);
         }
-
+        bench.played = Default::default();
         // Relinked: the backlog is dropped down to the reserve, on both channels alike.
-        let (mut left, mut right) = ([0.0; 4], [0.0; 4]);
-        playback.process_samples(&[], &mut [&mut left, &mut right]);
-        assert_eq!(left, [13.0, 14.0, 15.0, 16.0]);
-        assert_eq!(right, left);
+        for _ in 0..10 {
+            bench.play(4, 4);
+            bench.push(4);
+        }
+        assert_eq!(bench.played[0], delayed_from(13, 40));
+        assert_eq!(bench.played[1], bench.played[0]);
     }
 
     #[test]
     fn a_backlog_from_before_the_link_is_dropped() {
-        let (producers, consumers) = rings();
-        let samples: Vec<f32> = (1..=32).map(|i| i as f32).collect();
-        for producer in &producers {
-            producer.push_slice(&samples);
+        let mut bench = Bench::new(64);
+        for _ in 0..8 {
+            bench.push(4);
         }
-        let (_, mut playback) = BridgePlaybackFilter::new(consumers, BridgeCycle::default());
-        let mut left = [0.0; 4];
-        let mut right = [0.0; 4];
-        playback.process_samples(&[], &mut [&mut left, &mut right]);
-        // Dropped down to the reserve of two cycles: 25..=28 now, 29..=32 next.
-        assert_eq!(left, [25.0, 26.0, 27.0, 28.0]);
-        assert_eq!(right, [25.0, 26.0, 27.0, 28.0]);
+        // Dropped down to the reserve of two cycles, the last 8 of 32 samples.
+        for _ in 0..10 {
+            bench.play(4, 4);
+            bench.push(4);
+        }
+        assert_eq!(bench.played[0], delayed_from(25, 40));
+        assert_eq!(bench.played[1], bench.played[0]);
     }
 
     #[test]
@@ -319,46 +535,32 @@ mod tests {
         producers[0].push_slice(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]);
         producers[1].push_slice(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
         let (_, mut playback) = BridgePlaybackFilter::new(consumers, BridgeCycle::default());
-        let mut left = [0.0; 4];
-        let mut right = [0.0; 4];
-        playback.process_samples(&[], &mut [&mut left, &mut right]);
-        assert_eq!(left, [1.0, 2.0, 3.0, 4.0]);
-
-        let mut left = [99.0; 6];
-        let mut right = [99.0; 6];
-        playback.process_samples(&[], &mut [&mut left, &mut right]);
-        assert_eq!(left, [5.0, 6.0, 7.0, 8.0, 0.0, 0.0]);
-        assert_eq!(right, [5.0, 6.0, 7.0, 8.0, 0.0, 0.0]);
+        let (mut left, mut right) = (vec![], vec![]);
+        for frames in [4, 6, 6, 6, 6, 6] {
+            let (mut l, mut r) = (vec![99.0; frames], vec![99.0; frames]);
+            playback.process_samples(&[], &mut [&mut l, &mut r]);
+            left.extend(l);
+            right.extend(r);
+        }
+        let mut expected = delayed_from(1, LOOKAHEAD + 8);
+        expected.resize(34, 0.0);
+        assert_eq!(left, expected);
+        assert_eq!(right, expected);
     }
 
     /// Runs `events` in order: `c` is one capture cycle of `capture` frames, `p` one playback
     /// cycle of `playback` frames. Returns what each channel played.
     fn run(events: &str, capture: usize, playback: usize) -> (Vec<f32>, Vec<f32>) {
-        let (producers, consumers) = rings();
-        let cycle = BridgeCycle::default();
-        let (_, mut capture_side) = BridgeCaptureFilter::new(producers, cycle.clone());
-        let (_, mut playback_side) = BridgePlaybackFilter::new(consumers, cycle);
-        let mut next = 0.0;
-        let (mut played_left, mut played_right) = (vec![], vec![]);
+        let mut bench = Bench::new(64);
         for event in events.chars() {
             if event == 'c' {
-                let left: Vec<f32> = (0..capture)
-                    .map(|_| {
-                        next += 1.0;
-                        next
-                    })
-                    .collect();
-                let right = left.clone();
-                capture_side.process_samples(&[&left, &right], &mut []);
+                bench.push(capture);
             } else {
-                let mut left = vec![0.0; playback];
-                let mut right = vec![0.0; playback];
-                playback_side.process_samples(&[], &mut [&mut left, &mut right]);
-                played_left.extend(left);
-                played_right.extend(right);
+                bench.play(playback, playback);
             }
         }
-        (played_left, played_right)
+        let [left, right] = bench.played;
+        (left, right)
     }
 
     /// Asserts that, once playback starts, both channels play every sample once, and returns the
@@ -416,6 +618,76 @@ mod tests {
         }
         for consumer in &consumers {
             assert_eq!(consumer.overwrite_count(), 0);
+        }
+    }
+
+    /// Plays a tone through a bridge for `seconds`, the capture side's clock `ppm` faster than the
+    /// playback side's, and asserts that it goes on without a gap, a skip or a growing delay.
+    fn assert_steady(capture: usize, playback: usize, ppm: f64, seconds: f64) {
+        const RATE: f64 = 48000.0;
+        let case = format!("{capture} into {playback} at {ppm} ppm");
+        let mut bench = Bench::new(BRIDGE_BUFFER_SIZE);
+        bench.capture.set_driver(1);
+        bench.playback.set_driver(2);
+        let turn = 0.13_f64; // about 1 kHz
+        let (mut captured, mut played) = (0, 0);
+        let (mut before, mut last, mut quiet) = (0.0, 0.0, 0);
+        while (played as f64) < seconds * RATE {
+            // Whichever cycle is due first; the playback side's fall a third of a cycle later.
+            let capture_due = (captured + capture) as f64 / (1.0 + ppm / 1e6);
+            let playback_due = (played + playback) as f64 + playback as f64 / 3.0;
+            if capture_due <= playback_due {
+                let block: Vec<f32> = (captured..captured + capture)
+                    .map(|i| (i as f64 * turn).sin() as f32)
+                    .collect();
+                captured += capture;
+                bench.capture.process_samples(&[&block, &block], &mut []);
+                continue;
+            }
+            bench.play(playback, playback);
+            played += playback;
+            let [left, right] = std::mem::take(&mut bench.played);
+            assert_eq!(left, right, "{case}");
+            let started = played > 4 * (capture + playback) + 2 * TAPS;
+            for sample in left.into_iter().map(f64::from) {
+                // A sine's next sample follows from the last two.
+                let bend = sample + before - 2.0 * turn.cos() * last;
+                if started {
+                    assert!(bend.abs() < 1e-3, "{case}: a jump at {played}: {bend}");
+                    quiet = if sample == 0.0 { quiet + 1 } else { 0 };
+                    assert!(quiet < 3, "{case}: a gap at {played}");
+                }
+                (before, last) = (last, sample);
+            }
+            let held = bench.playback.consumers[0].available();
+            assert!(held <= 2 * (capture + playback), "{case}: {held} held");
+        }
+    }
+
+    #[test]
+    fn a_faster_or_slower_capture_clock_neither_drops_nor_repeats_audio() {
+        // Long enough for cycles of 256 frames to slip against each other twice.
+        for ppm in [-300.0, 300.0] {
+            for (capture, playback) in [(256, 256), (64, 256), (256, 64), (120, 128), (1024, 64)] {
+                assert_steady(capture, playback, ppm, 40.0);
+            }
+        }
+    }
+
+    #[test]
+    fn interpolation_keeps_the_treble() {
+        let turn = 2.0 * std::f64::consts::PI * 18_000.0 / 48_000.0;
+        for phase in [1, PHASES / 4, PHASES / 2, PHASES - 1] {
+            let at = (TAPS - LOOKAHEAD) as f64 + phase as f64 / PHASES as f64;
+            for start in 0..8 {
+                let value: f64 = KERNEL[phase]
+                    .iter()
+                    .enumerate()
+                    .map(|(tap, weight)| f64::from(*weight) * ((start + tap) as f64 * turn).sin())
+                    .sum();
+                let expected = ((start as f64 + at) * turn).sin();
+                assert!((value - expected).abs() < 0.01, "{value} for {expected}");
+            }
         }
     }
 }
