@@ -143,6 +143,7 @@ A profile that routes a microphone or feeds a recording input needs
   `no-room-for-output`, `own-mix-missing`), or an engine restart (**Restart Audio
   Engine** in the web UI's settings): `source-not-connected` is a source PipeWire refused to
   link into the mixes. `blocked` names desired
+  devices no step can fix (`missing-device`, `unusable-device`, or
   `ambiguous-device` when two devices share the name), also one that was
   attached and has gone away since.
 - `devices[].state`: `active`, `needs-consent`, `disarmed`, `missing`,
