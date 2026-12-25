@@ -214,6 +214,8 @@ jobs:
               *) echo "::error::$bin links $lib, which THIRD_PARTY_NOTICES.md does not list"; exit 1 ;;
             esac
           done
+          # By this install.sh tells Mixyard's programs from others with their names.
+          grep -q mixyard_engine_ "$bin" || { echo "::error::install.sh would not know $bin"; exit 1; }
           # README.md names the glibc the binaries need.
           glibc=$(objdump -T "$bin" | grep -oP 'GLIBC_\K[0-9.]+' | sort -uV | tail -n 1)
           echo "$bin: glibc $glibc"

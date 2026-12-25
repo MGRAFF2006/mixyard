@@ -445,12 +445,15 @@ activate() {
 STAGE=""
 ACTIVATING=0
 end_install() {
+  # Nothing may stop this: not a second Ctrl-C, and not a terminal that is gone, for which each
+  # message has its `|| true`.
+  trap '' HUP INT PIPE
   if [ $ACTIVATING = 1 ] && [ -e "$STAGE/old/mixyard-daemon" ]; then
-    say "Going back to the programs before the update..." >&2
+    say "Going back to the programs before the update..." >&2 || true
     if activate "$STAGE/old"; then
-      say "They run again." >&2
+      say "They run again." >&2 || true
     else
-      say "They are back in $INSTALL_DIR, but the service does not come up with them either." >&2
+      say "They are back in $INSTALL_DIR, but the service does not come up with them either." >&2 || true
     fi
   fi
   rm -rf -- "$STAGE"
@@ -485,8 +488,9 @@ cmd_install() {
     fi
   done
   # An update keeps "start on login" switched off if the user did that in the UI.
+  # (A unit without programs is from an install that did not get far.)
   local enable=1
-  if [ -f "$unit" ] && ! systemctl --user is-enabled --quiet "$UNIT_NAME"; then enable=0; fi
+  if [ -f "$unit" ] && [ -e "$INSTALL_DIR/mixyard-daemon" ] && ! systemctl --user is-enabled --quiet "$UNIT_NAME"; then enable=0; fi
 
   # Everything is ready before the first program is replaced.
   mkdir -p "$INSTALL_DIR" "${unit%/*}"
@@ -497,9 +501,7 @@ cmd_install() {
     install -m 0755 "$BUILD_DIR/$bin" "$STAGE/$bin"
     [ ! -e "$INSTALL_DIR/$bin" ] || cp -p -- "$INSTALL_DIR/$bin" "$STAGE/old/$bin"
   done
-  local tmp
-  tmp=$(mktemp "${unit%/*}/.$UNIT_NAME.XXXXXX")
-  cat > "$tmp" << EOF
+  cat > "$STAGE/$UNIT_NAME" << EOF
 $UNIT_MARK; '$SELF uninstall' removes it.
 [Unit]
 Description=Mixyard audio routing daemon (Linux preview)
@@ -517,8 +519,7 @@ RestartSec=5
 [Install]
 WantedBy=default.target
 EOF
-  chmod 0644 "$tmp"
-  mv -f -- "$tmp" "$unit"
+  install -m 0644 "$STAGE/$UNIT_NAME" "$unit"
   systemctl --user daemon-reload
   # A failed query stops here and keeps the unit; only a different answer rolls back.
   loaded=$(loaded_unit)
