@@ -625,11 +625,13 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     if !args.is_empty() {
         return Err(usage());
     }
-    let lock = DaemonLock::newest();
+    // Looked at before the socket, which goes first: a daemon whose socket is gone by then may
+    // still be stopping, or have ended with a failure since.
+    let running = || DaemonLock::newest().filter(|lock| !lock.ended());
+    let lock = running();
     let mut engine = match Engine::connect() {
         Ok(engine) => Some(engine),
-        // Its socket goes first: the daemon may still be stopping.
-        Err(Unavailable::NotRunning(_)) if lock.as_ref().is_some_and(|l| !l.ended()) => None,
+        Err(Unavailable::NotRunning(_)) if lock.is_some() => None,
         Err(Unavailable::NotRunning(message)) => {
             return write_json(
                 output,
@@ -639,7 +641,9 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         }
         Err(e) => return Err(not_reachable(e)),
     };
-    let Some(mut lock) = lock else {
+    // Without one, the daemon started just now or is an older version (another's old file may lie
+    // there then).
+    let Some(mut lock) = lock.or_else(running) else {
         return stop_unlocked(engine.as_mut(), output);
     };
     let started = Instant::now();
@@ -663,8 +667,9 @@ fn stop(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
             return Err(CliError::new(
                 "stop-timeout",
                 format!(
-                    "The daemon still runs after {STOP_WAIT:?}: it did not stop, or did not take \
-                     the request{answer}"
+                    "The daemon still runs after {} s: it did not stop, or did not take the \
+                     request{answer}",
+                    started.elapsed().as_secs()
                 ),
                 4,
             ));
