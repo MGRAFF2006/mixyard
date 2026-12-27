@@ -69,6 +69,12 @@ session_conf() {
   done
 }
 
+wireplumber_start() {
+  wireplumber >> "$SESSION_OUT/wireplumber.log" 2>&1 &
+  export MIXYARD_WIREPLUMBER_PID=$!
+  SESSION_PIDS+=($!)
+}
+
 # session_start OUT_DIR: start dbus, pipewire, wireplumber; wait until ready.
 session_start() {
   SESSION_OUT=$1
@@ -100,16 +106,22 @@ session_start() {
   local _
   for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] && break; sleep 0.1; done
   [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] || { echo "pipewire socket did not appear" >&2; return 1; }
-  wireplumber > "$SESSION_OUT/wireplumber.log" 2>&1 &
-  export MIXYARD_WIREPLUMBER_PID=$!
-  SESSION_PIDS+=($!)
+  wireplumber_start
   if [ "${MIXYARD_PW_PULSE:-0}" = 1 ]; then
     pipewire-pulse > "$SESSION_OUT/pipewire-pulse.log" 2>&1 &
     SESSION_PIDS+=($!)
     for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/pulse/native" ] && break; sleep 0.1; done
     [ -S "$XDG_RUNTIME_DIR/pulse/native" ] || { echo "pipewire-pulse socket did not appear" >&2; return 1; }
   fi
-  pwh wait-ready --timeout 30 > "$SESSION_OUT/ready.json" || { cat "$SESSION_OUT/ready.json" >&2; return 1; }
+  # Now and then WirePlumber does not get to PipeWire on a hosted runner (#222). Nothing of Mixyard
+  # runs yet, so a second start hides nothing.
+  if ! pwh wait-ready --timeout 15 > "$SESSION_OUT/ready.json"; then
+    echo "WirePlumber is started again: $(cat "$SESSION_OUT/ready.json") $(tail -n 5 "$SESSION_OUT/wireplumber.log")" >&2
+    kill -9 "$MIXYARD_WIREPLUMBER_PID" 2> /dev/null || true
+    wait "$MIXYARD_WIREPLUMBER_PID" 2> /dev/null || true
+    wireplumber_start
+    pwh wait-ready --timeout 30 > "$SESSION_OUT/ready.json" || { cat "$SESSION_OUT/ready.json" >&2; return 1; }
+  fi
   pwh versions > "$SESSION_OUT/versions.json" || { cat "$SESSION_OUT/versions.json" >&2; return 1; }
   if [ -n "${MIXYARD_PW_QUANTUM:-}" ]; then
     pw-metadata -n settings 0 clock.force-quantum "$MIXYARD_PW_QUANTUM" > /dev/null
