@@ -265,16 +265,19 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         file,
         set("--dry-run"),
         set("--reviewed"),
+        false,
         output,
     )
 }
 
-/// Apply `file`, or the draft.
+/// Apply `file`, or the draft. `fresh`: everything the engine holds goes first, so that no strip
+/// keeps what a profile does not name (its effects, say).
 pub fn apply_config(
     store: Option<PathBuf>,
     file: Option<Config>,
     dry_run: bool,
     reviewed: bool,
+    mut fresh: bool,
     output: &mut impl Write,
 ) -> Result<(), CliError> {
     let directory = store_directory(store)?;
@@ -346,11 +349,17 @@ pub fn apply_config(
     // The revision this run left the engine at. Another one means that another program changed it.
     let mut left_at = None;
     let (mut passes, mut replans) = (0, 0);
+    let nothing = Desired::default();
     'pass: while passes < max_passes(&desired) {
         let status = engine
             .status()
             .map_err(|e| saved_but_unknown(transport(e), desired.revision))?;
-        let plan = reconcile::plan(&desired, &status);
+        let target = if fresh { &nothing } else { &desired };
+        let plan = reconcile::plan(target, &status);
+        if fresh && plan.steps.is_empty() {
+            fresh = false;
+            continue;
+        }
         if plan.steps.is_empty() {
             // Nothing to run but something still waits (no room, say): the engine differs.
             if plan.waiting.is_empty() {
@@ -371,7 +380,7 @@ pub fn apply_config(
         }
         previous = Some(this);
         // A layout this run has not changed itself is saved before anything of it goes.
-        if !untouched && loses_strips_or_mixes(&desired, &status, &plan) {
+        if !untouched && loses_strips_or_mixes(target, &status, &plan) {
             let saved = back_up_layout(&directory, &status).map_err(|e| {
                 CliError::new(
                     "backup-failed",

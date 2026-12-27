@@ -152,10 +152,12 @@ fn cancelled(why: &str) -> CliError {
     CliError::new("setup-cancelled", format!("Setup ended: {why}."), 3)
 }
 
-/// `mixyard apply --reviewed` with `config`.
+/// `mixyard apply --reviewed` with `config`, from an empty engine: a strip that stayed would keep
+/// its effects, its own gain and its hold on the device's system volume, and the start would not be
+/// quiet.
 fn apply(config: &Config) -> Result<serde_json::Value, CliError> {
     let mut report = Vec::new();
-    engine::apply_config(None, Some(config.clone()), false, true, &mut report)?;
+    engine::apply_config(None, Some(config.clone()), false, true, true, &mut report)?;
     serde_json::from_slice(&report).map_err(CliError::io)
 }
 
@@ -187,7 +189,8 @@ pub fn run(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), CliE
 
     ui.say(
         "\nThis replaces Mixyard's present mixes, inputs, outputs and effects. They are saved to \
-         a file first.",
+         a file first.\nPause whatever plays into Mixyard now: without its input it would go on, at full \
+         level, on\nyour default output.",
     )?;
     if !ui.yes("Set it up?")? {
         return Err(cancelled("nothing was changed"));
@@ -204,27 +207,27 @@ pub fn run(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), CliE
             &mut std::io::sink(),
         )?;
     }
-    // Everything goes first. A strip that stayed would keep its effects, its own gain and its
-    // hold on the device's system volume, and the start would not be quiet.
-    let empty = json!({"schemaVersion": 2, "revision": 1,
-        "sources": [], "mixes": [], "sends": [], "outputs": []});
-    let before = apply(&serde_json::from_value(empty).expect("an empty config"))?;
-    if let Some(path) = before["replacedLayoutSavedAs"].as_str() {
+    let config = starter(microphone.map(node_name), phones);
+    let report = apply(&config)?;
+    if let Some(path) = report["replacedLayoutSavedAs"].as_str() {
         ui.say(&format!("The setup before is saved in {path}."))?;
     }
-    let config = starter(microphone.map(node_name), phones);
-    if apply(&config)?["matchesDesired"] != true {
+    if report["matchesDesired"] != true {
         return Err(cancelled(
             "Mixyard could not set all of it up, and no device was allowed. `mixyard status` \
              shows what is missing",
         ));
     }
 
+    // What an error leaves in use, for its message.
+    let mut in_use = String::new();
     if let Some(device) = microphone {
         let question = "\nMay Mixyard use the microphone? Whatever records \"Mixyard stream-mic\" \
                         then hears it.";
         if ui.yes(question)? {
             engine::permit_in(&config, Source, device)?;
+            in_use += "\nThe microphone stays allowed. To take it back: mixyard consent revoke ";
+            in_use += &quoted(node_name(device));
         } else {
             let name = quoted(node_name(device));
             ui.say(&format!("Not used. Later: mixyard consent grant {name}"))?;
@@ -232,7 +235,8 @@ pub fn run(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), CliE
     }
     let phones = quoted(phones);
     if ui.yes("\nMay Mixyard play through the headphones? It starts very quietly.")? {
-        engine::permit_in(&config, Target, headphones)?;
+        engine::permit_in(&config, Target, headphones).map_err(|e| e.and(&in_use))?;
+        in_use += &format!("\nThe headphones keep playing. To stop them: mixyard disarm {phones}");
         ui.say(
             "\nIn your sound settings, send a music player to \"Mixyard music\" and play \
              something.",
@@ -248,7 +252,7 @@ pub fn run(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), CliE
                 _ => continue,
             };
             let level = ["music", "monitor", &db.to_string()].map(Into::into);
-            engine::set(&level, &mut std::io::sink())?;
+            engine::set(&level, &mut std::io::sink()).map_err(|e| e.and(&in_use))?;
         }
     } else {
         ui.say(&format!("Not used. Later: mixyard arm {phones}"))?;
@@ -265,7 +269,7 @@ pub fn run(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), CliE
         ui.say(&format!("  mixyard consent grant {name}"))?;
     }
     ui.say(&format!(
-        "  mixyard arm {phones}\nStop at once: mixyard stop"
+        "  mixyard arm {phones}\nSilence at once: mixyard disarm {phones}"
     ))
 }
 

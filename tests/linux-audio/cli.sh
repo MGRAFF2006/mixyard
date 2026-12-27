@@ -176,7 +176,8 @@ cli_asked() {
   fail "mixyard setup did not ask '$1': $(cat "$CASE_OUT/setup-allowed.txt")"
 }
 
-cli_draft() { "$BIN/mixyard" profiles list | json_get result.draftRevision; }
+# The profile store's revision: every change of the draft adds one.
+cli_draft() { "$BIN/mixyard" profiles list | json_get storeRevision; }
 
 # cli_music LABEL DB: the music's level on the headphones.
 cli_music() {
@@ -221,6 +222,8 @@ cli_setup() {
     pwh_ok setup-mic-off links --from ci_hw_source --expect-count 0
   echo y >&"$answers"
   cli_asked "May Mixyard play through the headphones?"
+  check "the setup is one change of the profile, so the one before is one undo away" \
+    test "$(cli_draft)" = $((draft + 1))
   check "with it, it is" pwh_ok setup-mic-on links --from ci_hw_source --min-count 2
   play_into mixyard_music "$CASE_OUT/tone-cli-a.wav"
   local player=$PLAY_PID
@@ -233,14 +236,15 @@ cli_setup() {
   cli_asked "Music at -25 dB"
   sleep 0.5
   level_check "one step louder it is at -25 dB" cli_music setup-louder -25
+  # The player has inherited the open pipe.
+  kill "$player" 2> /dev/null || true
+  wait "$player" 2> /dev/null || true
   exec {answers}>&-
   rc=0
   wait "$setup" || rc=$?
   check "the end of the input ends the setup well" test "$rc" = 0
   my_ok setup-status status
   check "and the engine matches its profile" my_expect setup-status matchesDesired=true
-  kill "$player" 2> /dev/null || true
-  wait "$player" 2> /dev/null || true
   my_ok setup-revoke consent revoke ci_hw_source
   my_ok setup-disarm disarm ci_hw_sink
 }
