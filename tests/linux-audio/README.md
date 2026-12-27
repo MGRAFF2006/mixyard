@@ -70,8 +70,13 @@ command's capture frame that the 800 ms full-level window alone accepts, a fade
 signals with a one-quantum delay, silent channels and a gap.
 
 Any deviation fails the run, including a dropout. There are no automatic
-retries: a flaky hosted run is rerun by hand, and GitHub records the rerun on
-the pull request. A failed level check
+retries. Captures are made by `rt-record.c`, not `pw-record`, which loses whole
+cycles without a word while the disk is busy (#222): it copies the samples on
+PipeWire's data thread, and a file that cannot be written for up to a minute
+costs nothing (checked at the start of each run). If the graph itself runs a
+cycle without the recorder, the log says "missed FRAMES at FRAME". The check
+then fails like any other, as Mixyard may be what was too slow. The suite waits
+for the disk (`sync`) before it starts. A failed level check
 writes what was measured to the log and the job summary, and CI keeps the
 captures.
 

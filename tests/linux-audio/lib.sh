@@ -21,7 +21,7 @@ check() {
 
 # level_check DESCRIPTION CMD...: a check on captured audio. CMD adds each
 # levels result it writes to LEVELS_JSON. Any deviation fails, including a
-# dropout; a flaky hosted run is rerun by hand (GitHub records the rerun). On
+# dropout. On
 # failure the measured errors go to the log and, in CI, to the job summary.
 LEVELS_JSON=()
 level_check() {
@@ -115,6 +115,33 @@ rt_record_build() {
   cc -O2 -Wall -Werror -o "$RT_RECORD" "$MIXYARD_HARNESS/rt-record.c" $(pkg-config --cflags --libs libpipewire-0.3)
 }
 
+# rt_record_selftest: the recorder loses nothing while its file cannot be written for two seconds,
+# and it says so when the graph ran without it.
+rt_record_selftest() {
+  local pipe=$SESSION_DIR/slow-disk pid log=$CASE_OUT/recorder-stopped.rec.log
+  mkfifo "$pipe"
+  (sleep 2; exec cat) < "$pipe" > "$CASE_OUT/recorder-slow.wav" &
+  record_start ci_hw_source "$pipe"
+  sleep 3.5
+  kill -INT "$REC_PID"
+  wait "$REC_PID" || return 1
+  wait $! || return 1
+  pwh gen "$CASE_OUT/recorder-expected.wav" --signal mic --seconds 6 --rate "$MIXYARD_PW_RATE" > /dev/null
+  pwh_ok recorder-slow compare --expected "$CASE_OUT/recorder-expected.wav" \
+    --captured "$CASE_OUT/recorder-slow.wav" --from-frame 4096 --max-offset 32768 \
+    --min-frames $((3 * MIXYARD_PW_RATE - 4096)) || return 1
+  record_start ci_hw_source "$CASE_OUT/recorder-stopped.wav"
+  pid=$REC_PID
+  sleep 1
+  kill -STOP "$pid"
+  sleep 0.5
+  kill -CONT "$pid"
+  sleep 0.5
+  kill -INT "$pid"
+  wait "$pid" && return 1
+  grep -q '^missed [0-9]* at [0-9]*$' "$log"
+}
+
 # record_start NODE OUT_WAV [--monitor]: records NODE's outputs (a sink's
 # monitor with --monitor) as Float32 stereo in the background. Sets REC_PID, REC_WAV.
 record_start() {
@@ -138,7 +165,7 @@ record_stop() {
     sleep 0.1
   done
   kill -INT "$REC_PID"
-  wait "$REC_PID" || note "DIAG recorder of ${REC_WAV##*/}: $(tr '\n' ';' < "${REC_WAV%.wav}.rec.log")"
+  wait "$REC_PID" || note "the recorder of ${REC_WAV##*/} says: $(tr '\n' ';' < "${REC_WAV%.wav}.rec.log")"
   [ "$(stat -c %s "$REC_WAV")" -ge $((frames * 8)) ] || fail "recording $REC_WAV is shorter than $frames frames"
 }
 

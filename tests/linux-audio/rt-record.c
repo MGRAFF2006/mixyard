@@ -1,11 +1,13 @@
 /* rt-record NODE_NAME RATE OUT.wav: records its two inputs as Float32, for lib.sh.
  *
- * pw-record takes the samples from its buffers in an ordinary thread and loses whole cycles, without
- * a trace, when that thread is held up for longer than its few buffers last (#222). Here PipeWire's
- * data thread copies them into memory for a minute of audio, and the main thread writes them out.
+ * pw-record writes the file in the thread that also empties its few buffers. While a write waits for
+ * a busy disk, it loses whole cycles without a word: the recording jumps, and a check blames Mixyard
+ * (#222). Here PipeWire's data thread copies the samples into memory for a minute of audio, and the
+ * main thread writes them out.
  *
- * It also follows the graph's clock: a cycle this program did not take part in, although it was
- * linked, is printed as "missed FRAMES at FRAME". SIGINT ends it, with status 3 if any were. */
+ * It also follows the graph's clock: a cycle that ran without this program is printed as "missed
+ * FRAMES at FRAME". Then the graph was too slow, which can be Mixyard's fault, so the check on the
+ * recording must still fail. SIGINT ends it, with status 3 if any cycle was missed. */
 #include <pipewire/pipewire.h>
 #include <spa/param/audio/format-utils.h>
 #include <spa/utils/result.h>
