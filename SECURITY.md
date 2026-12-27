@@ -29,10 +29,17 @@ otherwise.
 
 - **The engine's control API listens on loopback (`127.0.0.1:6498`) only.**
   Its `Host` and `Origin` checks defend against DNS rebinding and cross-site
-  requests from web pages. They are **not** user authentication: any local
-  process can use the API until the API requires an access token (see the
-  [roadmap](docs/ROADMAP.md)). Do not expose the port to other machines
-  through a reverse proxy, port forward or tunnel.
+  requests from web pages. It answers only connections that the kernel lists
+  as owned by the user who runs the daemon; every process of that user can use
+  it. Root and container users that stand for another user of the host are
+  refused. Not covered:
+  - Another local user who takes port 6498 while the daemon is stopped can
+    serve a false page to your browser. An open Mixyard tab connects to it by
+    itself, and once the daemon runs again that page can control it. On a
+    computer you share, close Mixyard's tabs before you stop the daemon.
+  - A reverse proxy, port forward or tunnel that you run (`ssh -L`, `ssh -D`)
+    connects as you, for whoever uses it. Do not expose the port that way.
+  - Another local user can still slow the daemon down with many connections.
 - The engine's local socket (`$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket`)
   is restricted to the current user; `mixyard stop` works only there.
 - Real microphones are captured only after consent and real outputs play only

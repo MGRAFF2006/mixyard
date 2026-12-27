@@ -84,6 +84,9 @@ branch provides today.
 
 ### Changed
 
+- **Other users of the same computer cannot connect to your Mixyard** (#159).
+  The web UI and the control API answer only the user who runs the daemon. What
+  this does not cover is in [SECURITY.md](SECURITY.md).
 - **"Start on login" controls the installed service** when there is one,
   instead of adding a second start next to it, and says so when it fails
   (#197). An open browser tab reloads itself when the daemon was upgraded, and

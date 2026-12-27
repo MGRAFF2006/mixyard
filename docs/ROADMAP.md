@@ -126,7 +126,12 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       writes no default, #154, #155). Investigate a
       WirePlumber policy snippet or other priority settings; the sinks stay
       visible in sound settings.
-- [ ] Access token for the control API, so other local users cannot use it.
+- [x] Other local users cannot connect to the control API or the UI: the
+      daemon looks up which user owns a connection (#159). No access token: it
+      would add nothing against the user's own processes.
+- [ ] No false page on the UI's port while the daemon is stopped (see
+      [SECURITY.md](../SECURITY.md)): systemd could hold the port for the
+      service (socket activation).
 - [x] Newest PipeWire release added to the audio suite: every night in a
       Debian unstable container, not on pull requests.
 - [x] One product command: `mixyard` ([CLI guide](cli.md)). `apply` brings

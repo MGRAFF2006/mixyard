@@ -1,6 +1,6 @@
 use crate::APP_NAME;
 use crate::handler::packet::{Messenger, device_cut_ahead, handle_packet};
-use crate::servers::http_guard::loopback_guard;
+use crate::servers::http_guard::{loopback_guard, note_user};
 use actix_cors::Cors;
 use actix_web::dev::ServerHandle;
 use actix_web::http::header::ContentType;
@@ -37,7 +37,7 @@ type ClientCounter = Arc<Mutex<usize>>;
 const MAX_REQUESTS: usize = 1024;
 
 /// Mixyard: requests only the user who runs the daemon may send, over its private socket
-/// (any local user can reach the HTTP API).
+/// (web pages and proxies of the user can reach the HTTP API).
 const SOCKET_ONLY: &str = "Stopping the daemon is accepted on its local socket only (mixyard stop)";
 
 /// Mixyard: `handle_packet` for a request that came over HTTP or a WebSocket.
@@ -109,6 +109,7 @@ pub async fn spawn_http_server(
             .service(websocket_meter)
             .default_service(web::to(default))
     })
+    .on_connect(note_user)
     .bind((settings.bind_address.clone(), settings.port))
     .map(HttpServer::run);
 

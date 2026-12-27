@@ -184,11 +184,12 @@ every cycle, so the same lag could arise there; since the real-time work of
   real-time one; fixed on 2026-12-25. What remains: the thread has normal
   priority where the user has neither RTKit nor an `rtprio` limit, and the
   LV2 host, still off, would run third-party plugin code there.
-- **The control API has no authentication.** This fork binds it to loopback
-  only, with no option to change that, and rejects foreign `Host` values,
-  cross-origin writes and cross-origin WebSocket upgrades. Any other local user
-  can still reach it, and so can any local process. An access token is on the
-  roadmap.
+- **The control API answers only the user who runs the daemon.** This fork
+  binds it to loopback only, with no option to change that, rejects foreign
+  `Host` values, cross-origin writes and cross-origin WebSocket upgrades, and
+  looks up in the kernel's connection table which user owns the other end of a
+  connection. There is no token: every process of that user can still use the
+  API, as it can read any token file of theirs.
 - **The Vite dev server cannot control the daemon.** Its origin differs from the
   daemon's, so the origin check rejects it. Develop against the UI that the
   daemon serves.
