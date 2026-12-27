@@ -104,8 +104,8 @@ jobs:
   audio-pipewire-1-0:
     name: 'Linux audio: PipeWire 1.0 (Ubuntu 24.04)'
     runs-on: ubuntu-24.04
-    # At 20 seconds per capture the suite alone takes about 20 minutes.
-    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.seconds == '20') && 50 || 25 }}
+    # At 20 seconds per capture the suite alone takes about 20 minutes, and ci.sh may run it twice.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.seconds == '20') && 80 || 40 }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -141,7 +141,7 @@ jobs:
       # Real-time priority for PipeWire's data threads, as a desktop's RTKit gives them.
       run: |
         sudo prlimit --pid $$ --rtprio=95:95
-        tests/linux-audio/run.sh --bin engine/pipeweaver/target/release --out linux-audio-out --seconds "$CAPTURE_SECONDS"
+        tests/linux-audio/ci.sh --bin engine/pipeweaver/target/release --out linux-audio-out --seconds "$CAPTURE_SECONDS"
     # Captures are kept on failure.
     - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
       if: failure()
@@ -163,7 +163,7 @@ jobs:
     name: 'Linux audio: PipeWire 1.4 (Debian 13)'
     runs-on: ubuntu-24.04
     # Two runs: the full suite, then the matrix cases at 44.1 kHz.
-    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.seconds == '20') && 65 || 30 }}
+    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.seconds == '20') && 110 || 50 }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -186,8 +186,8 @@ jobs:
           -v "$summary_dir:$summary_dir" \
           -e GITHUB_ACTIONS -e GITHUB_STEP_SUMMARY -e CAPTURE_SECONDS \
           debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 bash -c 'tests/linux-audio/install-deps.sh &&
-            tests/linux-audio/run.sh --bin engine/pipeweaver/target/release --out linux-audio-out --seconds "$CAPTURE_SECONDS" &&
-            tests/linux-audio/run.sh --bin engine/pipeweaver/target/release --out linux-audio-out/44100 \
+            tests/linux-audio/ci.sh --bin engine/pipeweaver/target/release --out linux-audio-out --seconds "$CAPTURE_SECONDS" &&
+            tests/linux-audio/ci.sh --bin engine/pipeweaver/target/release --out linux-audio-out/44100 \
               --seconds "$CAPTURE_SECONDS" --rate 44100 --matrix-only'
     - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
       if: failure()
@@ -210,7 +210,7 @@ jobs:
     name: 'Linux audio: newest PipeWire (Debian unstable)'
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 80
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -231,7 +231,7 @@ jobs:
           -v "$summary_dir:$summary_dir" \
           -e GITHUB_ACTIONS -e GITHUB_STEP_SUMMARY -e CAPTURE_SECONDS \
           debian:sid bash -c 'tests/linux-audio/install-deps.sh &&
-            tests/linux-audio/run.sh --bin engine/pipeweaver/target/release --out linux-audio-out --seconds "$CAPTURE_SECONDS"'
+            tests/linux-audio/ci.sh --bin engine/pipeweaver/target/release --out linux-audio-out --seconds "$CAPTURE_SECONDS"'
     - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
       if: failure()
       with:

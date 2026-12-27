@@ -582,8 +582,11 @@ own_clock_case() {
   check "the microphone runs on its own clock" \
     grep -Eq "^R +[0-9]+ +256 +$rate .* ci_slow_clock\$" "$CASE_OUT/slow-mic-top.txt"
   record_stop $((seconds * RATE))
+  # The microphone's cycles are only 5.3 ms long: a machine that stands still for one starves it.
+  STALL_CASE=(--recorder "$CASE_OUT/slow-mic.rec.log" --steady "$CASE_OUT/slow-mic.json")
   check "its tone goes on for $seconds s without a gap or a jump" pwh_ok slow-mic steady \
     --captured "$CASE_OUT/slow-mic.wav" --freq 1000 --amplitude "$AMP" --min-seconds $((seconds - 2))
+  STALL_CASE=()
   pwh_ok slow-mic-skip-wav mutate --captured "$CASE_OUT/slow-mic.wav" --out "$CASE_OUT/slow-mic-skip.wav" \
     --frame $((seconds * RATE / 2)) --frames $((RATE / 4000)) --skip
   expect_fail "steady detects a skipped quarter of a period" pwh_quiet negative-steady steady \

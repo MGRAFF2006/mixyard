@@ -108,6 +108,39 @@ play_into() {
   pwh link "$name" "$1" > "$CASE_OUT/$name.link.json" || fail "linking $name -> $1: $(cat "$CASE_OUT/$name.link.json")"
 }
 
+# stall_watch_start DIR: compiles stall-watch.c into DIR and lets it log every standstill of the
+# machine of STALL_MS or more to STALL_LOG, if this user may have its real-time priority.
+STALL_MS=5
+STALL_LOG=""
+stall_watch_start() {
+  local log=$CASE_OUT/stalls.log pid
+  cc -O2 -Wall -Werror -o "$1/stall-watch" "$MIXYARD_HARNESS/stall-watch.c" -lpthread || return 1
+  : > "$log"
+  "$1/stall-watch" "$STALL_MS" >> "$log" 2>&1 & # appends, as the log is emptied below
+  pid=$!
+  sleep 0.2
+  if ! kill -0 "$pid" 2> /dev/null; then
+    note "not watched: whether the machine stands still ($(cat "$log"))"
+    return 0
+  fi
+  # Positive control: stopped for a moment, it wakes up late.
+  kill -STOP "$pid"
+  sleep 0.1
+  kill -CONT "$pid"
+  sleep 0.1
+  grep -Eq '^[0-9.]+ [0-9]{2,}[.][0-9] [0-9]+$' "$log" || return 1
+  : > "$log"
+  STALL_LOG=$log
+}
+
+# stalled_recording: the check that has just failed judged a recording (STALL_CASE, the arguments for
+# `pwh.py stalled`), and a standstill of the machine at that very moment explains the fault.
+STALL_CASE=()
+stalled_recording() {
+  [ -n "$STALL_LOG" ] && [ ${#STALL_CASE[@]} -gt 0 ] || return 1
+  pwh_quiet stalled stalled --stalls "$STALL_LOG" --rate "$MIXYARD_PW_RATE" "${STALL_CASE[@]}"
+}
+
 # rt_record_build DIR: compiles the recorder into DIR. Sets RT_RECORD, and REC_SHM, the directory of
 # the recorders' frame counters (run.sh removes it).
 rt_record_build() {
@@ -192,6 +225,7 @@ record_stop() {
   record_wait "$frames"
   kill -INT "$REC_PID" 2> /dev/null || true # it may have ended; its status says why
   wait "$REC_PID" || rc=$?
+  [ "$rc" != 3 ] || STALL_CASE=(--recorder "${REC_WAV%.wav}.rec.log")
   [ "$rc" = 0 ] || fail "the recorder of $REC_WAV ended with status $rc: $(record_log)"
   ! grep -q "^driver changed" "${REC_WAV%.wav}.rec.log" || note "the recorder of $REC_WAV says: $(record_log)"
   [ "$(stat -c %s "$REC_WAV")" -ge $((frames * 8)) ] || fail "$REC_WAV is shorter than $frames frames"

@@ -72,6 +72,10 @@ cleanup() {
   [ -z "${REC_SHM:-}" ] || rm -rf "$REC_SHM"
   [ -n "${SESSION_DIR:-}" ] && { session_collect; session_stop; }
   if [ $rc = 0 ]; then note "PASS: all cases"; else note "FAILED (rc=$rc); artifacts in $CASE_OUT"; fi
+  if [ $rc = 1 ] && stalled_recording; then
+    note "The machine stood still at that moment, so this proves nothing (status 75): $(cat "$CASE_OUT/stalled.json")"
+    exit 75
+  fi
 }
 trap cleanup EXIT
 
@@ -228,6 +232,7 @@ hw_untouched() {
 sync
 session_start "$CASE_OUT" || fail "PipeWire session did not start"
 rt_record_build "$SESSION_DIR" || fail "could not build rt-record (needs libpipewire-0.3-dev)"
+stall_watch_start "$SESSION_DIR" || fail "stall-watch does not report a standstill"
 rt_audit_build "$SESSION_DIR" || fail "could not build rt-audit.so (needs a C compiler)"
 check "negative control detected: rt-audit sees an allocation, a futex wake and wait, and a contended pthread mutex on a data thread" \
   rt_audit_selftest

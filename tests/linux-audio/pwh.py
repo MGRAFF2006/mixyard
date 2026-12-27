@@ -1838,6 +1838,50 @@ def cmd_ws_switch(args):
     return out({"check": "ws-switch", "replies": replies}, len(replies) == len(commands))
 
 
+def cmd_stalled(args):
+    """The machine stood still (stall-watch's --stalls) at the moment of each fault in a recording,
+    long enough to cause it. The faults are the cycles its --recorder says it missed: the standstills
+    then must make up at least half of the time lost. Or the jumps a --steady check found: a
+    standstill must end at most 100 ms before each, as the microphone's reserve runs dry after it."""
+    started, missed = None, []
+    with open(args.recorder) as f:
+        for line in f:
+            if m := re.fullmatch(r"started at (\d+)\n?", line):
+                started = int(m[1]) / 1e9
+            elif m := re.fullmatch(r"missed (\d+) at (\d+)\n?", line):
+                missed.append((int(m[1]) / args.rate, int(m[2]) / args.rate))
+    stalls = set()  # (start, end); every CPU reports the same one, so they are merged below
+    with open(args.stalls) as f:
+        for line in f:
+            end, late = (float(v) for v in line.split()[:2])
+            stalls.add((end - late / 1000, end))
+    merged = []
+    for start, end in sorted(stalls):
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    faults, lost = [], 0.0
+    if args.steady:
+        with open(args.steady) as f:
+            steady = json.load(f)
+        listed = steady.get("first", [])
+        if steady.get("jumps") != len(listed):
+            return out({"check": "stalled", "error": "more jumps than steady lists"}, False)
+        jumps = sorted({j["s"] for j in listed})
+        for at in jumps:
+            near = [e - s for s, e in merged if s - 0.02 <= started + at <= e + 0.1]
+            faults.append({"s": at, "stood_still_ms": round(1000 * sum(near), 1), "explained": bool(near)})
+    else:
+        for length, at in missed:
+            begin = started + at + lost  # the recording has nothing for what was lost before
+            lost += length
+            near = sum(max(0.0, min(e, begin + length + 0.05) - max(s, begin - 0.05)) for s, e in merged)
+            faults.append({"s": round(at, 3), "lost_ms": round(1000 * length, 1),
+                           "stood_still_ms": round(1000 * near, 1), "explained": near >= length / 2})
+    return out({"check": "stalled", "faults": faults[:20]}, bool(faults) and all(f["explained"] for f in faults))
+
+
 def cmd_meter_ws(args):
     """Meter events from the daemon's meter WebSocket: the node --id must report for
     the first time within --max-first-ms (the first client makes the daemon link a
@@ -2237,6 +2281,13 @@ def main():
     p.add_argument("--timeout", type=float, default=15)
     p.add_argument("--port", type=int, default=6498)
     p.set_defaults(fn=cmd_ws_switch)
+
+    p = sub.add_parser("stalled", help="a standstill of the machine explains every fault of a recording")
+    p.add_argument("--stalls", required=True, help="stall-watch's output")
+    p.add_argument("--recorder", required=True, help="rt-record's messages")
+    p.add_argument("--steady", help="the result of `steady` for this recording")
+    p.add_argument("--rate", type=int, required=True)
+    p.set_defaults(fn=cmd_stalled)
 
     p = sub.add_parser("meter-ws", help="meter events for a node from the meter WebSocket")
     p.add_argument("--port", type=int, default=6498)

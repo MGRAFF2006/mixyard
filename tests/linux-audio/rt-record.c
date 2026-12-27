@@ -11,6 +11,8 @@
  * the graph gets another driver, its clock is another one too: what is lost in between, if anything,
  * is not known, and "driver changed at FRAME" is printed.
  *
+ * "started at NSEC" is the first cycle's time (CLOCK_MONOTONIC).
+ *
  * FRAMES_FILE (in /dev/shm, so that it never waits for a disk) holds the number of frames recorded so
  * far, as a 64-bit integer. SIGINT ends the recording; the status is 3 if a cycle was missed and 1
  * after any other error. */
@@ -37,6 +39,7 @@ static struct {
 	size_t size;             /* of the ring, in frames */
 	_Atomic uint64_t *count; /* frames in the ring since the start; in FRAMES_FILE */
 	_Atomic uint64_t read;   /* of these, written to the file */
+	uint64_t started;        /* when the first cycle ran */
 	uint32_t driver;         /* the clock of the last cycle */
 	uint64_t next;           /* where it will be in the next one */
 	struct {
@@ -88,6 +91,8 @@ static void on_process(void *data, struct spa_io_position *position)
 		atomic_store(&r.driver_changed, at);
 	else if (at > 0 && now > r.next)
 		missed(now - r.next, at);
+	if (at == 0)
+		r.started = clock->nsec;
 	r.driver = driver;
 	r.next = now + frames;
 	if (at + frames - read > r.size) {
@@ -237,6 +242,7 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "rt-record: the graph ran at %d Hz\n", atomic_load(&r.wrong_rate));
 		return 1;
 	}
+	printf("started at %lu\n", (unsigned long)r.started);
 	if (atomic_load(&r.driver_changed))
 		printf("driver changed at %lu\n", (unsigned long)atomic_load(&r.driver_changed));
 	int gaps = atomic_load(&r.gap_count);
