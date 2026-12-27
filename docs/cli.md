@@ -26,6 +26,7 @@ control API.
 
 | Command | What it does |
 | --- | --- |
+| `setup` | Asks in the terminal for a microphone and headphones, applies the starter profile with them (the music at −30 dB in the headphones), and asks before it allows the microphone and arms the headphones. Only `y` or `yes` is a yes. It prints text, not JSON. Without a yes to the setup it changes nothing and exits 3 |
 | `apply [--reviewed] [--dry-run] [CONFIG.json]` | Makes `CONFIG.json` the profile store's draft and brings the engine to it. Without a file it re-applies the draft. `--dry-run` lists the first pass of steps and changes nothing |
 | `status` | Compares the engine with the draft: whether it runs, whether it matches, which devices are active or why not, and warnings |
 | `set SOURCE MIX DB` | Sets one send's own level (−90 to +12 dB) in the draft and in the engine. The engine's level is that plus the mix master's gain in dB |

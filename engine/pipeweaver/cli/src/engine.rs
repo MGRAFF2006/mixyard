@@ -44,7 +44,7 @@ fn usage() -> CliError {
     CliError::new("usage", crate::USAGE, 2)
 }
 
-fn not_reachable(error: Unavailable) -> CliError {
+pub fn not_reachable(error: Unavailable) -> CliError {
     CliError::new(
         if matches!(error, Unavailable::NotRunning(_)) {
             "daemon-not-running"
@@ -60,7 +60,7 @@ fn lock_failed(error: anyhow::Error) -> CliError {
     CliError::new("lock-failed", format!("{error:#}"), 4)
 }
 
-fn transport(error: anyhow::Error) -> CliError {
+pub fn transport(error: anyhow::Error) -> CliError {
     CliError::new("daemon-unreachable", format!("{error:#}"), 4)
 }
 
@@ -254,14 +254,31 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     if opts.positional.len() > 1 {
         return Err(usage());
     }
-    let dry_run = opts.flags.contains(&"--dry-run");
-    let directory = store_directory(opts.store)?;
-    let store = Store::new(&directory)?;
     let file: Option<Config> = opts
         .positional
         .first()
         .map(|path| read_json(Path::new(path)))
         .transpose()?;
+    let set = |flag| opts.flags.contains(&flag);
+    apply_config(
+        opts.store.clone(),
+        file,
+        set("--dry-run"),
+        set("--reviewed"),
+        output,
+    )
+}
+
+/// Apply `file`, or the draft.
+pub fn apply_config(
+    store: Option<PathBuf>,
+    file: Option<Config>,
+    dry_run: bool,
+    reviewed: bool,
+    output: &mut impl Write,
+) -> Result<(), CliError> {
+    let directory = store_directory(store)?;
+    let store = Store::new(&directory)?;
 
     let mut engine = Engine::connect().map_err(not_reachable)?;
     // One snapshot, read under the lock, is mapped, reviewed and applied: another
@@ -277,7 +294,7 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     let desired = map(&config)?;
     let sensitive = profiles::sensitive_paths(&config);
 
-    if !dry_run && !sensitive.is_empty() && !opts.flags.contains(&"--reviewed") {
+    if !dry_run && !sensitive.is_empty() && !reviewed {
         return Err(CliError::new(
             "review-required",
             format!(
@@ -603,7 +620,7 @@ fn send_of<'a>(
 }
 
 /// `set [--store DIR] SOURCE MIX DB`
-fn set(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
+pub fn set(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     let opts = options(args, &[])?;
     let [source, mix, db] = opts.positional.as_slice() else {
         return Err(usage());
@@ -837,7 +854,7 @@ fn find_device<'a>(
     })
 }
 
-fn device_command(
+pub fn device_command(
     side: DeviceType,
     device: &str,
     on: bool,
