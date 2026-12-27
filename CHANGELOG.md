@@ -36,6 +36,9 @@ branch provides today.
   a microphone or feeds a recording input needs `--reviewed`
   ([CLI guide](docs/cli.md)). Before `apply` removes strips or mixes, it saves
   the engine's layout to a file the daemon can load again (#181).
+- **`mixyard setup`** asks for your microphone and headphones, sets up two
+  mixes with them and asks before it uses either device. The music starts at
+  −30 dB.
 - **Installer in the release archive.** `./install.sh install` sets Mixyard up
   as a service of the user, updates it and uninstalls it, without building.
 - **Linux preview from source.** `scripts/preview.sh` checks the build tools

@@ -28,6 +28,12 @@ impl CliError {
         }
     }
 
+    /// This error with `more` after its message.
+    pub fn and(mut self, more: &str) -> Self {
+        self.message += more;
+        self
+    }
+
     pub fn io(error: impl std::fmt::Display) -> Self {
         Self::new("io-error", error.to_string(), 4)
     }

@@ -44,7 +44,7 @@ fn usage() -> CliError {
     CliError::new("usage", crate::USAGE, 2)
 }
 
-fn not_reachable(error: Unavailable) -> CliError {
+pub fn not_reachable(error: Unavailable) -> CliError {
     CliError::new(
         if matches!(error, Unavailable::NotRunning(_)) {
             "daemon-not-running"
@@ -60,7 +60,7 @@ fn lock_failed(error: anyhow::Error) -> CliError {
     CliError::new("lock-failed", format!("{error:#}"), 4)
 }
 
-fn transport(error: anyhow::Error) -> CliError {
+pub fn transport(error: anyhow::Error) -> CliError {
     CliError::new("daemon-unreachable", format!("{error:#}"), 4)
 }
 
@@ -254,14 +254,34 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     if opts.positional.len() > 1 {
         return Err(usage());
     }
-    let dry_run = opts.flags.contains(&"--dry-run");
-    let directory = store_directory(opts.store)?;
-    let store = Store::new(&directory)?;
     let file: Option<Config> = opts
         .positional
         .first()
         .map(|path| read_json(Path::new(path)))
         .transpose()?;
+    let set = |flag| opts.flags.contains(&flag);
+    apply_config(
+        opts.store.clone(),
+        file,
+        set("--dry-run"),
+        set("--reviewed"),
+        false,
+        output,
+    )
+}
+
+/// Apply `file`, or the draft. `fresh`: everything the engine holds goes first, so that no strip
+/// keeps what a profile does not name (its effects, say).
+pub fn apply_config(
+    store: Option<PathBuf>,
+    file: Option<Config>,
+    dry_run: bool,
+    reviewed: bool,
+    mut fresh: bool,
+    output: &mut impl Write,
+) -> Result<(), CliError> {
+    let directory = store_directory(store)?;
+    let store = Store::new(&directory)?;
 
     let mut engine = Engine::connect().map_err(not_reachable)?;
     // One snapshot, read under the lock, is mapped, reviewed and applied: another
@@ -277,7 +297,7 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     let desired = map(&config)?;
     let sensitive = profiles::sensitive_paths(&config);
 
-    if !dry_run && !sensitive.is_empty() && !opts.flags.contains(&"--reviewed") {
+    if !dry_run && !sensitive.is_empty() && !reviewed {
         return Err(CliError::new(
             "review-required",
             format!(
@@ -329,11 +349,17 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     // The revision this run left the engine at. Another one means that another program changed it.
     let mut left_at = None;
     let (mut passes, mut replans) = (0, 0);
+    let nothing = Desired::default();
     'pass: while passes < max_passes(&desired) {
         let status = engine
             .status()
             .map_err(|e| saved_but_unknown(transport(e), desired.revision))?;
-        let plan = reconcile::plan(&desired, &status);
+        let target = if fresh { &nothing } else { &desired };
+        let plan = reconcile::plan(target, &status);
+        if fresh && plan.steps.is_empty() {
+            fresh = false;
+            continue;
+        }
         if plan.steps.is_empty() {
             // Nothing to run but something still waits (no room, say): the engine differs.
             if plan.waiting.is_empty() {
@@ -354,7 +380,7 @@ fn apply(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         }
         previous = Some(this);
         // A layout this run has not changed itself is saved before anything of it goes.
-        if !untouched && loses_strips_or_mixes(&desired, &status, &plan) {
+        if !untouched && loses_strips_or_mixes(target, &status, &plan) {
             let saved = back_up_layout(&directory, &status).map_err(|e| {
                 CliError::new(
                     "backup-failed",
@@ -603,7 +629,7 @@ fn send_of<'a>(
 }
 
 /// `set [--store DIR] SOURCE MIX DB`
-fn set(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
+pub fn set(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     let opts = options(args, &[])?;
     let [source, mix, db] = opts.positional.as_slice() else {
         return Err(usage());
@@ -837,7 +863,48 @@ fn find_device<'a>(
     })
 }
 
-fn device_command(
+/// Allow the microphone or arm the output `device`, or take that back.
+fn permission(side: DeviceType, device: &PhysicalDevice, on: bool) -> APICommand {
+    if side == DeviceType::Source {
+        APICommand::SetMicConsent(device.node_id, device.id, on)
+    } else {
+        APICommand::SetOutputArmed(device.node_id, device.id, on)
+    }
+}
+
+/// Allow or arm `device`, as it was listed when the user chose it, but only while the engine
+/// holds `config`: a yes to one setup is none to another.
+pub fn permit_in(
+    config: &Config,
+    side: DeviceType,
+    device: &PhysicalDevice,
+) -> Result<(), CliError> {
+    let desired = map(config)?;
+    let mut engine = Engine::connect().map_err(not_reachable)?;
+    for _ in 0..=MAX_REPLANS {
+        let status = engine.status().map_err(transport)?;
+        let plan = reconcile::plan(&desired, &status);
+        if !(plan.steps.is_empty() && plan.waiting.is_empty() && plan.blocked.is_empty()) {
+            return Err(rejected(
+                "Mixyard's setup or a device changed meanwhile, so this was not allowed".into(),
+            ));
+        }
+        let mut revision = status.audio.profile_revision;
+        match engine
+            .run_at(&mut revision, permission(side, device, true))
+            .map_err(transport)?
+        {
+            Ran::Done => return Ok(()),
+            Ran::Refused(message) => return Err(rejected(message)),
+            Ran::Outdated => {}
+        }
+    }
+    Err(rejected(
+        "Another program keeps changing Mixyard's setup".into(),
+    ))
+}
+
+pub fn device_command(
     side: DeviceType,
     device: &str,
     on: bool,
@@ -853,11 +920,7 @@ fn device_command(
         _ => engine.status().map_err(transport)?,
     };
     let found = find_device(&status, side, device)?;
-    let command = if side == DeviceType::Source {
-        APICommand::SetMicConsent(found.node_id, found.id, on)
-    } else {
-        APICommand::SetOutputArmed(found.node_id, found.id, on)
-    };
+    let command = permission(side, found, on);
     if let Err(message) = engine.run(command).map_err(transport)? {
         return Err(rejected(message));
     }
