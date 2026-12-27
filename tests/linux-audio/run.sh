@@ -223,6 +223,7 @@ hw_untouched() {
 }
 
 session_start "$CASE_OUT" || fail "PipeWire session did not start"
+rt_record_build "$SESSION_DIR" || fail "could not build rt-record (needs libpipewire-0.3-dev)"
 rt_audit_build "$SESSION_DIR" || fail "could not build rt-audit.so (needs a C compiler)"
 check "negative control detected: rt-audit sees an allocation, a futex wake and wait, and a contended pthread mutex on a data thread" \
   rt_audit_selftest

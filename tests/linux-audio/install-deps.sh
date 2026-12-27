@@ -9,4 +9,4 @@ SUDO=""
 $SUDO apt-get -o Acquire::Retries=5 update
 $SUDO env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
   pipewire pipewire-bin wireplumber dbus-daemon python3 procps iproute2 curl ca-certificates \
-  gcc libc6-dev binutils
+  gcc libc6-dev binutils pkg-config libpipewire-0.3-dev

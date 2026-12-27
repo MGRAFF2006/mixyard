@@ -108,13 +108,20 @@ play_into() {
   pwh link "$name" "$1" > "$CASE_OUT/$name.link.json" || fail "linking $name -> $1: $(cat "$CASE_OUT/$name.link.json")"
 }
 
+# rt_record_build DIR: compiles the recorder into DIR. Sets RT_RECORD.
+rt_record_build() {
+  RT_RECORD=$1/rt-record
+  # shellcheck disable=SC2046
+  cc -O2 -Wall -Werror -o "$RT_RECORD" "$MIXYARD_HARNESS/rt-record.c" $(pkg-config --cflags --libs libpipewire-0.3)
+}
+
 # record_start NODE OUT_WAV [--monitor]: records NODE's outputs (a sink's
 # monitor with --monitor) as Float32 stereo in the background. Sets REC_PID, REC_WAV.
 record_start() {
   local node=$1 monitor=${3:-} name=harness.rec.$RANDOM
   REC_WAV=$2
-  pw-record --target 0 -P "{ node.name=$name node.autoconnect=false }" --format f32 \
-    --rate "$MIXYARD_PW_RATE" --channels 2 "$REC_WAV" > "$CASE_OUT/$name.log" 2>&1 &
+  REC_LOG=${REC_WAV%.wav}.rec.log
+  "$RT_RECORD" "$name" "$MIXYARD_PW_RATE" "$REC_WAV" > "$REC_LOG" 2>&1 &
   REC_PID=$!
   wait_node "$name" > /dev/null || fail "recorder $name did not appear"
   pwh link "$node" "$name" $monitor > "$CASE_OUT/$name.link.json" ||
@@ -131,7 +138,7 @@ record_stop() {
     sleep 0.1
   done
   kill -INT "$REC_PID"
-  wait "$REC_PID" || true
+  wait "$REC_PID" || note "DIAG recorder of ${REC_WAV##*/}: $(tr '\n' ';' < "${REC_WAV%.wav}.rec.log")"
   [ "$(stat -c %s "$REC_WAV")" -ge $((frames * 8)) ] || fail "recording $REC_WAV is shorter than $frames frames"
 }
 

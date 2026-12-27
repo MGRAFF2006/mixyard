@@ -224,9 +224,9 @@ m_loss() {
 # virtual source node can add a quantum, which is not the matrix's.
 m_lag() {
   local chan=$1 name=harness.rec.lag-$1 wav=$CASE_OUT/lag-$1.wav
-  pw-record --target 0 -P "{ node.name=$name node.autoconnect=false }" --format f32 \
-    --rate "$MIXYARD_PW_RATE" --channels 2 "$wav" > "$CASE_OUT/$name.log" 2>&1 &
-  REC_PID=$! REC_WAV=$wav
+  REC_WAV=$wav
+  "$RT_RECORD" "$name" "$MIXYARD_PW_RATE" "$wav" > "${wav%.wav}.rec.log" 2>&1 &
+  REC_PID=$!
   wait_node "$name" > /dev/null || fail "recorder $name did not appear"
   pwh link mixyard_ramp "$name" --monitor --src-port "monitor_$chan" --dst-port input_FL \
     > "$CASE_OUT/lag-link-source-$chan.json" ||
