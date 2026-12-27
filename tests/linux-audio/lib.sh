@@ -152,7 +152,7 @@ record_start() {
   REC_WAV=$2
   record_run "$name" "${4:-${REC_WAV%.wav}.rec.log}"
   pwh link "$node" "$name" $monitor > "$CASE_OUT/$name.link.json" ||
-    { kill "$REC_PID"; fail "linking $node -> $name: $(cat "$CASE_OUT/$name.link.json")"; }
+    { kill "$REC_PID" 2> /dev/null || true; fail "linking $node -> $name: $(cat "$CASE_OUT/$name.link.json") $(record_log)"; }
 }
 
 # record_run NAME LOG: starts a recorder into REC_WAV that is linked to nothing yet.
@@ -178,16 +178,22 @@ record_reach() {
   return 1
 }
 
+# record_log: what the recorder said, on one line.
+record_log() { tr '\n' ';' < "${REC_WAV%.wav}.rec.log"; }
+
+# record_wait FRAMES: record_reach, or fail with what the recorder said.
+record_wait() { record_reach "$1" || fail "$REC_WAV has $(record_count) frames, not $1: $(record_log)"; }
+
 # record_stop FRAMES: waits until at least FRAMES frames are recorded, then stops the
 # recorder started by record_start. A recorder that missed a cycle of the graph fails the run, also
 # where the check on the capture would not notice (silence, say).
 record_stop() {
   local frames=$1 rc=0
-  record_reach "$frames" ||
-    fail "$REC_WAV has $(record_count) frames, not $frames: $(tr '\n' ';' < "${REC_WAV%.wav}.rec.log")"
-  kill -INT "$REC_PID"
+  record_wait "$frames"
+  kill -INT "$REC_PID" 2> /dev/null || true # it may have ended; its status says why
   wait "$REC_PID" || rc=$?
-  [ "$rc" = 0 ] || fail "the recorder of $REC_WAV ended with status $rc: $(tr '\n' ';' < "${REC_WAV%.wav}.rec.log")"
+  [ "$rc" = 0 ] || fail "the recorder of $REC_WAV ended with status $rc: $(record_log)"
+  ! grep -q "^driver changed" "${REC_WAV%.wav}.rec.log" || note "the recorder of $REC_WAV says: $(record_log)"
   [ "$(stat -c %s "$REC_WAV")" -ge $((frames * 8)) ] || fail "$REC_WAV is shorter than $frames frames"
 }
 

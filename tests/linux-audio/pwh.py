@@ -1839,10 +1839,10 @@ def cmd_ws_switch(args):
 
 
 def cmd_meter_ws(args):
-    """Meter events from the daemon's meter WebSocket for --seconds: the node --id
-    must report at least --min-per-second times and at least --min-percent once
-    in every whole second of the window, no reading above --max-percent, and
-    the socket must stay open to the end. --log writes every reading of the
+    """Meter events from the daemon's meter WebSocket: the node --id must report for
+    the first time within --max-first-ms (the first client makes the daemon link a
+    meter to every strip). In each of the --seconds from then on it must report at least --min-per-second times and at least --min-percent once; no
+    reading above --max-percent, and the socket must stay open to the end. --log writes every reading of the
     node with its CLOCK_MONOTONIC time, for meter-steps."""
     import base64
     import socket
@@ -1868,13 +1868,14 @@ def cmd_meter_ws(args):
     if b" 101 " not in head.split(b"\r\n")[0]:
         return out({"check": "meter-ws", "error": head.split(b"\r\n")[0].decode()}, False)
     start = time.monotonic()
-    end = start + args.seconds
-    events, closed, highest = 0, False, 0
-    # The highest reading and the number of readings in each whole second of the window.
+    end = start + args.max_first_ms / 1000  # until the first reading moves it
+    latest = end + args.seconds
+    events, closed, highest, first = 0, False, 0, None
+    # The highest reading and the number of readings in each second from the first one on.
     per_second = [0] * max(1, int(args.seconds))
     counts = [0] * len(per_second)
     log = open(args.log, "w", buffering=1) if args.log else None  # line by line: rt.sh waits for the first
-    frames = ws_frames(sock, end)
+    frames = ws_frames(sock, latest)
     while time.monotonic() < end:
         try:
             text = next(frames)
@@ -1889,7 +1890,9 @@ def cmd_meter_ws(args):
         if event.get("id") == args.id:
             events += 1
             percent = event.get("percent", 0)
-            second = min(int(now - start), len(per_second) - 1)
+            if first is None:
+                first, end = now, now + args.seconds
+            second = min(int(now - first), len(counts) - 1)
             per_second[second] = max(per_second[second], percent)
             counts[second] += 1
             highest = max(highest, percent)
@@ -1899,10 +1902,13 @@ def cmd_meter_ws(args):
     if log:
         log.close()
     rate = events / args.seconds
-    res = {"check": "meter-ws", "id": args.id, "events": events, "rate_per_s": round(rate, 1),
+    first_ms = None if first is None else round((first - start) * 1000)
+    res = {"check": "meter-ws", "id": args.id, "events": events, "first_ms": first_ms, "rate_per_s": round(rate, 1),
            "per_second": per_second, "counts": counts, "highest": highest}
     if closed:
         res["error"] = "the daemon closed the meter socket during the window"
+    elif first is None:
+        res["error"] = f"no reading within {args.max_first_ms} ms"
     elif min(counts) < args.min_per_second:
         res["error"] = f"a second with {min(counts)} readings, expected at least {args.min_per_second}"
     elif min(per_second) < args.min_percent:
@@ -2242,6 +2248,7 @@ def main():
     p.add_argument("--min-per-second", type=int, default=5,
                    help="readings of the node in every whole second (the daemon sends 10)")
     p.add_argument("--log", help="write every reading of the node, timed, to this file")
+    p.add_argument("--max-first-ms", type=int, default=2000)
     p.set_defaults(fn=cmd_meter_ws)
 
     p = sub.add_parser("probe-bound", help="a filter's cycles during a hammer's edits, at least")
