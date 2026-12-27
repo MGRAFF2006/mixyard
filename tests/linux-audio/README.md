@@ -69,22 +69,19 @@ command's capture frame that the 800 ms full-level window alone accepts, a fade
 300 ms after that frame, and a mono capture. `lag` and `zero-runs` were checked against synthetic
 signals with a one-quantum delay, silent channels and a gap.
 
-Any deviation fails the run, including a dropout. In CI, `ci.sh` runs the suite a
-second time in one case only: the machine itself stood still at the moment of the
-fault, long enough to explain it (status 75, with a warning on the run; the first
-run's output stays in `stalled-run`). That covers cycles the recorder missed and
-the jumps of case 21, whose fault has a known time; any other failed check counts
-at once. `stall-watch.c` has a thread on every CPU, at a higher real-time priority
-than any audio thread, and reports when it wakes up late, which nothing Mixyard
-does can cause; `pwh.py stalled` compares. The second result counts, whatever it
-is. Captures are made by `rt-record.c`, not `pw-record`, which loses whole
+Any deviation fails the run, including a dropout. There are no automatic
+retries. Captures are made by `rt-record.c`, not `pw-record`, which loses whole
 cycles without a word while the disk is busy (#222): it copies the samples on
 PipeWire's data thread, and a thread of its own writes the file, which may take
 up to a minute (each run checks two seconds at its start). If the graph itself runs a
 cycle without the recorder, the run fails with "missed FRAMES at FRAME", also
 where the check would not have noticed: Mixyard may be what was too slow. (Not
 between two drivers of the graph, whose clocks are unrelated.) The suite waits
-for the disk (`sync`) before it starts. A failed level check
+for the disk (`sync`) before it starts. After a failure the log lists when the
+machine stood still during the last recording (`stall-watch.c`, a thread on every
+CPU with a higher real-time priority than any audio thread). At the time of the
+fault it points to the machine, and a rerun is worth it; the run has failed all
+the same. A failed level check
 writes what was measured to the log and the job summary, and CI keeps the
 captures.
 
@@ -173,7 +170,7 @@ machine. Logs, captures, `pw-dump` snapshots and each check's JSON land in
   1 (fail) or 2 (error).
 - `lib.sh`: shell helpers for playing, recording and checks.
 - `rt-record.c`, `stall-watch.c`: the recorder, and the watch for a machine that
-  stands still. `ci.sh`: `run.sh` for CI.
+  stands still.
 - `matrix.sh`: the mix matrix cases (3–8).
 - `consent.sh`: microphone consent, output arming, foreign links and link
   endpoints (12–15), run after case 8.

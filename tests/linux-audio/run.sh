@@ -72,10 +72,7 @@ cleanup() {
   [ -z "${REC_SHM:-}" ] || rm -rf "$REC_SHM"
   [ -n "${SESSION_DIR:-}" ] && { session_collect; session_stop; }
   if [ $rc = 0 ]; then note "PASS: all cases"; else note "FAILED (rc=$rc); artifacts in $CASE_OUT"; fi
-  if [ $rc = 1 ] && stalled_recording; then
-    note "The machine stood still at that moment, so this proves nothing (status 75): $(cat "$CASE_OUT/stalled.json")"
-    exit 75
-  fi
+  [ $rc = 0 ] || note "The machine stood still during the last recording (when it went on, from the start of the recording): $(stalls_during_recording)"
 }
 trap cleanup EXIT
 

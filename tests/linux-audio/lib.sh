@@ -133,12 +133,17 @@ stall_watch_start() {
   STALL_LOG=$log
 }
 
-# stalled_recording: the check that has just failed judged a recording (STALL_CASE, the arguments for
-# `pwh.py stalled`), and a standstill of the machine at that very moment explains the fault.
-STALL_CASE=()
-stalled_recording() {
-  [ -n "$STALL_LOG" ] && [ ${#STALL_CASE[@]} -gt 0 ] || return 1
-  pwh_quiet stalled stalled --stalls "$STALL_LOG" --rate "$MIXYARD_PW_RATE" "${STALL_CASE[@]}"
+# stalls_during_recording: when the machine stood still during the last recording, in seconds from its
+# start, the time scale of the checks. For the log of a failed run.
+stalls_during_recording() {
+  local started
+  [ -n "$STALL_LOG" ] && [ -n "${REC_WAV:-}" ] || { echo "not known"; return 0; }
+  started=$(sed -n 's/^started at //p' "${REC_WAV%.wav}.rec.log" 2> /dev/null)
+  [ -n "$started" ] || { echo "not known"; return 0; }
+  sort -n "$STALL_LOG" | awk -v start="$started" '
+    { at = $1 - start / 1e9 } at < 0 { next }
+    ++n <= 20 { printf "%s%.3f s (%s ms, CPU %s)", (n > 1 ? ", " : ""), at, $2, $3 }
+    END { print (n > 20 ? ", ... " n " in all" : (n ? "" : "never")) }'
 }
 
 # rt_record_build DIR: compiles the recorder into DIR. Sets RT_RECORD, and REC_SHM, the directory of
@@ -225,7 +230,6 @@ record_stop() {
   record_wait "$frames"
   kill -INT "$REC_PID" 2> /dev/null || true # it may have ended; its status says why
   wait "$REC_PID" || rc=$?
-  [ "$rc" != 3 ] || STALL_CASE=(--recorder "${REC_WAV%.wav}.rec.log")
   [ "$rc" = 0 ] || fail "the recorder of $REC_WAV ended with status $rc: $(record_log)"
   ! grep -q "^driver changed" "${REC_WAV%.wav}.rec.log" || note "the recorder of $REC_WAV says: $(record_log)"
   [ "$(stat -c %s "$REC_WAV")" -ge $((frames * 8)) ] || fail "$REC_WAV is shorter than $frames frames"

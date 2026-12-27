@@ -1,10 +1,10 @@
-/* stall-watch MS: prints when the machine stood still for MS or longer: "SECONDS LATE_MS CPU",
- * SECONDS being CLOCK_MONOTONIC when it went on.
+/* stall-watch MS: prints when a CPU did not get to its most urgent work for MS or longer: "SECONDS
+ * LATE_MS CPU", SECONDS being CLOCK_MONOTONIC when it went on.
  *
- * A thread on every CPU sleeps two milliseconds at a time, with a higher real-time priority than
- * PipeWire's and Mixyard's threads have. No program with less can keep it from waking up, so when it
- * wakes late, the machine under the suite was the cause (a busy host under a virtual machine, say),
- * and not Mixyard. Without that priority it says nothing about the cause, and ends with status 1. */
+ * A thread on every CPU this process may use sleeps two milliseconds at a time, with a higher
+ * real-time priority than PipeWire's and Mixyard's threads. When it wakes late, the machine under the
+ * suite most likely stood still (a busy host under a virtual machine). That helps to read a failure;
+ * it excuses none. Without that priority it ends with status 1. */
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <sched.h>
@@ -26,10 +26,6 @@ static double ms(struct timespec t)
 
 static void *watch(void *arg)
 {
-	cpu_set_t set;
-	CPU_ZERO(&set);
-	CPU_SET((long)arg, &set);
-	pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
 	struct timespec next, now;
 	clock_gettime(CLOCK_MONOTONIC, &next);
 	for (;;) {
@@ -44,7 +40,7 @@ static void *watch(void *arg)
 		if (late < limit)
 			continue;
 		printf("%.3f %.1f %ld\n", ms(now) / 1e3, late, (long)arg);
-		next = now;
+		clock_gettime(CLOCK_MONOTONIC, &next); /* what printing took is not late */
 	}
 	return NULL;
 }
@@ -54,6 +50,7 @@ int main(int argc, char *argv[])
 	struct sched_param priority = { .sched_priority = PRIORITY };
 	pthread_attr_t attr;
 	pthread_t thread;
+	cpu_set_t allowed, one;
 	int res = 0;
 
 	limit = argc == 2 ? atof(argv[1]) : 0;
@@ -66,8 +63,18 @@ int main(int argc, char *argv[])
 	pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED);
 	pthread_attr_setschedpolicy(&attr, SCHED_FIFO);
 	pthread_attr_setschedparam(&attr, &priority);
-	for (long cpu = 0; cpu < sysconf(_SC_NPROCESSORS_ONLN) && !res; cpu++)
+	if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) {
+		perror("stall-watch");
+		return 1;
+	}
+	for (long cpu = 0; cpu < CPU_SETSIZE && !res; cpu++) {
+		if (!CPU_ISSET(cpu, &allowed))
+			continue;
+		CPU_ZERO(&one);
+		CPU_SET(cpu, &one);
+		pthread_attr_setaffinity_np(&attr, sizeof(one), &one);
 		res = pthread_create(&thread, &attr, watch, (void *)cpu);
+	}
 	if (res) {
 		fprintf(stderr, "stall-watch: no real-time priority %d: %s\n", PRIORITY, strerror(res));
 		return 1;
