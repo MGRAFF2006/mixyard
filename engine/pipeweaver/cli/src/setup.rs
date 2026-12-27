@@ -208,7 +208,13 @@ pub fn run(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), CliE
         )?;
     }
     let config = starter(microphone.map(node_name), phones);
-    let report = apply(&config)?;
+    // `mixyard apply` would not do: a strip that is still there keeps its effects.
+    let report = apply(&config).map_err(|e| {
+        let directory = engine::default_replaced_directory();
+        e.and(&format!(
+            "\nRun `mixyard setup` again. If the setup before is gone, it is saved in {directory}."
+        ))
+    })?;
     if let Some(path) = report["replacedLayoutSavedAs"].as_str() {
         ui.say(&format!("The setup before is saved in {path}."))?;
     }
@@ -225,9 +231,11 @@ pub fn run(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), CliE
         let question = "\nMay Mixyard use the microphone? Whatever records \"Mixyard stream-mic\" \
                         then hears it.";
         if ui.yes(question)? {
-            engine::permit_in(&config, Source, device)?;
-            in_use += "\nThe microphone stays allowed. To take it back: mixyard consent revoke ";
+            // Before the command, whose answer can get lost.
+            in_use +=
+                "\nThe microphone may still be allowed. To take it back: mixyard consent revoke ";
             in_use += &quoted(node_name(device));
+            engine::permit_in(&config, Source, device).map_err(|e| e.and(&in_use))?;
         } else {
             let name = quoted(node_name(device));
             ui.say(&format!("Not used. Later: mixyard consent grant {name}"))?;
@@ -235,8 +243,9 @@ pub fn run(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), CliE
     }
     let phones = quoted(phones);
     if ui.yes("\nMay Mixyard play through the headphones? It starts very quietly.")? {
+        in_use +=
+            &format!("\nThe headphones may still play. To stop them: mixyard disarm {phones}");
         engine::permit_in(&config, Target, headphones).map_err(|e| e.and(&in_use))?;
-        in_use += &format!("\nThe headphones keep playing. To stop them: mixyard disarm {phones}");
         ui.say(
             "\nIn your sound settings, send a music player to \"Mixyard music\" and play \
              something.",

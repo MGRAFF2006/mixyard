@@ -167,13 +167,25 @@ fn loses_strips_or_mixes(desired: &Desired, status: &DaemonStatus, plan: &reconc
         || (plan.steps.iter()).any(|s| matches!(s.command, APICommand::RemoveNode(_)))
 }
 
-/// Keep the engine's layout as a file the daemon can load, in `<store>-replaced`: the store's own
-/// directory may hold nothing but its data.
-fn back_up_layout(store: &Path, status: &DaemonStatus) -> std::io::Result<PathBuf> {
+/// Where the layouts go that `apply` replaces, for the profile store in `store`.
+fn replaced_directory(store: &Path) -> std::io::Result<PathBuf> {
     let store = std::path::absolute(store)?;
     let mut name = store.file_name().ok_or(ErrorKind::InvalidInput)?.to_owned();
     name.push("-replaced");
-    let directory = store.with_file_name(name);
+    Ok(store.with_file_name(name))
+}
+
+/// [`replaced_directory`] of the user's own store, for a message.
+pub fn default_replaced_directory() -> String {
+    let directory =
+        store_directory(None).and_then(|s| replaced_directory(&s).map_err(CliError::io));
+    directory.map_or_else(|e| e.message, |d| d.display().to_string())
+}
+
+/// Keep the engine's layout as a file the daemon can load, in `<store>-replaced`: the store's own
+/// directory may hold nothing but its data.
+fn back_up_layout(store: &Path, status: &DaemonStatus) -> std::io::Result<PathBuf> {
+    let directory = replaced_directory(store)?;
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
