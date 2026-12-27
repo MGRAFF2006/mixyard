@@ -9,7 +9,7 @@ use crate::engine;
 use crate::offline::CliError;
 use mixyard::Config;
 use pipeweaver_ipc::commands::PhysicalDevice;
-use pipeweaver_shared::DeviceType::{Source, Target};
+use pipeweaver_shared::DeviceType::{self, Source, Target};
 use serde_json::json;
 use std::io::{BufRead, Write};
 
@@ -161,6 +161,24 @@ fn apply(config: &Config) -> Result<serde_json::Value, CliError> {
     serde_json::from_slice(&report).map_err(CliError::io)
 }
 
+/// Allow or arm `device` after a yes. `in_use` collects, for the message of a later error, what is in
+/// use and how to take it back: `undo` for this one.
+fn permit(
+    config: &Config,
+    side: DeviceType,
+    device: &PhysicalDevice,
+    in_use: &mut String,
+    undo: String,
+) -> Result<(), CliError> {
+    match engine::permit_in(config, side, device) {
+        Ok(()) => *in_use += &undo,
+        // Refused for certain. After any other error it may have happened all the same.
+        Err(e) if e.code == "engine-rejected" => return Err(e.and(in_use)),
+        Err(e) => return Err(e.and(in_use).and(&undo)),
+    }
+    Ok(())
+}
+
 pub fn run(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), CliError> {
     let status = Engine::connect()
         .map_err(engine::not_reachable)?
@@ -212,7 +230,8 @@ pub fn run(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), CliE
     let report = apply(&config).map_err(|e| {
         let directory = engine::default_replaced_directory();
         e.and(&format!(
-            "\nRun `mixyard setup` again. If the setup before is gone, it is saved in {directory}."
+            "\nRun `mixyard setup` again, not `mixyard apply`. If the setup before is gone, it is the \
+             newest file in {directory}."
         ))
     })?;
     if let Some(path) = report["replacedLayoutSavedAs"].as_str() {
@@ -231,11 +250,11 @@ pub fn run(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), CliE
         let question = "\nMay Mixyard use the microphone? Whatever records \"Mixyard stream-mic\" \
                         then hears it.";
         if ui.yes(question)? {
-            // Before the command, whose answer can get lost.
-            in_use +=
-                "\nThe microphone may still be allowed. To take it back: mixyard consent revoke ";
-            in_use += &quoted(node_name(device));
-            engine::permit_in(&config, Source, device).map_err(|e| e.and(&in_use))?;
+            let undo = format!(
+                "\nThe microphone may still be allowed. To take it back: mixyard consent revoke {}",
+                quoted(node_name(device))
+            );
+            permit(&config, Source, device, &mut in_use, undo)?;
         } else {
             let name = quoted(node_name(device));
             ui.say(&format!("Not used. Later: mixyard consent grant {name}"))?;
@@ -243,9 +262,9 @@ pub fn run(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), CliE
     }
     let phones = quoted(phones);
     if ui.yes("\nMay Mixyard play through the headphones? It starts very quietly.")? {
-        in_use +=
-            &format!("\nThe headphones may still play. To stop them: mixyard disarm {phones}");
-        engine::permit_in(&config, Target, headphones).map_err(|e| e.and(&in_use))?;
+        let undo =
+            format!("\nThe headphones may still play. To stop them: mixyard disarm {phones}");
+        permit(&config, Target, headphones, &mut in_use, undo)?;
         ui.say(
             "\nIn your sound settings, send a music player to \"Mixyard music\" and play \
              something.",
