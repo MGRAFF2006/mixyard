@@ -9,7 +9,7 @@ use crate::engine;
 use crate::offline::CliError;
 use mixyard::Config;
 use pipeweaver_ipc::commands::PhysicalDevice;
-use pipeweaver_shared::DeviceType::{self, Source, Target};
+use pipeweaver_shared::DeviceType::{Source, Target};
 use serde_json::json;
 use std::io::{BufRead, Write};
 
@@ -59,19 +59,31 @@ fn starter(microphone: Option<&str>, headphones: &str) -> Config {
     serde_json::from_value(config).expect("the starter profile is a config")
 }
 
-/// The devices to choose from: (`node.name`, what to show). A name two devices share stands for
-/// neither of them, so Mixyard does not attach such a device.
-fn choices(devices: &[PhysicalDevice]) -> Vec<(String, String)> {
+/// The devices to choose from. A name two devices share stands for neither of them, so Mixyard
+/// does not attach such a device.
+fn choices(devices: &[PhysicalDevice]) -> Vec<&PhysicalDevice> {
     let same = |name: &String| (devices.iter().filter(|d| d.name.as_ref() == Some(name))).count();
-    devices
-        .iter()
-        .filter(|device| device.is_usable)
-        .filter_map(|device| {
-            let name = device.name.as_ref()?;
-            let shown = device.description.as_ref().unwrap_or(name);
-            (same(name) == 1).then(|| (name.clone(), shown.clone()))
-        })
+    (devices.iter())
+        .filter(|d| d.is_usable && d.name.as_ref().is_some_and(|name| same(name) == 1))
         .collect()
+}
+
+fn node_name(device: &PhysicalDevice) -> &str {
+    device.name.as_deref().unwrap_or_default()
+}
+
+/// A device names itself: nothing in its name may act on the terminal.
+fn printable(text: &str) -> String {
+    text.replace(|c: char| c.is_control(), "?")
+}
+
+/// `name` as one word of a shell command.
+fn quoted(name: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "._:-".contains(c);
+    if name.chars().all(plain) && !name.starts_with('-') {
+        return name.into();
+    }
+    format!("-- '{}'", printable(name).replace('\'', "'\\''"))
 }
 
 struct Dialog<'a, R, W> {
@@ -84,43 +96,51 @@ impl<R: BufRead, W: Write> Dialog<'_, R, W> {
         writeln!(self.output, "{text}").map_err(CliError::io)
     }
 
-    /// The answer without spaces around it. The end of the input ends the setup.
-    fn ask(&mut self, question: &str) -> Result<String, CliError> {
+    /// The answer without spaces around it; nothing once the input has ended.
+    fn ask(&mut self, question: &str) -> Result<Option<String>, CliError> {
         write!(self.output, "{question} ")
             .and_then(|()| self.output.flush())
             .map_err(CliError::io)?;
-        let mut answer = String::new();
-        if self.input.read_line(&mut answer).map_err(CliError::io)? == 0 {
-            return Err(cancelled("the input ended"));
+        let mut answer = Vec::new();
+        let read = self.input.read_until(b'\n', &mut answer);
+        if read.map_err(CliError::io)? == 0 {
+            self.say("")?;
+            return Ok(None);
         }
-        Ok(answer.trim().to_string())
+        Ok(Some(String::from_utf8_lossy(&answer).trim().to_string()))
     }
 
     /// Only a clear yes is one.
     fn yes(&mut self, question: &str) -> Result<bool, CliError> {
         let answer = self.ask(&format!("{question} [y/N]"))?;
-        Ok(["y", "yes"].contains(&answer.to_lowercase().as_str()))
+        let answer = answer.unwrap_or_default().to_lowercase();
+        Ok(["y", "yes"].contains(&answer.as_str()))
     }
 
-    /// The `node.name` of the device chosen by its number; none for 0, if `optional`.
-    fn choose(
+    /// The device chosen by its number; none for 0, if `optional`.
+    fn choose<'d>(
         &mut self,
         title: &str,
-        devices: &[(String, String)],
+        devices: &[&'d PhysicalDevice],
         optional: bool,
-    ) -> Result<Option<String>, CliError> {
+    ) -> Result<Option<&'d PhysicalDevice>, CliError> {
         self.say(&format!("\n{title}"))?;
         if optional {
             self.say("  0  none")?;
         }
-        for (number, (name, shown)) in devices.iter().enumerate() {
+        for (number, device) in devices.iter().enumerate() {
+            let name = printable(node_name(device));
+            let shown = (device.description.as_deref()).map_or(name.clone(), printable);
             self.say(&format!("  {}  {shown}\n       {name}", number + 1))?;
         }
         loop {
-            match self.ask("Number:")?.parse::<usize>() {
+            let Some(answer) = self.ask("Number:")? else {
+                return Err(cancelled("no device was chosen, and nothing was changed"));
+            };
+            match answer.parse::<usize>() {
                 Ok(0) if optional => return Ok(None),
                 Ok(number) if (1..=devices.len()).contains(&number) => {
-                    return Ok(Some(devices[number - 1].0.clone()));
+                    return Ok(Some(devices[number - 1]));
                 }
                 _ => self.say("Please type one of the numbers above.")?,
             }
@@ -132,9 +152,11 @@ fn cancelled(why: &str) -> CliError {
     CliError::new("setup-cancelled", format!("Setup ended: {why}."), 3)
 }
 
-/// Allow the microphone or arm the output `name`, or take that back.
-fn permit(side: DeviceType, name: &str, on: bool) -> Result<(), CliError> {
-    engine::device_command(side, name, on, "setup", &mut std::io::sink())
+/// `mixyard apply --reviewed` with `config`.
+fn apply(config: &Config) -> Result<serde_json::Value, CliError> {
+    let mut report = Vec::new();
+    engine::apply_config(None, Some(config.clone()), false, true, &mut report)?;
+    serde_json::from_slice(&report).map_err(CliError::io)
 }
 
 pub fn run(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), CliError> {
@@ -147,8 +169,7 @@ pub fn run(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), CliE
     let mut ui = Dialog { input, output };
     ui.say(
         "This sets up two mixes: one for a call or a recording (your voice and music), and one \
-         for your\nheadphones (music only). Nothing is used before you say yes. Ctrl-C ends it at \
-         any time.",
+         for your\nheadphones (music only). Neither device is used before you say yes to it.",
     )?;
     if headphones.is_empty() {
         return Err(cancelled(
@@ -165,46 +186,61 @@ pub fn run(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), CliE
     let headphones = (ui.choose(title, &headphones, false)?).expect("a device was chosen");
 
     ui.say(
-        "\nThis replaces Mixyard's present mixes, inputs and outputs. If there are any the new \
-         setup does\nnot have, they are saved to a file first.",
+        "\nThis replaces Mixyard's present mixes, inputs, outputs and effects. They are saved to \
+         a file first.",
     )?;
     if !ui.yes("Set it up?")? {
         return Err(cancelled("nothing was changed"));
     }
     // A device may still be allowed from before: here it is used only after the questions below.
-    let microphone = microphone.as_deref();
-    if let Some(name) = microphone {
-        permit(Source, name, false)?;
+    let phones = node_name(headphones);
+    engine::device_command(Target, phones, false, "setup", &mut std::io::sink())?;
+    if let Some(device) = microphone {
+        engine::device_command(
+            Source,
+            node_name(device),
+            false,
+            "setup",
+            &mut std::io::sink(),
+        )?;
     }
-    permit(Target, &headphones, false)?;
-    let mut report = Vec::new();
-    let config = starter(microphone, &headphones);
-    engine::apply_config(None, Some(config), false, true, &mut report)?;
-    let report: serde_json::Value = serde_json::from_slice(&report).unwrap_or_default();
-    if let Some(path) = report["replacedLayoutSavedAs"].as_str() {
+    // Everything goes first. A strip that stayed would keep its effects, its own gain and its
+    // hold on the device's system volume, and the start would not be quiet.
+    let empty = json!({"schemaVersion": 2, "revision": 1,
+        "sources": [], "mixes": [], "sends": [], "outputs": []});
+    let before = apply(&serde_json::from_value(empty).expect("an empty config"))?;
+    if let Some(path) = before["replacedLayoutSavedAs"].as_str() {
         ui.say(&format!("The setup before is saved in {path}."))?;
     }
+    let config = starter(microphone.map(node_name), phones);
+    if apply(&config)?["matchesDesired"] != true {
+        return Err(cancelled(
+            "Mixyard could not set all of it up, and no device was allowed. `mixyard status` \
+             shows what is missing",
+        ));
+    }
 
-    if let Some(name) = microphone {
+    if let Some(device) = microphone {
         let question = "\nMay Mixyard use the microphone? Whatever records \"Mixyard stream-mic\" \
                         then hears it.";
         if ui.yes(question)? {
-            permit(Source, name, true)?;
+            engine::permit_in(&config, Source, device)?;
         } else {
+            let name = quoted(node_name(device));
             ui.say(&format!("Not used. Later: mixyard consent grant {name}"))?;
         }
     }
+    let phones = quoted(phones);
     if ui.yes("\nMay Mixyard play through the headphones? It starts very quietly.")? {
-        permit(Target, &headphones, true)?;
+        engine::permit_in(&config, Target, headphones)?;
         ui.say(
             "\nIn your sound settings, send a music player to \"Mixyard music\" and play \
              something.",
         )?;
         let mut db = START_DB;
-        loop {
-            let answer = ui.ask(&format!(
-                "Music at {db} dB: + louder, - quieter, Enter done:"
-            ))?;
+        while let Some(answer) = ui.ask(&format!(
+            "Music at {db} dB: + louder, - quieter, Enter done:"
+        ))? {
             db = match answer.as_str() {
                 "" => break,
                 "+" => (db + STEP_DB).min(0),
@@ -215,20 +251,21 @@ pub fn run(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), CliE
             engine::set(&level, &mut std::io::sink())?;
         }
     } else {
-        ui.say(&format!("Not used. Later: mixyard arm {headphones}"))?;
+        ui.say(&format!("Not used. Later: mixyard arm {phones}"))?;
     }
 
     ui.say(
         "\nDone. In a call or recording app, choose \"Mixyard stream-mic\" as the microphone.\n\
          Levels, mutes and more: http://127.0.0.1:6498\n\n\
-         After a restart Mixyard asks again before it uses your devices:\n  \
+         After a restart Mixyard waits until you allow your devices again:\n  \
          mixyard apply --reviewed",
     )?;
-    if let Some(name) = microphone {
+    if let Some(device) = microphone {
+        let name = quoted(node_name(device));
         ui.say(&format!("  mixyard consent grant {name}"))?;
     }
     ui.say(&format!(
-        "  mixyard arm {headphones}\nStop at once: mixyard stop"
+        "  mixyard arm {phones}\nStop at once: mixyard stop"
     ))
 }
 
@@ -267,22 +304,41 @@ mod tests {
             device("twin", true),
             device("broken", false),
         ];
-        assert_eq!(choices(&devices), [("one".into(), "The one".into())]);
+        let offered: Vec<_> = choices(&devices).into_iter().map(node_name).collect();
+        assert_eq!(offered, ["one"]);
+    }
+
+    #[test]
+    fn a_name_neither_acts_on_the_terminal_nor_on_the_shell() {
+        assert_eq!(printable("a\u{1b}[2Jb\n\u{9b}c"), "a?[2Jb??c");
+        assert_eq!(
+            quoted("alsa_input.usb-Mic_1-00.x"),
+            "alsa_input.usb-Mic_1-00.x"
+        );
+        assert_eq!(quoted("My mic's $(x)"), r"-- 'My mic'\''s $(x)'");
+        assert_eq!(quoted("-x"), "-- '-x'");
     }
 
     #[test]
     fn only_a_clear_yes_is_one_and_a_wrong_number_is_asked_again() {
         let mut output = Vec::new();
-        let mut input: &[u8] = b"\nn\nj\nyes please\n Y \nyes\n7\nx\n\n2\n0\n";
+        let mut input: &[u8] = b"\nn\nj\nyes please\n Y \nyes\n7\n\xff\n\n2\n0\n";
         let mut ui = Dialog {
             input: &mut input,
             output: &mut output,
         };
         let answers: Vec<bool> = (0..6).map(|_| ui.yes("?").unwrap()).collect();
         assert_eq!(answers, [false, false, false, false, true, true]);
-        let devices = [("a".to_string(), "A".to_string()), ("b".into(), "B".into())];
-        assert_eq!(ui.choose("", &devices, false).unwrap().unwrap(), "b");
-        assert_eq!(ui.choose("", &devices, true).unwrap(), None);
-        assert_eq!(ui.yes("?").unwrap_err().code, "setup-cancelled");
+        let (a, b) = (PhysicalDevice::default(), PhysicalDevice::default());
+        let devices = [&a, &b];
+        let chosen = ui.choose("", &devices, false).unwrap().unwrap();
+        assert!(std::ptr::eq(chosen, &b));
+        assert!(ui.choose("", &devices, true).unwrap().is_none());
+        // The input has ended.
+        assert!(!ui.yes("?").unwrap());
+        assert_eq!(
+            ui.choose("", &devices, true).unwrap_err().code,
+            "setup-cancelled"
+        );
     }
 }

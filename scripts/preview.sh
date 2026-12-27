@@ -486,7 +486,7 @@ cmd_install() {
     die "cannot write a service for $INSTALL_DIR: the path contains a quote, backslash, \$ or %" ;;
   esac
 
-  local bin next
+  local bin
   for bin in "${BINARIES[@]}"; do
     if [ -e "$INSTALL_DIR/$bin" ] || [ -L "$INSTALL_DIR/$bin" ]; then
       is_program "$INSTALL_DIR/$bin" ||
@@ -546,8 +546,7 @@ EOF
   [ $enable = 0 ] || say "It starts with your session."
   case ":$PATH:" in *":$INSTALL_DIR:"*) ;; *) say "Add $INSTALL_DIR to your PATH to run 'mixyard' directly." ;; esac
   say "Mixyard UI: $UI_URL"
-  case ":$PATH:" in *":$INSTALL_DIR:"*) next=mixyard ;; *) next=$INSTALL_DIR/mixyard ;; esac
-  say "Next, choose your microphone and headphones: $next setup"
+  printf 'Next, choose your microphone and headphones: %q setup\n' "$INSTALL_DIR/mixyard"
 }
 
 cmd_uninstall() {

@@ -854,6 +854,47 @@ fn find_device<'a>(
     })
 }
 
+/// Allow the microphone or arm the output `device`, or take that back.
+fn permission(side: DeviceType, device: &PhysicalDevice, on: bool) -> APICommand {
+    if side == DeviceType::Source {
+        APICommand::SetMicConsent(device.node_id, device.id, on)
+    } else {
+        APICommand::SetOutputArmed(device.node_id, device.id, on)
+    }
+}
+
+/// Allow or arm `device`, as it was listed when the user chose it, but only while the engine
+/// holds `config`: a yes to one setup is none to another.
+pub fn permit_in(
+    config: &Config,
+    side: DeviceType,
+    device: &PhysicalDevice,
+) -> Result<(), CliError> {
+    let desired = map(config)?;
+    let mut engine = Engine::connect().map_err(not_reachable)?;
+    for _ in 0..=MAX_REPLANS {
+        let status = engine.status().map_err(transport)?;
+        let plan = reconcile::plan(&desired, &status);
+        if !(plan.steps.is_empty() && plan.waiting.is_empty() && plan.blocked.is_empty()) {
+            return Err(rejected(
+                "Mixyard's setup or a device changed meanwhile, so this was not allowed".into(),
+            ));
+        }
+        let mut revision = status.audio.profile_revision;
+        match engine
+            .run_at(&mut revision, permission(side, device, true))
+            .map_err(transport)?
+        {
+            Ran::Done => return Ok(()),
+            Ran::Refused(message) => return Err(rejected(message)),
+            Ran::Outdated => {}
+        }
+    }
+    Err(rejected(
+        "Another program keeps changing Mixyard's setup".into(),
+    ))
+}
+
 pub fn device_command(
     side: DeviceType,
     device: &str,
@@ -870,11 +911,7 @@ pub fn device_command(
         _ => engine.status().map_err(transport)?,
     };
     let found = find_device(&status, side, device)?;
-    let command = if side == DeviceType::Source {
-        APICommand::SetMicConsent(found.node_id, found.id, on)
-    } else {
-        APICommand::SetOutputArmed(found.node_id, found.id, on)
-    };
+    let command = permission(side, found, on);
     if let Err(message) = engine.run(command).map_err(transport)? {
         return Err(rejected(message));
     }
