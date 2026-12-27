@@ -1,19 +1,25 @@
-/* rt-record NODE_NAME RATE OUT.wav: records its two inputs as Float32, for lib.sh.
+/* rt-record NODE_NAME RATE OUT.wav FRAMES_FILE: records its two inputs as Float32, for lib.sh.
  *
  * pw-record writes the file in the thread that also empties its few buffers. While a write waits for
  * a busy disk, it loses whole cycles without a word: the recording jumps, and a check blames Mixyard
  * (#222). Here PipeWire's data thread copies the samples into memory for a minute of audio, and the
- * main thread writes them out.
+ * main thread writes them out. A filter gets the graph's own samples: nothing converts them.
  *
- * It also follows the graph's clock: a cycle that ran without this program is printed as "missed
- * FRAMES at FRAME". Then the graph was too slow, which can be Mixyard's fault, so the check on the
- * recording must still fail. SIGINT ends it, with status 3 if any cycle was missed. */
+ * The recording starts with the first linked cycle and has a sample for each of the graph's from then
+ * on: silence where a port has no buffer. A cycle that ran without this program is printed as "missed
+ * FRAMES at FRAME". Then the graph was too slow, which can be Mixyard's fault, so lib.sh fails.
+ *
+ * FRAMES_FILE (in /dev/shm, so that it never waits for a disk) holds the number of frames recorded so
+ * far, as a 64-bit integer. SIGINT ends the recording; the status is 3 if a cycle was missed and 1
+ * after any other error. */
+#include <fcntl.h>
+#include <pipewire/filter.h>
 #include <pipewire/pipewire.h>
-#include <spa/param/audio/format-utils.h>
-#include <spa/utils/result.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #define CHANNELS 2
 #define SECONDS 60
@@ -21,83 +27,80 @@
 
 static struct {
 	struct pw_main_loop *loop;
-	struct pw_stream *stream;
-	struct spa_io_position *position;
+	void *ports[CHANNELS];
+	uint32_t rate;
 	FILE *out;
 	float *ring;
-	size_t size; /* frames */
-	_Atomic size_t written, read;
-	_Atomic int overrun;
-	uint64_t next; /* the clock position expected for the next cycle */
-	uint32_t driver;
+	size_t size;             /* of the ring, in frames */
+	_Atomic uint64_t *count; /* frames in the ring since the start; in FRAMES_FILE */
+	_Atomic uint64_t read;   /* of these, written to the file */
+	uint32_t driver;         /* the clock of the last cycle */
+	uint64_t next;           /* where it will be in the next one */
 	struct {
-		uint64_t frames;
-		size_t at;
+		uint64_t frames, at;
 	} gaps[GAPS];
-	_Atomic int gap_count;
+	_Atomic int gap_count, overrun, wrong_rate;
 } r;
 
-static void on_io_changed(void *data, uint32_t id, void *area, uint32_t size)
+static void die(const char *what)
 {
-	(void)data, (void)size;
-	if (id == SPA_IO_Position)
-		r.position = area;
+	perror(what);
+	exit(1);
 }
 
 /* On the data thread: no allocation, no lock, no system call. */
-static void on_process(void *data)
+static void on_process(void *data, struct spa_io_position *position)
 {
 	(void)data;
-	size_t at = atomic_load_explicit(&r.written, memory_order_relaxed);
-	struct spa_io_position *position = r.position;
-	if (position) {
-		struct spa_io_clock *clock = &position->clock;
-		if (r.next && clock->id == r.driver && clock->position > r.next) {
-			int n = atomic_load_explicit(&r.gap_count, memory_order_relaxed);
-			if (n < GAPS) {
-				r.gaps[n].frames = clock->position - r.next;
-				r.gaps[n].at = at;
-				atomic_store_explicit(&r.gap_count, n + 1, memory_order_release);
-			}
-		}
-		r.driver = clock->id;
-		r.next = clock->position + clock->duration;
+	struct spa_io_clock *clock = &position->clock;
+	uint64_t at = atomic_load_explicit(r.count, memory_order_relaxed);
+	uint64_t read = atomic_load_explicit(&r.read, memory_order_acquire);
+	uint32_t frames = clock->duration;
+	const float *in[CHANNELS];
+	int linked = 0;
+
+	for (int c = 0; c < CHANNELS; c++) {
+		in[c] = pw_filter_get_dsp_buffer(r.ports[c], frames);
+		linked |= in[c] != NULL;
 	}
-	struct pw_buffer *b;
-	while ((b = pw_stream_dequeue_buffer(r.stream)) != NULL) {
-		struct spa_data *d = &b->buffer->datas[0];
-		if (d->data) {
-			const float *in = SPA_PTROFF(d->data, d->chunk->offset, const float);
-			size_t frames = d->chunk->size / (sizeof(float) * CHANNELS);
-			size_t read = atomic_load_explicit(&r.read, memory_order_acquire);
-			if (at + frames - read > r.size) {
-				atomic_store(&r.overrun, 1);
-			} else {
-				size_t start = at % r.size, first = SPA_MIN(frames, r.size - start);
-				memcpy(r.ring + start * CHANNELS, in, first * CHANNELS * sizeof(float));
-				memcpy(r.ring, in + first * CHANNELS, (frames - first) * CHANNELS * sizeof(float));
-				at += frames;
-				atomic_store_explicit(&r.written, at, memory_order_release);
-			}
+	if (!linked && at == 0)
+		return;
+	if (clock->rate.denom != r.rate)
+		atomic_store(&r.wrong_rate, clock->rate.denom);
+	/* Another driver has a clock of its own, whose position says nothing about the last one's. */
+	if (at > 0 && clock->id == r.driver && clock->position > r.next) {
+		int n = atomic_load_explicit(&r.gap_count, memory_order_relaxed);
+		if (n < GAPS) {
+			r.gaps[n].frames = clock->position - r.next;
+			r.gaps[n].at = at;
+			atomic_store_explicit(&r.gap_count, n + 1, memory_order_release);
 		}
-		pw_stream_queue_buffer(r.stream, b);
 	}
+	r.driver = clock->id;
+	r.next = clock->position + frames;
+	if (at + frames - read > r.size) {
+		atomic_store(&r.overrun, 1);
+		return;
+	}
+	for (uint32_t i = 0; i < frames; i++)
+		for (int c = 0; c < CHANNELS; c++)
+			r.ring[(at + i) % r.size * CHANNELS + c] = in[c] ? in[c][i] : 0.0f;
+	atomic_store_explicit(r.count, at + frames, memory_order_release);
 }
 
 static void drain(void)
 {
-	size_t read = atomic_load_explicit(&r.read, memory_order_relaxed);
-	size_t written = atomic_load_explicit(&r.written, memory_order_acquire);
-	while (read < written) {
-		size_t start = read % r.size, frames = SPA_MIN(written - read, r.size - start);
-		if (fwrite(r.ring + start * CHANNELS, sizeof(float) * CHANNELS, frames, r.out) != frames) {
-			perror("rt-record: write");
-			exit(1);
-		}
+	uint64_t read = atomic_load_explicit(&r.read, memory_order_relaxed);
+	uint64_t count = atomic_load_explicit(r.count, memory_order_acquire);
+	while (read < count) {
+		size_t start = read % r.size, frames = SPA_MIN(count - read, r.size - start);
+		if (fwrite(r.ring + start * CHANNELS, sizeof(float) * CHANNELS, frames, r.out) != frames)
+			die("rt-record: write");
 		read += frames;
 		atomic_store_explicit(&r.read, read, memory_order_release);
 	}
-	fflush(r.out);
+	if (fflush(r.out) != 0)
+		die("rt-record: write");
 }
 
 static void on_timer(void *data, uint64_t expirations)
@@ -112,80 +115,102 @@ static void on_signal(void *data, int signal)
 	pw_main_loop_quit(r.loop);
 }
 
-static void on_state(void *data, enum pw_stream_state old, enum pw_stream_state state, const char *error)
+static void on_state(void *data, enum pw_filter_state old, enum pw_filter_state state, const char *error)
 {
 	(void)data, (void)old;
-	if (state == PW_STREAM_STATE_ERROR) {
+	if (state == PW_FILTER_STATE_ERROR) {
 		fprintf(stderr, "rt-record: %s\n", error);
 		exit(1);
 	}
 }
 
-static const struct pw_stream_events events = {
-	PW_VERSION_STREAM_EVENTS,
+static const struct pw_filter_events events = {
+	PW_VERSION_FILTER_EVENTS,
 	.state_changed = on_state,
-	.io_changed = on_io_changed,
 	.process = on_process,
 };
 
 int main(int argc, char *argv[])
 {
-	if (argc != 4 || atoi(argv[2]) <= 0) {
-		fprintf(stderr, "usage: rt-record NODE_NAME RATE OUT.wav\n");
+	if (argc != 5 || atoi(argv[2]) <= 0) {
+		fprintf(stderr, "usage: rt-record NODE_NAME RATE OUT.wav FRAMES_FILE\n");
 		return 2;
 	}
-	uint32_t rate = atoi(argv[2]);
-	pw_init(NULL, NULL);
-	r.size = (size_t)rate * SECONDS;
+	r.rate = atoi(argv[2]);
+	r.size = (size_t)r.rate * SECONDS;
 	r.ring = malloc(r.size * CHANNELS * sizeof(float));
-	r.out = fopen(argv[3], "wb");
-	if (!r.ring || !r.out) {
-		perror("rt-record");
-		return 1;
-	}
+	int fd = open(argv[4], O_RDWR | O_CREAT | O_TRUNC, 0600);
+	if (!r.ring || fd < 0 || ftruncate(fd, sizeof(*r.count)) != 0)
+		die("rt-record");
+	r.count = mmap(NULL, sizeof(*r.count), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (r.count == MAP_FAILED)
+		die("rt-record: mmap");
 	memset(r.ring, 0, r.size * CHANNELS * sizeof(float)); /* no page fault later on */
+	atomic_store(r.count, 0);
 
-	/* The sizes stay open, as pw-record leaves them; pwh.py reads to the end of the file. */
-	struct {
-		char riff[4]; uint32_t riff_size; char wave[4], fmt[4]; uint32_t fmt_size;
-		uint16_t format, channels; uint32_t rate, bytes_per_second; uint16_t align, bits;
-		char data[4]; uint32_t data_size;
-	} header = { "RIFF", 0xffffffff, "WAVE", "fmt ", 16, 3, CHANNELS, rate, rate * CHANNELS * 4,
-		CHANNELS * 4, 32, "data", 0xffffffff };
-	fwrite(&header, sizeof(header), 1, r.out);
-
+	pw_init(NULL, NULL);
 	r.loop = pw_main_loop_new(NULL);
 	struct pw_loop *loop = pw_main_loop_get_loop(r.loop);
 	pw_loop_add_signal(loop, SIGINT, on_signal, NULL);
 	pw_loop_add_signal(loop, SIGTERM, on_signal, NULL);
-	struct timespec every = { 0, 20 * 1000 * 1000 };
-	pw_loop_update_timer(loop, pw_loop_add_timer(loop, on_timer, NULL), &every, &every, false);
 
-	r.stream = pw_stream_new_simple(loop, argv[1],
+	/* client-rt.conf: PipeWire 1.0 to 1.2 give the data thread real-time priority only with it. */
+	struct pw_context *context = pw_context_new(loop,
+		pw_properties_new(PW_KEY_CONFIG_NAME, "client-rt.conf", NULL), 0);
+	struct pw_core *core = context ? pw_context_connect(context, NULL, 0) : NULL;
+	if (!core)
+		die("rt-record: PipeWire");
+	struct pw_filter *filter = pw_filter_new(core, argv[1],
 		pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Capture",
-			PW_KEY_NODE_NAME, argv[1], PW_KEY_NODE_AUTOCONNECT, "false", PW_KEY_TARGET_OBJECT, "0", NULL),
-		&events, NULL);
-	uint8_t buffer[1024];
-	struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
-	const struct spa_pod *params[] = { spa_format_audio_raw_build(&b, SPA_PARAM_EnumFormat,
-		&SPA_AUDIO_INFO_RAW_INIT(.format = SPA_AUDIO_FORMAT_F32, .channels = CHANNELS, .rate = rate,
-			.position = { SPA_AUDIO_CHANNEL_FL, SPA_AUDIO_CHANNEL_FR })) };
-	int res = pw_stream_connect(r.stream, PW_DIRECTION_INPUT, PW_ID_ANY,
-		PW_STREAM_FLAG_MAP_BUFFERS | PW_STREAM_FLAG_RT_PROCESS, params, 1);
+			PW_KEY_MEDIA_CLASS, "Stream/Input/Audio", PW_KEY_NODE_NAME, argv[1],
+			PW_KEY_NODE_AUTOCONNECT, "false", NULL));
+	struct spa_hook listener = { 0 };
+	pw_filter_add_listener(filter, &listener, &events, NULL);
+	static const char *const channels[CHANNELS] = { "FL", "FR" };
+	for (int c = 0; c < CHANNELS; c++) {
+		r.ports[c] = pw_filter_add_port(filter, PW_DIRECTION_INPUT, PW_FILTER_PORT_FLAG_MAP_BUFFERS, 0,
+			pw_properties_new(PW_KEY_FORMAT_DSP, "32 bit float mono audio",
+				PW_KEY_PORT_NAME, c == 0 ? "input_FL" : "input_FR",
+				PW_KEY_AUDIO_CHANNEL, channels[c], NULL), NULL, 0);
+		if (!r.ports[c])
+			die("rt-record: port");
+	}
+
+	/* The first linked cycle can come at any time from here on, so the file is open before. The sizes
+	 * in its header stay open, as pw-record leaves them; pwh.py reads to the end. */
+	r.out = fopen(argv[3], "wb");
+	struct {
+		char riff[4]; uint32_t riff_size; char wave[4], fmt[4]; uint32_t fmt_size;
+		uint16_t format, channels; uint32_t rate, bytes_per_second; uint16_t align, bits;
+		char data[4]; uint32_t data_size;
+	} header = { "RIFF", 0xffffffff, "WAVE", "fmt ", 16, 3, CHANNELS, r.rate, r.rate * CHANNELS * 4,
+		CHANNELS * 4, 32, "data", 0xffffffff };
+	if (!r.out || fwrite(&header, sizeof(header), 1, r.out) != 1)
+		die(argv[3]);
+
+	int res = pw_filter_connect(filter, PW_FILTER_FLAG_RT_PROCESS, NULL, 0);
 	if (res < 0) {
-		fprintf(stderr, "rt-record: %s\n", spa_strerror(res));
+		fprintf(stderr, "rt-record: cannot connect: %s\n", strerror(-res));
 		return 1;
 	}
+	struct timespec every = { 0, 20 * 1000 * 1000 };
+	pw_loop_update_timer(loop, pw_loop_add_timer(loop, on_timer, NULL), &every, &every, false);
 	pw_main_loop_run(r.loop);
-	pw_stream_destroy(r.stream);
+
+	pw_filter_destroy(filter); /* the data thread is done with all of this */
 	drain();
-	fclose(r.out);
-	int gaps = atomic_load(&r.gap_count);
-	for (int i = 0; i < gaps; i++)
-		printf("missed %lu at %zu\n", (unsigned long)r.gaps[i].frames, r.gaps[i].at);
+	if (fclose(r.out) != 0)
+		die("rt-record: close");
 	if (atomic_load(&r.overrun)) {
 		fprintf(stderr, "rt-record: the file could not be written for %d s\n", SECONDS);
 		return 1;
 	}
+	if (atomic_load(&r.wrong_rate)) {
+		fprintf(stderr, "rt-record: the graph ran at %d Hz\n", atomic_load(&r.wrong_rate));
+		return 1;
+	}
+	int gaps = atomic_load(&r.gap_count);
+	for (int i = 0; i < gaps; i++)
+		printf("missed %lu at %lu\n", (unsigned long)r.gaps[i].frames, (unsigned long)r.gaps[i].at);
 	return gaps ? 3 : 0;
 }

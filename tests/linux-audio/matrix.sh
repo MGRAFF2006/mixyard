@@ -66,18 +66,18 @@ m_record_mixes() {
 # m_record_mixes_while LABEL COMMAND MIX...: like m_record_mixes, running COMMAND
 # one second into the captures.
 m_record_mixes_while() {
-  local label=$1 action=$2 mix pids=() wavs=() i
+  local label=$1 action=$2 mix pids=() wavs=() counts=() i
   shift 2
   for mix in "$@"; do
     record_start "mixyard_$mix" "$CASE_OUT/$label-$mix.wav" --monitor
-    pids+=("$REC_PID") wavs+=("$REC_WAV")
+    pids+=("$REC_PID") wavs+=("$REC_WAV") counts+=("$REC_FRAMES")
   done
   if [ "$action" != : ]; then
     sleep 1
     eval "$action"
   fi
   for i in "${!pids[@]}"; do
-    REC_PID=${pids[$i]} REC_WAV=${wavs[$i]}
+    REC_PID=${pids[$i]} REC_WAV=${wavs[$i]} REC_FRAMES=${counts[$i]}
     record_stop "$CAPTURE_FRAMES"
   done
 }
@@ -129,38 +129,38 @@ m_restart_players() {
 }
 
 # m_send_mute: Alpha is the only send in Solo; mute it mid-capture. The
-# recorder is linked before the 1.5 s wait, so the tone must be at full level
-# for 800 ms before the fade. The rest of the wait covers the capture's start
-# (a quantum or more of silence). The capture's size just before the command
-# anchors the fade: it may not start before that frame.
+# mute comes 1.5 s into the capture, so the tone must be at full level for 800 ms
+# before the fade. The rest covers the capture's start (a quantum or more of
+# silence). The frames recorded just before the command anchor the fade: it may
+# not start before that frame.
 m_send_mute() {
-  local bytes
+  local at
   cli mix set-send-mute Alpha Solo false
   sleep 0.5
   record_start mixyard_solo "$CASE_OUT/send-mute.wav" --monitor
-  sleep 1.5
-  bytes=$(stat -c %s "$REC_WAV")
+  record_reach $((RATE * 3 / 2)) || fail "the recorder of $REC_WAV stands still"
+  at=$(record_count)
   cli mix set-send-mute Alpha Solo true
   record_stop "$CAPTURE_FRAMES"
   pwh_ok "click-send-mute" click --captured "$CASE_OUT/send-mute.wav" --freq "$M_FREQ_alpha" \
     --amplitude "$AMP" --ramp-ms 10 --max-ratio 2 --min-zero-frames "$RATE" --min-full-ms 800 \
-    --command-bytes "$bytes" --command-max-ms 200
+    --command-frame "$at" --command-max-ms 200
 }
 
 # m_send_remove: Alpha is the only send in Solo; remove the send mid-capture,
 # then add it back.
 m_send_remove() {
-  local bytes
+  local at
   record_start mixyard_solo "$CASE_OUT/send-remove.wav" --monitor
-  sleep 1.5
-  bytes=$(stat -c %s "$REC_WAV")
+  record_reach $((RATE * 3 / 2)) || fail "the recorder of $REC_WAV stands still"
+  at=$(record_count)
   cli mix remove-send Alpha Solo
   record_stop "$CAPTURE_FRAMES"
   cli mix add-send Alpha Solo 0
   sleep 0.5
   pwh_ok "click-send-remove" click --captured "$CASE_OUT/send-remove.wav" --freq "$M_FREQ_alpha" \
     --amplitude "$AMP" --ramp-ms 10 --max-ratio 2 --min-zero-frames "$RATE" --min-full-ms 800 \
-    --command-bytes "$bytes" --command-max-ms 200
+    --command-frame "$at" --command-max-ms 200
 }
 
 # m_live_add: while Mon records, add a source with a send into Mon and a target
@@ -225,9 +225,7 @@ m_loss() {
 m_lag() {
   local chan=$1 name=harness.rec.lag-$1 wav=$CASE_OUT/lag-$1.wav
   REC_WAV=$wav
-  "$RT_RECORD" "$name" "$MIXYARD_PW_RATE" "$wav" > "${wav%.wav}.rec.log" 2>&1 &
-  REC_PID=$!
-  wait_node "$name" > /dev/null || fail "recorder $name did not appear"
+  record_run "$name" "${wav%.wav}.rec.log"
   pwh link mixyard_ramp "$name" --monitor --src-port "monitor_$chan" --dst-port input_FL \
     > "$CASE_OUT/lag-link-source-$chan.json" ||
     { kill "$REC_PID"; fail "linking Ramp to $name: $(cat "$CASE_OUT/lag-link-source-$chan.json")"; }
@@ -383,17 +381,17 @@ matrix_cases() {
   expect_fail "click detects a fade before the command's capture frame" \
     pwh_quiet negative-click-anchor click --captured "$CASE_OUT/before-command.wav" --freq "$M_FREQ_alpha" \
     --amplitude "$AMP" --min-zero-frames "$RATE" --min-full-ms 800 \
-    --command-bytes $((56 + RATE * 12 / 10 * 8))
+    --command-frame $((RATE * 12 / 10))
   # A fade 300 ms after the command's capture frame: only the upper bound catches it.
   pwh tone "$CASE_OUT/late-fade.wav" --tone "$M_FREQ_alpha=$AMP" --seconds 3 --rate "$RATE" \
     --cut-frame $((RATE * 15 / 10)) --fade-ms 10 > /dev/null
   pwh_ok late-fade-plain click --captured "$CASE_OUT/late-fade.wav" --freq "$M_FREQ_alpha" \
-    --amplitude "$AMP" --min-zero-frames "$RATE" --min-full-ms 800 --command-bytes $((56 + RATE * 12 / 10 * 8)) ||
+    --amplitude "$AMP" --min-zero-frames "$RATE" --min-full-ms 800 --command-frame $((RATE * 12 / 10)) ||
     fail "the late fade must pass with only the lower bound (control)"
   expect_fail "click detects a fade 300 ms after the command's capture frame" \
     pwh_quiet negative-click-late click --captured "$CASE_OUT/late-fade.wav" --freq "$M_FREQ_alpha" \
     --amplitude "$AMP" --min-zero-frames "$RATE" --min-full-ms 800 \
-    --command-bytes $((56 + RATE * 12 / 10 * 8)) --command-max-ms 200
+    --command-frame $((RATE * 12 / 10)) --command-max-ms 200
   pwh tone "$CASE_OUT/mono-fade.wav" --tone "$M_FREQ_alpha=$AMP" --seconds 3 --rate "$RATE" \
     --cut-frame $((RATE * 13 / 10)) --fade-ms 10 --channels 1 > /dev/null
   expect_fail "click detects a mono capture" \
