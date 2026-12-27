@@ -72,10 +72,11 @@ signals with a one-quantum delay, silent channels and a gap.
 Any deviation fails the run, including a dropout. There are no automatic
 retries. Captures are made by `rt-record.c`, not `pw-record`, which loses whole
 cycles without a word while the disk is busy (#222): it copies the samples on
-PipeWire's data thread, and a file that cannot be written for up to a minute
-costs nothing (checked at the start of each run). If the graph itself runs a
+PipeWire's data thread, and a thread of its own writes the file, which may take
+up to a minute (each run checks two seconds at its start). If the graph itself runs a
 cycle without the recorder, the run fails with "missed FRAMES at FRAME", also
-where the check would not have noticed: Mixyard may be what was too slow. The suite waits
+where the check would not have noticed: Mixyard may be what was too slow. (Not
+between two drivers of the graph, whose clocks are unrelated.) The suite waits
 for the disk (`sync`) before it starts. A failed level check
 writes what was measured to the log and the job summary, and CI keeps the
 captures.

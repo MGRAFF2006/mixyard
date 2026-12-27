@@ -372,7 +372,7 @@ matrix_cases() {
     pwh_quiet negative-click-early click --captured "$CASE_OUT/early-fade.wav" --freq "$M_FREQ_alpha" \
     --amplitude "$AMP" --min-zero-frames "$RATE" --min-full-ms 800
   # A fade with a full 800 ms before it, but 200 ms before the command: only
-  # the command anchor (here at 1.2 s past the 56-byte header) catches it.
+  # the command anchor (here at 1.2 s) catches it.
   pwh tone "$CASE_OUT/before-command.wav" --tone "$M_FREQ_alpha=$AMP" --seconds 3 --rate "$RATE" \
     --cut-frame "$RATE" --fade-ms 10 > /dev/null
   pwh_ok before-command-plain click --captured "$CASE_OUT/before-command.wav" --freq "$M_FREQ_alpha" \

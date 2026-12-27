@@ -69,6 +69,7 @@ cleanup() {
   local rc=$?
   [ -n "$DAEMON_PID" ] && kill -9 "$DAEMON_PID" 2> /dev/null || true
   jobs -p | xargs -r kill 2> /dev/null || true
+  [ -z "${REC_SHM:-}" ] || rm -rf "$REC_SHM"
   [ -n "${SESSION_DIR:-}" ] && { session_collect; session_stop; }
   if [ $rc = 0 ]; then note "PASS: all cases"; else note "FAILED (rc=$rc); artifacts in $CASE_OUT"; fi
 }

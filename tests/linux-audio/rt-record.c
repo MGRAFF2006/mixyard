@@ -2,12 +2,14 @@
  *
  * pw-record writes the file in the thread that also empties its few buffers. While a write waits for
  * a busy disk, it loses whole cycles without a word: the recording jumps, and a check blames Mixyard
- * (#222). Here PipeWire's data thread copies the samples into memory for a minute of audio, and the
- * main thread writes them out. A filter gets the graph's own samples: nothing converts them.
+ * (#222). Here PipeWire's data thread copies the samples into memory for a minute of audio, and a
+ * thread that does nothing else writes them out. A filter gets the graph's own samples: nothing converts them.
  *
  * The recording starts with the first linked cycle and has a sample for each of the graph's from then
  * on: silence where a port has no buffer. A cycle that ran without this program is printed as "missed
- * FRAMES at FRAME". Then the graph was too slow, which can be Mixyard's fault, so lib.sh fails.
+ * FRAMES at FRAME". Then the graph was too slow, which can be Mixyard's fault, so lib.sh fails. When
+ * the graph gets another driver, its clock is another one too: what is lost in between, if anything,
+ * is not known, and "driver changed at FRAME" is printed.
  *
  * FRAMES_FILE (in /dev/shm, so that it never waits for a disk) holds the number of frames recorded so
  * far, as a 64-bit integer. SIGINT ends the recording; the status is 3 if a cycle was missed and 1
@@ -15,6 +17,7 @@
 #include <fcntl.h>
 #include <pipewire/filter.h>
 #include <pipewire/pipewire.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -39,7 +42,8 @@ static struct {
 	struct {
 		uint64_t frames, at;
 	} gaps[GAPS];
-	_Atomic int gap_count, overrun, wrong_rate;
+	_Atomic int gap_count, overrun, wrong_rate, done;
+	_Atomic uint64_t driver_changed; /* the frame of the last change */
 } r;
 
 static void die(const char *what)
@@ -48,11 +52,24 @@ static void die(const char *what)
 	exit(1);
 }
 
+static void missed(uint64_t frames, uint64_t at)
+{
+	int n = atomic_load_explicit(&r.gap_count, memory_order_relaxed);
+	if (n < GAPS) {
+		r.gaps[n].frames = frames;
+		r.gaps[n].at = at;
+		atomic_store_explicit(&r.gap_count, n + 1, memory_order_release);
+	}
+}
+
 /* On the data thread: no allocation, no lock, no system call. */
 static void on_process(void *data, struct spa_io_position *position)
 {
 	(void)data;
-	struct spa_io_clock *clock = &position->clock;
+	/* Read once: if this thread is held up, the driver goes on writing it. */
+	const volatile struct spa_io_clock *clock = &position->clock;
+	uint64_t now = clock->position;
+	uint32_t driver = clock->id, rate = clock->rate.denom;
 	uint64_t at = atomic_load_explicit(r.count, memory_order_relaxed);
 	uint64_t read = atomic_load_explicit(&r.read, memory_order_acquire);
 	uint32_t frames = clock->duration;
@@ -65,19 +82,14 @@ static void on_process(void *data, struct spa_io_position *position)
 	}
 	if (!linked && at == 0)
 		return;
-	if (clock->rate.denom != r.rate)
-		atomic_store(&r.wrong_rate, clock->rate.denom);
-	/* Another driver has a clock of its own, whose position says nothing about the last one's. */
-	if (at > 0 && clock->id == r.driver && clock->position > r.next) {
-		int n = atomic_load_explicit(&r.gap_count, memory_order_relaxed);
-		if (n < GAPS) {
-			r.gaps[n].frames = clock->position - r.next;
-			r.gaps[n].at = at;
-			atomic_store_explicit(&r.gap_count, n + 1, memory_order_release);
-		}
-	}
-	r.driver = clock->id;
-	r.next = clock->position + frames;
+	if (rate != r.rate)
+		atomic_store(&r.wrong_rate, rate);
+	if (at > 0 && driver != r.driver)
+		atomic_store(&r.driver_changed, at);
+	else if (at > 0 && now > r.next)
+		missed(now - r.next, at);
+	r.driver = driver;
+	r.next = now + frames;
 	if (at + frames - read > r.size) {
 		atomic_store(&r.overrun, 1);
 		return;
@@ -85,6 +97,9 @@ static void on_process(void *data, struct spa_io_position *position)
 	for (uint32_t i = 0; i < frames; i++)
 		for (int c = 0; c < CHANNELS; c++)
 			r.ring[(at + i) % r.size * CHANNELS + c] = in[c] ? in[c][i] : 0.0f;
+	/* The next cycle began while this one was copied: its samples may be mixed in. */
+	if (clock->id == driver && clock->position != now)
+		missed(clock->position - now, at);
 	atomic_store_explicit(r.count, at + frames, memory_order_release);
 }
 
@@ -103,10 +118,18 @@ static void drain(void)
 		die("rt-record: write");
 }
 
-static void on_timer(void *data, uint64_t expirations)
+/* Not on the main thread: that answers PipeWire (the buffers of a port linked later, say), and must
+ * not wait for the disk either. */
+static void *write_out(void *data)
 {
-	(void)data, (void)expirations;
+	(void)data;
+	const struct timespec pause = { 0, 20 * 1000 * 1000 };
+	while (!atomic_load(&r.done)) {
+		drain();
+		nanosleep(&pause, NULL);
+	}
 	drain();
+	return NULL;
 }
 
 static void on_signal(void *data, int signal)
@@ -193,12 +216,16 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "rt-record: cannot connect: %s\n", strerror(-res));
 		return 1;
 	}
-	struct timespec every = { 0, 20 * 1000 * 1000 };
-	pw_loop_update_timer(loop, pw_loop_add_timer(loop, on_timer, NULL), &every, &every, false);
+	pthread_t writer;
+	if (pthread_create(&writer, NULL, write_out, NULL) != 0) {
+		fprintf(stderr, "rt-record: no thread to write the file\n");
+		return 1;
+	}
 	pw_main_loop_run(r.loop);
 
 	pw_filter_destroy(filter); /* the data thread is done with all of this */
-	drain();
+	atomic_store(&r.done, 1);
+	pthread_join(writer, NULL);
 	if (fclose(r.out) != 0)
 		die("rt-record: close");
 	if (atomic_load(&r.overrun)) {
@@ -209,6 +236,8 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "rt-record: the graph ran at %d Hz\n", atomic_load(&r.wrong_rate));
 		return 1;
 	}
+	if (atomic_load(&r.driver_changed))
+		printf("driver changed at %lu\n", (unsigned long)atomic_load(&r.driver_changed));
 	int gaps = atomic_load(&r.gap_count);
 	for (int i = 0; i < gaps; i++)
 		printf("missed %lu at %lu\n", (unsigned long)r.gaps[i].frames, (unsigned long)r.gaps[i].at);

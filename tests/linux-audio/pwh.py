@@ -62,9 +62,8 @@ def write_wav(path, samples, rate, channels=2):
         f.write(b"RIFF" + struct.pack("<I", len(body)) + body)
 
 
-def read_wav(path, offset=False):
-    """Returns (rate, channels, samples as array('f'), interleaved), and with
-    offset=True also the data chunk's byte offset."""
+def read_wav(path):
+    """Returns (rate, channels, samples as array('f'), interleaved)."""
     with open(path, "rb") as f:
         raw = f.read()
     if raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
@@ -93,7 +92,7 @@ def read_wav(path, offset=False):
     samples.frombytes(data[:usable])
     if sys.byteorder != "little":
         samples.byteswap()
-    return (rate, channels, samples, body) if offset else (rate, channels, samples)
+    return rate, channels, samples
 
 
 def f32(x):

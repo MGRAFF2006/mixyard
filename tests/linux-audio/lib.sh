@@ -108,17 +108,19 @@ play_into() {
   pwh link "$name" "$1" > "$CASE_OUT/$name.link.json" || fail "linking $name -> $1: $(cat "$CASE_OUT/$name.link.json")"
 }
 
-# rt_record_build DIR: compiles the recorder into DIR. Sets RT_RECORD.
+# rt_record_build DIR: compiles the recorder into DIR. Sets RT_RECORD, and REC_SHM, the directory of
+# the recorders' frame counters (run.sh removes it).
 rt_record_build() {
+  REC_SHM=$(mktemp -d /dev/shm/mixyard-suite.XXXXXX) || return 1
   RT_RECORD=$1/rt-record
   # shellcheck disable=SC2046
-  cc -O2 -Wall -Werror -o "$RT_RECORD" "$MIXYARD_HARNESS/rt-record.c" $(pkg-config --cflags --libs libpipewire-0.3)
+  cc -O2 -Wall -Werror -o "$RT_RECORD" "$MIXYARD_HARNESS/rt-record.c" $(pkg-config --cflags --libs libpipewire-0.3) -lpthread
 }
 
 # rt_record_selftest: the recorder loses nothing while its file cannot be written for two seconds,
 # and it says so when the graph ran without it.
 rt_record_selftest() {
-  local pipe=$SESSION_DIR/slow-disk go=$SESSION_DIR/slow-disk-go reader rc=0
+  local pipe=$SESSION_DIR/slow-disk go=$SESSION_DIR/slow-disk-go reader rc=0 at
   mkfifo "$pipe"
   # It opens the pipe, but reads nothing before the file `go` is there.
   (exec < "$pipe"; until [ -e "$go" ]; do sleep 0.1; done; exec cat) > "$CASE_OUT/recorder-slow.wav" &
@@ -128,7 +130,6 @@ rt_record_selftest() {
   touch "$go"
   record_reach $((3 * MIXYARD_PW_RATE)) || return 1
   kill -INT "$REC_PID" && wait "$REC_PID" && wait "$reader" || return 1
-  rm -f "$REC_FRAMES"
   pwh gen "$CASE_OUT/recorder-expected.wav" --signal mic --seconds 6 --rate "$MIXYARD_PW_RATE" > /dev/null
   pwh_ok recorder-slow compare --expected "$CASE_OUT/recorder-expected.wav" \
     --captured "$CASE_OUT/recorder-slow.wav" --from-frame 4096 --max-offset 32768 \
@@ -136,10 +137,10 @@ rt_record_selftest() {
 
   record_start ci_hw_source "$CASE_OUT/recorder-stopped.wav"
   record_reach $((MIXYARD_PW_RATE / 2)) && kill -STOP "$REC_PID" || return 1
+  at=$(record_count)
   sleep 0.5
-  kill -CONT "$REC_PID" && record_reach "$MIXYARD_PW_RATE" && kill -INT "$REC_PID" || return 1
+  kill -CONT "$REC_PID" && record_reach $((at + MIXYARD_PW_RATE / 4)) && kill -INT "$REC_PID" || return 1
   wait "$REC_PID" || rc=$?
-  rm -f "$REC_FRAMES"
   [ "$rc" = 3 ] && grep -q '^missed [0-9]* at [0-9]*$' "$CASE_OUT/recorder-stopped.rec.log"
 }
 
@@ -156,7 +157,7 @@ record_start() {
 
 # record_run NAME LOG: starts a recorder into REC_WAV that is linked to nothing yet.
 record_run() {
-  REC_FRAMES=/dev/shm/$1.frames
+  REC_FRAMES=$REC_SHM/$1
   "$RT_RECORD" "$1" "$MIXYARD_PW_RATE" "$REC_WAV" "$REC_FRAMES" > "$2" 2>&1 &
   REC_PID=$!
   wait_node "$1" > /dev/null || fail "recorder $1 did not appear: $(cat "$2")"
@@ -165,11 +166,13 @@ record_run() {
 # record_count: the frames recorded so far, up to the graph's last cycle.
 record_count() { od -An -N8 -tu8 "$REC_FRAMES" | tr -d ' '; }
 
-# record_reach FRAMES: waits (at most 60 s) until that many are recorded.
+# record_reach FRAMES: waits (at most 60 s) until that many are recorded. Fails at once if the
+# recorder has ended.
 record_reach() {
   local i
   for i in $(seq 1200); do
-    [ "$(record_count)" -ge "$1" ] && return
+    [ "$(record_count)" -ge "$1" ] && return 0
+    kill -0 "$REC_PID" 2> /dev/null || return 1
     sleep 0.05
   done
   return 1
@@ -180,10 +183,10 @@ record_reach() {
 # where the check on the capture would not notice (silence, say).
 record_stop() {
   local frames=$1 rc=0
-  record_reach "$frames" || fail "recording $REC_WAV is shorter than $frames frames"
+  record_reach "$frames" ||
+    fail "$REC_WAV has $(record_count) frames, not $frames: $(tr '\n' ';' < "${REC_WAV%.wav}.rec.log")"
   kill -INT "$REC_PID"
   wait "$REC_PID" || rc=$?
-  rm -f "$REC_FRAMES"
   [ "$rc" = 0 ] || fail "the recorder of $REC_WAV ended with status $rc: $(tr '\n' ';' < "${REC_WAV%.wav}.rec.log")"
   [ "$(stat -c %s "$REC_WAV")" -ge $((frames * 8)) ] || fail "$REC_WAV is shorter than $frames frames"
 }
