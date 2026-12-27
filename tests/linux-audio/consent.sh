@@ -188,7 +188,7 @@ c_misdirected() {
   # Only what the daemon logs from here on counts.
   from=$(($(wc -l < "$DAEMON_LOG") + 1))
   record_start ci_hw_victim "$CASE_OUT/$label.wav" --monitor
-  record_reach "$RATE" || fail "the recorder of $REC_WAV stands still"
+  record_wait "$RATE"
   C_T0=$(date +%s%3N)
   # The destroyed link fails the arming, so the command reports an error (checked below).
   "$BIN/mixyard-client" arm ci_hw_decoy > "$CASE_OUT/$label-arm.log" 2>&1 || true
@@ -243,7 +243,7 @@ consent_cases() {
 
   # Revoke while recording: exact zeros from the deadline on.
   record_start mixyard_ctap "$CASE_OUT/c-revoke.wav" --monitor
-  record_reach "$RATE" || fail "the recorder of $REC_WAV stands still"
+  record_wait "$RATE"
   local at
   at=$(record_count)
   C_T0=$(date +%s%3N)
@@ -344,7 +344,7 @@ consent_cases() {
   check "status: ci_hw_sink is armed" c_device_flag Target ci_hw_sink armed true
 
   record_start ci_hw_sink "$CASE_OUT/a-disarm.wav" --monitor
-  record_reach "$RATE" || fail "the recorder of $REC_WAV stands still"
+  record_wait "$RATE"
   at=$(record_count)
   C_T0=$(date +%s%3N)
   cli disarm ci_hw_sink

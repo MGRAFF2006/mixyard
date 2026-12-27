@@ -98,6 +98,7 @@ static void on_process(void *data, struct spa_io_position *position)
 		for (int c = 0; c < CHANNELS; c++)
 			r.ring[(at + i) % r.size * CHANNELS + c] = in[c] ? in[c][i] : 0.0f;
 	/* The next cycle began while this one was copied: its samples may be mixed in. */
+	atomic_thread_fence(memory_order_acquire);
 	if (clock->id == driver && clock->position != now)
 		missed(clock->position - now, at);
 	atomic_store_explicit(r.count, at + frames, memory_order_release);

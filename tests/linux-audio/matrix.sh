@@ -138,7 +138,7 @@ m_send_mute() {
   cli mix set-send-mute Alpha Solo false
   sleep 0.5
   record_start mixyard_solo "$CASE_OUT/send-mute.wav" --monitor
-  record_reach $((RATE * 3 / 2)) || fail "the recorder of $REC_WAV stands still"
+  record_wait $((RATE * 3 / 2))
   at=$(record_count)
   cli mix set-send-mute Alpha Solo true
   record_stop "$CAPTURE_FRAMES"
@@ -152,7 +152,7 @@ m_send_mute() {
 m_send_remove() {
   local at
   record_start mixyard_solo "$CASE_OUT/send-remove.wav" --monitor
-  record_reach $((RATE * 3 / 2)) || fail "the recorder of $REC_WAV stands still"
+  record_wait $((RATE * 3 / 2))
   at=$(record_count)
   cli mix remove-send Alpha Solo
   record_stop "$CAPTURE_FRAMES"
