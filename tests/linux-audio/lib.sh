@@ -21,7 +21,7 @@ check() {
 
 # level_check DESCRIPTION CMD...: a check on captured audio. CMD adds each
 # levels result it writes to LEVELS_JSON. Any deviation fails, including a
-# dropout; a flaky hosted run is rerun by hand (GitHub records the rerun). On
+# dropout. On
 # failure the measured errors go to the log and, in CI, to the job summary.
 LEVELS_JSON=()
 level_check() {
@@ -108,31 +108,87 @@ play_into() {
   pwh link "$name" "$1" > "$CASE_OUT/$name.link.json" || fail "linking $name -> $1: $(cat "$CASE_OUT/$name.link.json")"
 }
 
-# record_start NODE OUT_WAV [--monitor]: records NODE's outputs (a sink's
-# monitor with --monitor) as Float32 stereo in the background. Sets REC_PID, REC_WAV.
+# rt_record_build DIR: compiles the recorder into DIR. Sets RT_RECORD, and REC_SHM, the directory of
+# the recorders' frame counters (run.sh removes it).
+rt_record_build() {
+  REC_SHM=$(mktemp -d /dev/shm/mixyard-suite.XXXXXX) || return 1
+  RT_RECORD=$1/rt-record
+  # shellcheck disable=SC2046
+  cc -O2 -Wall -Werror -o "$RT_RECORD" "$MIXYARD_HARNESS/rt-record.c" $(pkg-config --cflags --libs libpipewire-0.3) -lpthread
+}
+
+# rt_record_selftest: the recorder loses nothing while its file cannot be written for two seconds,
+# and it says so when the graph ran without it.
+rt_record_selftest() {
+  local pipe=$SESSION_DIR/slow-disk go=$SESSION_DIR/slow-disk-go reader rc=0 at
+  mkfifo "$pipe"
+  # It opens the pipe, but reads nothing before the file `go` is there.
+  (exec < "$pipe"; until [ -e "$go" ]; do sleep 0.1; done; exec cat) > "$CASE_OUT/recorder-slow.wav" &
+  reader=$!
+  record_start ci_hw_source "$pipe" "" "$CASE_OUT/recorder-slow.rec.log"
+  record_reach $((2 * MIXYARD_PW_RATE)) || return 1
+  touch "$go"
+  record_reach $((3 * MIXYARD_PW_RATE)) || return 1
+  kill -INT "$REC_PID" && wait "$REC_PID" && wait "$reader" || return 1
+  pwh gen "$CASE_OUT/recorder-expected.wav" --signal mic --seconds 6 --rate "$MIXYARD_PW_RATE" > /dev/null
+  pwh_ok recorder-slow compare --expected "$CASE_OUT/recorder-expected.wav" \
+    --captured "$CASE_OUT/recorder-slow.wav" --from-frame 4096 --max-offset 32768 \
+    --min-frames $((3 * MIXYARD_PW_RATE - 4096)) || return 1
+
+  record_start ci_hw_source "$CASE_OUT/recorder-stopped.wav"
+  record_reach $((MIXYARD_PW_RATE / 2)) && kill -STOP "$REC_PID" || return 1
+  at=$(record_count)
+  sleep 0.5
+  kill -CONT "$REC_PID" && record_reach $((at + MIXYARD_PW_RATE / 4)) && kill -INT "$REC_PID" || return 1
+  wait "$REC_PID" || rc=$?
+  [ "$rc" = 3 ] && grep -q '^missed [0-9]* at [0-9]*$' "$CASE_OUT/recorder-stopped.rec.log"
+}
+
+# record_start NODE OUT_WAV [--monitor [LOG]]: records NODE's outputs (a sink's
+# monitor with --monitor) as Float32 stereo in the background. Sets REC_PID,
+# REC_WAV and REC_FRAMES. The recorder's messages go to OUT.rec.log.
 record_start() {
   local node=$1 monitor=${3:-} name=harness.rec.$RANDOM
   REC_WAV=$2
-  pw-record --target 0 -P "{ node.name=$name node.autoconnect=false }" --format f32 \
-    --rate "$MIXYARD_PW_RATE" --channels 2 "$REC_WAV" > "$CASE_OUT/$name.log" 2>&1 &
-  REC_PID=$!
-  wait_node "$name" > /dev/null || fail "recorder $name did not appear"
+  record_run "$name" "${4:-${REC_WAV%.wav}.rec.log}"
   pwh link "$node" "$name" $monitor > "$CASE_OUT/$name.link.json" ||
     { kill "$REC_PID"; fail "linking $node -> $name: $(cat "$CASE_OUT/$name.link.json")"; }
 }
 
-# record_stop FRAMES: waits (at most 60 s) until at least FRAMES frames are on
-# disk, then stops the recorder started by record_start.
-record_stop() {
-  local frames=$1 i
-  # 4096 bytes of slack covers the WAV header.
-  for i in $(seq 600); do
-    [ "$(stat -c %s "$REC_WAV" 2> /dev/null || echo 0)" -ge $((frames * 8 + 4096)) ] && break
-    sleep 0.1
+# record_run NAME LOG: starts a recorder into REC_WAV that is linked to nothing yet.
+record_run() {
+  REC_FRAMES=$REC_SHM/$1
+  "$RT_RECORD" "$1" "$MIXYARD_PW_RATE" "$REC_WAV" "$REC_FRAMES" > "$2" 2>&1 &
+  REC_PID=$!
+  wait_node "$1" > /dev/null || fail "recorder $1 did not appear: $(cat "$2")"
+}
+
+# record_count: the frames recorded so far, up to the graph's last cycle.
+record_count() { od -An -N8 -tu8 "$REC_FRAMES" | tr -d ' '; }
+
+# record_reach FRAMES: waits (at most 60 s) until that many are recorded. Fails at once if the
+# recorder has ended.
+record_reach() {
+  local i
+  for i in $(seq 1200); do
+    [ "$(record_count)" -ge "$1" ] && return 0
+    kill -0 "$REC_PID" 2> /dev/null || return 1
+    sleep 0.05
   done
+  return 1
+}
+
+# record_stop FRAMES: waits until at least FRAMES frames are recorded, then stops the
+# recorder started by record_start. A recorder that missed a cycle of the graph fails the run, also
+# where the check on the capture would not notice (silence, say).
+record_stop() {
+  local frames=$1 rc=0
+  record_reach "$frames" ||
+    fail "$REC_WAV has $(record_count) frames, not $frames: $(tr '\n' ';' < "${REC_WAV%.wav}.rec.log")"
   kill -INT "$REC_PID"
-  wait "$REC_PID" || true
-  [ "$(stat -c %s "$REC_WAV")" -ge $((frames * 8)) ] || fail "recording $REC_WAV is shorter than $frames frames"
+  wait "$REC_PID" || rc=$?
+  [ "$rc" = 0 ] || fail "the recorder of $REC_WAV ended with status $rc: $(tr '\n' ';' < "${REC_WAV%.wav}.rec.log")"
+  [ "$(stat -c %s "$REC_WAV")" -ge $((frames * 8)) ] || fail "$REC_WAV is shorter than $frames frames"
 }
 
 # record_frames NODE OUT_WAV FRAMES [--monitor]: record_start + record_stop.
