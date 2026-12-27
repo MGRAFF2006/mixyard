@@ -124,15 +124,17 @@ distro_id() {
   case " $id $id_like " in
     *" fedora "*) echo fedora ;;
     *" debian "* | *" ubuntu "*) echo debian ;;
+    *" arch "*) echo arch ;;
     *) echo other ;;
   esac
 }
 
-# pkg_hint DEBIAN_PACKAGES FEDORA_PACKAGES: the install command for this distribution.
+# pkg_hint DEBIAN_PACKAGES FEDORA_PACKAGES ARCH_PACKAGES: the install command for this distribution.
 pkg_hint() {
   case $(distro_id) in
     debian) echo "sudo apt install $1" ;;
     fedora) echo "sudo dnf install $2" ;;
+    arch) echo "sudo pacman -S --needed $3" ;;
     *) echo "install $1 (Debian/Ubuntu names) with your package manager" ;;
   esac
 }
@@ -164,18 +166,22 @@ check_build_tools() {
     version_ge "$v" "$MIN_RUST" ||
       problem "Rust ${v:-(rustc --version fails)} is too old (need $MIN_RUST or newer). With rustup: rustup update stable"
   fi
-  command -v clang > /dev/null || problem "clang is missing: $(pkg_hint clang clang)"
+  command -v clang > /dev/null || problem "clang is missing: $(pkg_hint clang clang clang)"
   if ! command -v pkg-config > /dev/null; then
-    problem "pkg-config is missing: $(pkg_hint pkg-config pkgconf-pkg-config)"
+    problem "pkg-config is missing: $(pkg_hint pkg-config pkgconf-pkg-config pkgconf)"
   elif ! pkg-config --exists libpipewire-0.3; then
-    problem "PipeWire's development files are missing: $(pkg_hint libpipewire-0.3-dev pipewire-devel)"
+    problem "PipeWire's development files are missing: $(pkg_hint libpipewire-0.3-dev pipewire-devel libpipewire)"
   else
     v=$(pkg-config --modversion libpipewire-0.3) || v=""
     version_ge "$v" "$MIN_PIPEWIRE" ||
       problem "libpipewire-0.3 ${v:-(version unknown)} is too old (need $MIN_PIPEWIRE or newer); Mixyard does not support this distribution release"
   fi
   if ! command -v node > /dev/null || ! command -v npm > /dev/null; then
-    problem "Node.js and npm are missing. Install Node.js 24 (see docs/install-linux.md)"
+    if [ "$(distro_id)" = arch ]; then
+      problem "Node.js and npm are missing: $(pkg_hint "" "" "nodejs npm")"
+    else
+      problem "Node.js and npm are missing. Install Node.js 24 (see docs/install-linux.md)"
+    fi
   else
     v=$(node --version 2> /dev/null) || v=""
     v=${v#v}
@@ -188,7 +194,7 @@ check_build_tools() {
 check_session() {
   local v
   if ! command -v pipewire > /dev/null || ! command -v pw-cli > /dev/null; then
-    problem "PipeWire is not installed: $(pkg_hint 'pipewire pipewire-bin wireplumber' 'pipewire pipewire-utils wireplumber')"
+    problem "PipeWire is not installed: $(pkg_hint 'pipewire pipewire-bin wireplumber' 'pipewire pipewire-utils wireplumber' 'pipewire wireplumber')"
     return 0
   fi
   v=$(pipewire --version 2> /dev/null | sed -n 's/^Linked with libpipewire //p') || v=""
@@ -204,7 +210,7 @@ check_session() {
   fi
   # WirePlumber is a client of the session; other session managers are not supported.
   if ! command -v wireplumber > /dev/null; then
-    problem "WirePlumber is not installed: $(pkg_hint wireplumber wireplumber), then systemctl --user enable --now wireplumber.service"
+    problem "WirePlumber is not installed: $(pkg_hint wireplumber wireplumber wireplumber), then systemctl --user enable --now wireplumber.service"
   elif ! pgrep -u "$(id -u)" -x wireplumber > /dev/null 2>&1; then
     problem "WirePlumber is not running in your session: systemctl --user enable --now wireplumber.service"
   fi
@@ -540,6 +546,7 @@ EOF
   [ $enable = 0 ] || say "It starts with your session."
   case ":$PATH:" in *":$INSTALL_DIR:"*) ;; *) say "Add $INSTALL_DIR to your PATH to run 'mixyard' directly." ;; esac
   say "Mixyard UI: $UI_URL"
+  printf 'Next, choose your microphone and headphones: %q setup\n' "$INSTALL_DIR/mixyard"
 }
 
 cmd_uninstall() {

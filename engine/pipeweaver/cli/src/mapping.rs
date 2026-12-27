@@ -31,7 +31,7 @@ const VIRTUAL_VOLUME_POWER: f64 = 3.0;
 const PHYSICAL_VOLUME_POWER: f64 = 3.8;
 
 /// The engine state a Config asks for.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Desired {
     pub revision: u64,
     pub sources: Vec<DesiredSource>,

@@ -76,6 +76,13 @@ sudo dnf install gcc clang pkgconf-pkg-config pipewire-devel git nodejs npm
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 ```
 
+**Arch Linux** (checked on 2026-12-27 in a container: the build, the start of
+the daemon and stopping it). Leave out `rust` if you use rustup:
+
+```sh
+sudo pacman -Syu --needed base-devel clang git nodejs npm rust pipewire wireplumber
+```
+
 Open a new terminal after installing Rust.
 
 ## 2. Get the source and check your system
@@ -154,6 +161,17 @@ If the meters stay flat, check the application's output first. The next part
 replaces this layout with a profile.
 
 ## 4. First run: mixes, a microphone and your headphones
+
+The short way is a command that asks for everything:
+
+```sh
+mixyard setup
+```
+
+It lists your microphones and headphones, sets up the two mixes below with the
+ones you choose, and asks before it uses either. The music starts at −30 dB in
+your headphones, and you raise it from there. What it does is what this
+walk-through does by hand; continue with [Listen](#listen) after it.
 
 This walk-through builds a small setup from
 [`examples/starter.json`](../examples/starter.json):

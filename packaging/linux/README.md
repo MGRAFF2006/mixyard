@@ -28,15 +28,20 @@ In a terminal, in this directory:
 
 ```sh
 ./install.sh install
-cp -i starter.json ~/my-profile.json
+~/.local/bin/mixyard setup
 ```
 
-This checks your system, copies the three programs to `~/.local/bin` and starts
+`install.sh` checks your system, copies the three programs to `~/.local/bin` and starts
 the daemon as a service of your user, which from then on starts with your login
 ("start on login" in the UI's settings turns that off). It needs no root and
 changes nothing in PipeWire's configuration. To update, run it again from the
 directory of a newer archive; if the new daemon does not come up, the old
 programs return.
+
+`mixyard setup` asks for your microphone and headphones, sets up two mixes and
+asks before it uses either device; the music starts very quietly. One mix is
+for a call or a recording (your voice and music), the other for your headphones
+(music only).
 
 To only try Mixyard, use `./install.sh run` instead: the daemon runs in this
 terminal until Ctrl-C, or until you close it, and nothing is installed.
@@ -52,40 +57,18 @@ The commands below go in a **second terminal**. If `command -v mixyard` prints
 nothing there, run `export PATH="$HOME/.local/bin:$PATH"` first, or
 `export PATH="$PWD:$PATH"` in this directory if you used `run`.
 
-## First setup
+## After the setup
 
-`starter.json` in this archive is a small profile: your microphone and a
-music input, a `stream` mix sent to a virtual microphone **Mixyard
-stream-mic**, and a `monitor` mix on your headphones.
+In your sound settings, play music into **Mixyard music**; pick **Mixyard
+stream-mic** as the microphone in a call or recording app. Change levels in the
+web UI or live: `mixyard set music stream -20`, `mixyard mute mic stream`,
+`mixyard unmute mic stream`.
 
-1. Find your devices' names: `wpctl status`, then
-   `wpctl inspect <number> | grep node.name` for your microphone and your
-   headphones.
-2. In `~/my-profile.json` (copied above), replace
-   `REPLACE-WITH-YOUR-MICROPHONE` and `REPLACE-WITH-YOUR-HEADPHONES` with
-   those names, and `cd ~`.
-3. Apply it and look at the result:
-
-   ```sh
-   mixyard apply --dry-run my-profile.json
-   mixyard apply --reviewed my-profile.json
-   mixyard status
-   ```
-
-   `--reviewed` is required because the profile routes a microphone.
-   `status` shows the microphone as `needs-consent` and the headphones as
-   `disarmed`.
-4. Allow the microphone and arm the headphones (use your names):
-
-   ```sh
-   mixyard consent grant alsa_input.usb-My_Mic-00.analog-stereo
-   mixyard arm alsa_output.usb-My_Headphones-00.analog-stereo
-   ```
-
-5. In your sound settings, play music into **Mixyard music**; pick
-   **Mixyard stream-mic** as the microphone in a call or recording app.
-   Change levels live: `mixyard set music stream -20`,
-   `mixyard mute mic stream`, `mixyard unmute mic stream`.
+To write the profile yourself, start from `starter.json` in this archive: put
+your devices' names in it (`wpctl status`, then
+`wpctl inspect <number> | grep node.name`), run
+`mixyard apply --reviewed starter.json`, then `mixyard consent grant` and
+`mixyard arm` with those names.
 
 Consent and arming last until the audio engine restarts, and the attached
 devices until the daemon restarts. After a daemon restart run
@@ -96,7 +79,7 @@ and `mixyard disarm` take a device back at once.
 
 `./install.sh uninstall` stops Mixyard and removes the service and the programs
 in `~/.local/bin`. With `--purge` it also deletes Mixyard's settings, profiles
-and logs. Then delete this directory and `~/my-profile.json`.
+and logs. Then delete this directory.
 
 ## More
 

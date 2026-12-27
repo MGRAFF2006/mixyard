@@ -10,6 +10,7 @@ mod engine;
 mod mapping;
 mod offline;
 mod reconcile;
+mod setup;
 mod status;
 
 use offline::{CliError, write_json};
@@ -22,6 +23,7 @@ use std::{
 
 pub const USAGE: &str = "\
 Usage:
+  mixyard setup
   mixyard validate CONFIG.json
   mixyard plan|inspect|explain CONFIG.json INVENTORY.json
   mixyard plan-media CONFIG.json INVENTORY.json REQUEST.json
@@ -34,6 +36,9 @@ Usage:
   mixyard consent grant|revoke DEVICE
   mixyard arm|disarm DEVICE
   mixyard stop
+
+Start with `setup`: it asks for your microphone and headphones, sets up two
+mixes and asks before it uses either.
 
 Offline commands read JSON files and need no daemon. Profiles: list, show,
 save REV NAME CONFIG [ID], rename REV ID NAME, draft REV CONFIG, load REV ID,
@@ -67,6 +72,12 @@ fn run(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     if name == "profiles" || offline::COMMANDS.contains(&name) {
         return offline::run(args, output);
     }
+    if name == "setup" {
+        if args.len() != 1 {
+            return Err(CliError::new("usage", USAGE, 2));
+        }
+        return setup::run(&mut io::stdin().lock(), output);
+    }
     if engine::COMMANDS.contains(&name) {
         return engine::run(args, output);
     }
@@ -81,6 +92,11 @@ fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match run(&args, &mut io::stdout().lock()) {
         Ok(()) => ExitCode::SUCCESS,
+        // `setup` talks to a person.
+        Err(error) if args.first().is_some_and(|a| a == "setup") => {
+            eprintln!("\n{}", error.message);
+            ExitCode::from(error.exit_code)
+        }
         Err(error) => {
             // If stderr itself fails there is no further channel to report it;
             // still keep the classified exit code.
@@ -123,6 +139,7 @@ mod tests {
             vec!["consent", "allow", "mic"],
             vec!["arm"],
             vec!["stop", "now"],
+            vec!["setup", "now"],
             vec!["apply", "a.json", "b.json"],
         ] {
             let args: Vec<OsString> = args.into_iter().map(OsString::from).collect();

@@ -156,6 +156,99 @@ cli_starter() {
   check "plugged in again, it needs consent again" my_device starter-back mic needs-consent
 }
 
+# cli_answer LABEL ANSWER...: `mixyard setup` with these answers, one per line; then the input ends.
+cli_answer() {
+  local label=$1
+  shift
+  printf '%s\n' "$@" | "$BIN/mixyard" setup > "$CASE_OUT/setup-$label.txt" 2>&1
+}
+
+# cli_number LABEL NAME: the number `mixyard setup` gave the device NAME.
+cli_number() { grep -B1 -x " *$2" "$CASE_OUT/setup-$1.txt" | awk 'NR == 1 { print $1 }'; }
+
+# cli_asked TEXT: wait until the running `mixyard setup` has asked this.
+cli_asked() {
+  local _
+  for _ in $(seq 200); do
+    tr '\n' ' ' < "$CASE_OUT/setup-allowed.txt" | grep -qF -- "$1" && return
+    sleep 0.1
+  done
+  fail "mixyard setup did not ask '$1': $(cat "$CASE_OUT/setup-allowed.txt")"
+}
+
+# The profile store's revision: every change of the draft adds one.
+cli_draft() { "$BIN/mixyard" profiles list | json_get storeRevision; }
+
+# cli_music LABEL DB: the music's level on the headphones.
+cli_music() {
+  capture_level ci_hw_sink "$1" --rel-tol "$M_TOL" \
+    --expect "$CLI_FREQ_A=$(python3 -c "print($AMP * 10 ** ($2 / 20))")"
+}
+
+# `mixyard setup` with the fake devices, in the session's own profile store.
+cli_setup() {
+  local rc=0 mic phones before draft
+  cli_answer end no-number || rc=$?
+  check "setup ends with status 3 when the input does" test "$rc" = 3
+  mic=$(cli_number end ci_hw_source)
+  cli_answer end2 "$mic" || true
+  phones=$(cli_number end2 ci_hw_sink)
+  note "setup offers ci_hw_source as $mic and ci_hw_sink as $phones"
+
+  # What a setup before may leave: both devices allowed, and a strip of the new setup's name with
+  # a gain of its own.
+  check "setup runs with both devices refused" cli_answer refused "$mic" "$phones" y n ""
+  local gain
+  gain=$(rt_add_filter "$(node_id music)" Gain) || fail "could not add a gain to music"
+  rt_set "$gain" 0 '{"Bool":true}' && rt_set "$gain" 1 '{"Float32":12.0}' || fail "could not set the gain"
+  my_ok setup-consent consent grant ci_hw_source
+  my_ok setup-arm arm ci_hw_sink
+  before=$(status_json | json_get audio.profile_revision)
+  draft=$(cli_draft)
+  rc=0
+  cli_answer declined "$mic" "$phones" "" || rc=$?
+  check "setup without a yes ends with status 3" test "$rc" = 3
+  check "and has changed neither the engine nor the profile" \
+    test "$(status_json | json_get audio.profile_revision) $(cli_draft)" = "$before $draft"
+
+  # Now question by question.
+  mkfifo "$SESSION_DIR/setup-answers"
+  "$BIN/mixyard" setup < "$SESSION_DIR/setup-answers" > "$CASE_OUT/setup-allowed.txt" 2>&1 &
+  local setup=$! answers
+  exec {answers}> "$SESSION_DIR/setup-answers"
+  printf '%s\n' "$mic" "$phones" y >&"$answers"
+  cli_asked "May Mixyard use the microphone?"
+  check "the microphone is not captured before the yes, though it was allowed before" \
+    pwh_ok setup-mic-off links --from ci_hw_source --expect-count 0
+  echo y >&"$answers"
+  cli_asked "May Mixyard play through the headphones?"
+  check "the setup is one change of the profile, so the one before is one undo away" \
+    test "$(cli_draft)" = $((draft + 1))
+  check "with it, it is" pwh_ok setup-mic-on links --from ci_hw_source --min-count 2
+  play_into mixyard_music "$CASE_OUT/tone-cli-a.wav"
+  local player=$PLAY_PID
+  check "the headphones play nothing before the yes" c_silent ci_hw_sink setup-silent
+  echo yes >&"$answers"
+  cli_asked "Music at -30 dB"
+  sleep 0.5
+  level_check "the music starts at -30 dB, without the gain from before" cli_music setup-start -30
+  echo + >&"$answers"
+  cli_asked "Music at -25 dB"
+  sleep 0.5
+  level_check "one step louder it is at -25 dB" cli_music setup-louder -25
+  # The player has inherited the open pipe.
+  kill "$player" 2> /dev/null || true
+  wait "$player" 2> /dev/null || true
+  exec {answers}>&-
+  rc=0
+  wait "$setup" || rc=$?
+  check "the end of the input ends the setup well" test "$rc" = 0
+  my_ok setup-status status
+  check "and the engine matches its profile" my_expect setup-status matchesDesired=true
+  my_ok setup-revoke consent revoke ci_hw_source
+  my_ok setup-disarm disarm ci_hw_sink
+}
+
 cli_cases() {
   note "== 16. product CLI: apply a profile, live set and mute, status, stop"
   cat > "$CASE_OUT/cli-config.json" << 'EOF'
@@ -340,6 +433,7 @@ EOF
     cli_saved_layout "$(my_field unplayed replacedLayoutSavedAs)" cli-b Byhand
 
   cli_starter
+  cli_setup
 
   # The HTTP API must not stop the daemon: only its local socket tells when it has ended.
   curl -s -X POST -H 'Content-Type: application/json' --data '{"Daemon":"Stop"}' \
