@@ -126,9 +126,6 @@ c_unlinked_within() {
   note "unlinked within $elapsed ms"
 }
 
-# c_wav_frames WAV: frames recorded so far (Float32 stereo after a 56-byte header, as in matrix.sh).
-c_wav_frames() { echo $((($(stat -c %s "$1") - 56) / 8)); }
-
 # c_race SOURCE TARGET COMMAND...: drops the managed link SOURCE -> TARGET from outside, then sends
 # COMMAND, while the daemon is still recovering other dropped links: each recovery waits 100 ms
 # and blocks the daemon's loop, and a waiting command goes before a waiting link event. So the
@@ -191,7 +188,7 @@ c_misdirected() {
   # Only what the daemon logs from here on counts.
   from=$(($(wc -l < "$DAEMON_LOG") + 1))
   record_start ci_hw_victim "$CASE_OUT/$label.wav" --monitor
-  sleep 1
+  record_reach "$RATE" || fail "the recorder of $REC_WAV stands still"
   C_T0=$(date +%s%3N)
   # The destroyed link fails the arming, so the command reports an error (checked below).
   "$BIN/mixyard-client" arm ci_hw_decoy > "$CASE_OUT/$label-arm.log" 2>&1 || true
@@ -246,9 +243,9 @@ consent_cases() {
 
   # Revoke while recording: exact zeros from the deadline on.
   record_start mixyard_ctap "$CASE_OUT/c-revoke.wav" --monitor
-  sleep 1
+  record_reach "$RATE" || fail "the recorder of $REC_WAV stands still"
   local at
-  at=$(c_wav_frames "$CASE_OUT/c-revoke.wav")
+  at=$(record_count)
   C_T0=$(date +%s%3N)
   cli consent revoke ci_hw_source
   check "revoking unlinks ci_hw_source within ${C_DEADLINE_MS} ms" c_unlinked_within ci_hw_source ""
@@ -347,8 +344,8 @@ consent_cases() {
   check "status: ci_hw_sink is armed" c_device_flag Target ci_hw_sink armed true
 
   record_start ci_hw_sink "$CASE_OUT/a-disarm.wav" --monitor
-  sleep 1
-  at=$(c_wav_frames "$CASE_OUT/a-disarm.wav")
+  record_reach "$RATE" || fail "the recorder of $REC_WAV stands still"
+  at=$(record_count)
   C_T0=$(date +%s%3N)
   cli disarm ci_hw_sink
   check "disarming unlinks ci_hw_sink within ${C_DEADLINE_MS} ms" c_unlinked_within "" ci_hw_sink

@@ -69,6 +69,7 @@ cleanup() {
   local rc=$?
   [ -n "$DAEMON_PID" ] && kill -9 "$DAEMON_PID" 2> /dev/null || true
   jobs -p | xargs -r kill 2> /dev/null || true
+  [ -z "${REC_SHM:-}" ] || rm -rf "$REC_SHM"
   [ -n "${SESSION_DIR:-}" ] && { session_collect; session_stop; }
   if [ $rc = 0 ]; then note "PASS: all cases"; else note "FAILED (rc=$rc); artifacts in $CASE_OUT"; fi
 }
@@ -222,13 +223,19 @@ hw_untouched() {
     pwh_ok links-from-hw-source-$1 links --from ci_hw_source --expect-count 0
 }
 
+# A build just before leaves gigabytes for the kernel to write out. While the disk is busy with
+# them, a page that a data thread needs can come too late, and the graph loses cycles (#222).
+sync
 session_start "$CASE_OUT" || fail "PipeWire session did not start"
+rt_record_build "$SESSION_DIR" || fail "could not build rt-record (needs libpipewire-0.3-dev)"
 rt_audit_build "$SESSION_DIR" || fail "could not build rt-audit.so (needs a C compiler)"
 check "negative control detected: rt-audit sees an allocation, a futex wake and wait, and a contended pthread mutex on a data thread" \
   rt_audit_selftest
 # The daemon's IPC socket (session_start set XDG_RUNTIME_DIR); daemon_stop checks it is gone.
 SOCK=$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket
 fake_hw_start || fail "fake hardware did not start"
+check "the recorder keeps every sample while its disk is busy, and reports a cycle the graph ran without it" \
+  rt_record_selftest
 pwh versions | tee "$CASE_OUT/versions.json"
 # Where the fake applications below play: a sink that is neither the default
 # nor Mixyard's. (The daemon ignores application streams that are not linked.)
