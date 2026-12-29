@@ -18,7 +18,7 @@ out your own voice.*
 
 ## Try it on Linux
 
-You need PipeWire 1.0.5 or newer with WirePlumber, Rust 1.95 or newer, Node.js
+You need x86_64 Linux, PipeWire 1.0.5 or newer with WirePlumber, Rust 1.95 or newer, Node.js
 20.19+ or 22.12+ with npm, `clang`, `pkg-config` and the PipeWire development
 files. `check` names whatever is missing and how to install it.
 
@@ -51,8 +51,9 @@ only after you arm it, again after every restart.
   [check, preview and apply](docs/cli.md).
 - **Explains itself.** `mixyard plan` and `explain` show what a profile would do
   before anything changes; `mixyard status` says what is applied and why not.
-- **Feedback protection.** Mixyard breaks loops it can see in the PipeWire graph.
-  It cannot see sound that an application passes on internally.
+- **Feedback protection.** Mixyard removes links that other programs make to its
+  devices if they close a loop in the PipeWire graph. It cannot see sound that an
+  application passes on internally.
 
 Equalizer, compressor, expander and delay exist in the core library for offline
 rendering. They do not process live audio yet. The
