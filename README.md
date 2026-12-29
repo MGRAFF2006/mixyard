@@ -5,9 +5,9 @@ headphones each their own mix of your microphone and applications.
 
 ![Mixyard's web UI: four sources and three outputs with level meters, and below them a grid that sets how loud each source is in the call, recording and headphones mixes](docs/images/screenshot.png)
 
-*The web UI on Linux with sample devices: the call hears you and the game but
-not your music, the recording gets everything, your headphones leave out your
-own voice.*
+*An example setup on Linux with simulated devices: the call hears you and the
+game but not your music, the recording gets everything, your headphones leave
+out your own voice.*
 
 > [!WARNING]
 > **Early development, Linux only for now.** Mixyard routes live audio on Linux,
@@ -34,8 +34,9 @@ stops Mixyard and removes the audio devices it created. The
 [install guide](docs/install-linux.md) has the packages per distribution, a
 first setup step by step, and how to run Mixyard as a service.
 
-Mixyard starts without your real devices and never changes your default input
-or output. It uses a microphone only after you allow it and plays on an output
+Mixyard starts without your real devices and never sets your default input or
+output. While no other output exists, your desktop may pick a Mixyard device by
+itself until a real one is back. Mixyard uses a microphone only after you allow it and plays on an output
 only after you arm it, again after every restart.
 
 ## What it does
@@ -46,11 +47,12 @@ only after you arm it, again after every restart.
   recording apps pick a mix as their microphone. You choose the devices in your
   sound settings; Mixyard does not move applications by itself yet.
 - **Web UI and command line.** Use the UI, let `mixyard setup` ask you a few
-  questions, or keep a setup as a JSON profile and apply it with `mixyard apply`.
+  questions, or keep a setup as a JSON profile that you
+  [check, preview and apply](docs/cli.md).
 - **Explains itself.** `mixyard plan` and `explain` show what a profile would do
   before anything changes; `mixyard status` says what is applied and why not.
-- **No feedback loops.** Links that would feed a Mixyard output back into its
-  own inputs are removed.
+- **Feedback protection.** Mixyard breaks loops it can see in the PipeWire graph.
+  It cannot see sound that an application passes on internally.
 
 Equalizer, compressor, expander and delay exist in the core library for offline
 rendering. They do not process live audio yet. The
