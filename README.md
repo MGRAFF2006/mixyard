@@ -1,137 +1,89 @@
 # Mixyard
 
-Mixyard is a free, open-source audio router for Linux, Windows and macOS. You
-take your inputs (microphones, applications, the other side of a call), build
-several independent mixes from them (one for the call, one for the recording,
-one for your headphones) and send each mix to its own outputs at its own levels.
-You set it up in the engine's web UI, or as a JSON profile that the `mixyard`
-command applies.
+Mixyard is a free audio router that gives your call, your recording and your
+headphones each their own mix of your microphone and applications.
 
-Mixyard's Linux audio engine in [`engine/`](engine/README.md) is an
-independently maintained, AI-assisted fork of
-[Pipeweaver](https://github.com/pipeweaver/pipeweaver). Pipeweaver's
-authors are not involved: report Mixyard problems and send contributions to this
-repository only, never to Pipeweaver.
+![Mixyard's web UI: four sources and three outputs with level meters, and below them a grid that sets how loud each source is in the call, recording and headphones mixes](docs/images/screenshot.png)
+
+*An example setup on Linux with simulated devices: the call hears you and the
+game but not your music, the recording gets everything, your headphones leave
+out your own voice.*
 
 > [!WARNING]
-> **Early development.** Live audio routing works on Linux (tested on PipeWire
-> 1.0 and 1.4) through the engine in [`engine/`](engine/README.md), built from
-> source. There is no release yet. Windows and macOS cannot route live audio
-> yet ([#51](https://github.com/MGRAFF2006/mixyard/issues/51)).
+> **Early development, Linux only for now.** Mixyard routes live audio on Linux,
+> built from source. It is tested in headless PipeWire sessions with fake
+> devices; nobody has confirmed it on a real desktop with real hardware yet.
+> There is no release. Windows and macOS cannot route audio yet
+> ([#51](https://github.com/MGRAFF2006/mixyard/issues/51)).
 
-## What works today
+## Try it on Linux
 
-| Area | Today | Not yet |
-| --- | --- | --- |
-| Linux audio engine | Virtual inputs and outputs on your PipeWire session, a mix matrix (up to 32 mixes, each source sent into each mix at −90 to +12 dB with mute, mix-minus by leaving a send out), volume and mute per source, a mix and a mute per output, Mixyard links real microphones and outputs only with consent and arming per session, feedback loops through Mixyard broken, a web UI on `127.0.0.1` for your user only and a CLI | A fade when an output changes its mix |
-| Routing setups | Define sources, mixes, sends and outputs in JSON; validate them, plan them against a device inventory and explain each route; apply them to the engine with `mixyard apply`, change sends live with `mixyard set` and `mute`, and see with `mixyard status` what is applied and why not | Moving applications into Mixyard devices from Mixyard (choose the output in your sound settings) |
-| Audio processing | Gain, EQ (biquads), delay, compressor, expander, FIR and channel matrices in the core library, rendered offline with real meters and latency measurement | Processing live audio |
-
-The [roadmap](docs/ROADMAP.md) explains what comes next and in which order;
-the [foundation decision](docs/foundation-decision.md) explains why the engine
-is a Pipeweaver fork. [docs/STATUS.md](docs/STATUS.md) is a one-page summary of
-where things stand.
-
-## Try the preview
-
-To run Mixyard on your own Linux desktop, follow the
-[install guide](docs/install-linux.md). `scripts/preview.sh` checks what you
-need, builds Mixyard, runs it in a terminal or as a systemd user service, and
-uninstalls it again. The guide walks through a first setup: two mixes, a
-microphone that Mixyard uses only after you allow it, and headphones that
-play only once you arm them. It is a preview, tested only in headless
-virtual sessions so far; the guide lists its limitations.
-
-## Try it
-
-No release has been published yet, so Mixyard currently runs from source.
-
-### Linux audio engine
-
-Needs PipeWire 1.0.5 or newer with WirePlumber, Rust 1.95 or newer,
-`libpipewire-0.3-dev`, `clang`, `pkg-config` and Node.js 20.19+ or 22.12+
-(24 recommended) with npm. The [install guide](docs/install-linux.md) has the
-packages per distribution and `scripts/preview.sh`, which does the steps below
-for you.
+You need x86_64 Linux, PipeWire 1.0.5 or newer with WirePlumber, Rust 1.95 or newer, Node.js
+20.19+ or 22.12+ with npm, `clang`, `pkg-config` and the PipeWire development
+files. `check` names whatever is missing and how to install it.
 
 ```sh
-cd engine/pipeweaver
-cargo build --locked --release
-./target/release/mixyard-daemon
+git clone https://github.com/MGRAFF2006/mixyard.git
+cd mixyard
+scripts/preview.sh check
+scripts/preview.sh run
 ```
 
-The daemon adds Mixyard's virtual devices to your PipeWire session and opens
-its UI at `http://127.0.0.1:6498`. It starts without any of your real devices
-and never writes your default output or input. While you have no other
-output at all (headphones unplugged, say), your desktop may use a Mixyard
-device as the default until a real one is back; Mixyard saves no default.
-Stopping it (Ctrl-C) removes everything it created. Details: [engine/README.md](engine/README.md).
+The first build takes a few minutes. Then open <http://127.0.0.1:6498>; Ctrl-C
+stops Mixyard and removes the audio devices it created. The
+[install guide](docs/install-linux.md) has the packages per distribution, a
+first setup step by step, and how to run Mixyard as a service.
 
-### Command line
+Mixyard starts without your real devices and never sets your default input or
+output. While no other output exists, your desktop may pick a Mixyard device by
+itself until a real one is back. Mixyard uses a microphone only after you allow it and plays on an output
+only after you arm it, again after every restart.
 
-`mixyard` is the product command. It is built with the engine:
+## What it does
 
-```sh
-cd engine/pipeweaver
-cargo build --locked --release
-export PATH="$PWD/target/release:$PATH"
-```
+- **Independent mixes.** Up to 32 mixes. Every source has its own level and
+  mute in each mix, so you can leave a call out of what the call hears.
+- **Virtual devices.** Applications play into Mixyard inputs, and call or
+  recording apps pick a mix as their microphone. You choose the devices in your
+  sound settings; Mixyard does not move applications by itself yet.
+- **Web UI and command line.** Use the UI, let `mixyard setup` ask you a few
+  questions, or keep a setup as a JSON profile that you
+  [check, preview and apply](docs/cli.md).
+- **Explains itself.** `mixyard plan` and `explain` show what a profile would do
+  before anything changes; `mixyard status` says what is applied and why not.
+- **Feedback protection.** Mixyard removes links that other programs make to its
+  devices if they close a loop in the PipeWire graph. It cannot see sound that an
+  application passes on internally.
 
-Offline commands work on JSON files and need no daemon:
-
-```sh
-# Check a routing setup
-mixyard validate ../../examples/config.json
-
-# Plan it against a (simulated) device inventory and explain each decision
-mixyard plan ../../examples/config.json ../../examples/inventory.json
-mixyard explain ../../examples/config.json ../../examples/inventory.json
-```
-
-Engine commands drive the running `mixyard-daemon`:
-
-```sh
-mixyard apply --dry-run ../../examples/config.json   # what apply would change
-mixyard apply --reviewed ../../examples/config.json  # make it the desired state
-mixyard status                                       # applied vs desired, and why not
-mixyard set spotify monitor -12                      # one send, in dB
-mixyard mute mic call
-mixyard stop
-```
-
-[examples/config.json](examples/config.json) shows the configuration format: a
-microphone, two media players and a call feeding separate call, recording,
-monitor and per-room mixes. See the [CLI guide](docs/cli.md) for every
-command, how a profile maps to the engine and what `status` reports, and
-[diagnostics](docs/diagnostics.md) and [profiles](docs/profiles.md) for the
-offline commands.
+Equalizer, compressor, expander and delay exist in the core library for offline
+rendering. They do not process live audio yet. The
+[known limitations](docs/install-linux.md#known-limitations) and the
+[roadmap](docs/ROADMAP.md) have the rest.
 
 ## How it is built
 
 | Path | What it is |
 | --- | --- |
-| [`engine/pipeweaver/`](engine/README.md) | Linux audio engine, a fork of Pipeweaver: `mixyard-daemon` (PipeWire graph, control API and web UI), the `mixyard` [CLI](docs/cli.md) and `mixyard-client` (low-level engine tool) |
-| [`src/`](src) | Rust core library `mixyard`: routing policy and planner, profile store, PCM and Float64 DSP core, diagnostics. No binaries; the engine and the CLI build on it |
-| [`tests/`](tests) | Core integration tests, independent policy and PCM [oracles](tests/oracles/README.md), and the headless [Linux audio suite](tests/linux-audio/README.md) for the engine |
+| [`engine/pipeweaver/`](engine/README.md) | Linux audio engine: `mixyard-daemon` with its web UI, and the `mixyard` [command](docs/cli.md) |
+| [`src/`](src) | Rust core library: routing rules, planner, profiles and signal processing |
+| [`tests/`](tests) | Core tests and the headless [Linux audio suite](tests/linux-audio/README.md) |
 
-Design documents live in [`docs/`](docs): start with the
-[roadmap](docs/ROADMAP.md), the [foundation decision](docs/foundation-decision.md)
-and the [CLI guide](docs/cli.md).
+The engine is an independently maintained, AI-assisted fork of
+[Pipeweaver](https://github.com/pipeweaver/pipeweaver)
+([why](docs/foundation-decision.md)). Pipeweaver's authors are not involved:
+report Mixyard problems and send contributions here, never to Pipeweaver.
 
 ## Contributing
 
-Bug reports, testing on real hardware and pull requests are welcome. Read
-[CONTRIBUTING.md](CONTRIBUTING.md) for build and test commands and what a pull
-request should contain, and follow the [Code of Conduct](CODE_OF_CONDUCT.md).
-Report security issues privately as described in [SECURITY.md](SECURITY.md).
-Changes are listed in the [changelog](CHANGELOG.md).
+Reports from real hardware help most right now. [CONTRIBUTING.md](CONTRIBUTING.md)
+has the build and test commands; please follow the
+[Code of Conduct](CODE_OF_CONDUCT.md) and report security issues as described in
+[SECURITY.md](SECURITY.md). Changes are in the [changelog](CHANGELOG.md), and
+[docs/STATUS.md](docs/STATUS.md) sums up where things stand.
 
 ## License
 
-MIT. See [LICENSE](LICENSE). The engine is based on Pipeweaver (including
-code and an image it reuses from GoXLR Utility) and uses a fork of the
-pipewire-rs bindings, all under their own MIT licences; see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Every Rust crate and npm
-package in the binaries is listed with its license in
-[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md), which
-`scripts/license-inventory.sh` generates and CI checks.
+[MIT](LICENSE). Pipeweaver, code and an image it reuses from GoXLR Utility, and
+the pipewire-rs bindings keep their own MIT licences:
+[third-party notices](THIRD_PARTY_NOTICES.md) and
+[licences of all dependencies](THIRD_PARTY_LICENSES.md).
