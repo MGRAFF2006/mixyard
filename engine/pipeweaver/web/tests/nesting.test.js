@@ -29,11 +29,15 @@ test("a muted way is named, and does not add up", () => {
   assert.equal(contents(muted).get("stream").get("spotify"), 2);
   assert.equal(contents(muted, true).get("stream").get("spotify"), 1);
   assert.equal(contents(muted, true).get("headphones").has("vlc"), false);
+  // The lowest level is silence too.
+  const lowest = {...profile, submix_sends: [{...profile.submix_sends[0], muted: false, gain_db: -90}, profile.submix_sends[1]]};
+  assert.deepEqual(contents(lowest, true), contents(muted, true));
+  assert.equal(contents(lowest).get("stream").get("spotify"), 2);
   const headphones = {name: "Headphones", audible: true};
   assert.equal(viaNote([], true, 1), "");
   assert.equal(viaNote([headphones], false, 1), "via Headphones");
   assert.equal(viaNote([headphones], true, 2), "also via Headphones: adds up");
-  assert.equal(viaNote([{...headphones, audible: false}], true, 1), "also via Headphones (muted)");
+  assert.equal(viaNote([{...headphones, audible: false}], true, 1), "also via Headphones (silent)");
   // Twice through the one mix that brings it.
   assert.equal(viaNote([headphones], false, 2), "via Headphones: adds up");
 });

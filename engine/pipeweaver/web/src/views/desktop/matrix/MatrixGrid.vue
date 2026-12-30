@@ -1,6 +1,6 @@
 <script>
 import {get_device_by_id, getFullSourceList, getFullTargetList} from "@/app/util.js";
-import {contents, goesInto, reach, refusal, viaNote} from "@/app/nesting.js";
+import {contents, goesInto, isSilent, reach, refusal, viaNote} from "@/app/nesting.js";
 import {store} from "@/app/store.js";
 import SendCell from "@/views/desktop/matrix/SendCell.vue";
 import MixDialogs from "@/views/desktop/matrix/MixDialogs.vue";
@@ -53,9 +53,12 @@ export default {
       return this.mixSends.get(`${from} ${into}`);
     },
 
-    refusal(from, into) {
-      const loops = from.id === into.id || this.reach.get(into.id)?.has(from.id);
-      return loops ? refusal(store.getProfile(), from, into) : null;
+    // The cells of a mix's row for the other mixes: each with why it cannot go in, or null.
+    getInnerCells(into) {
+      return this.getInnerMixes().map(from => {
+        const loops = from.id === into.id || this.reach.get(into.id)?.has(from.id);
+        return {from, refused: loops ? refusal(store.getProfile(), from, into) : null};
+      });
     },
 
     // The mixes through which the source gets into this one, besides its own send.
@@ -64,14 +67,15 @@ export default {
         .filter(m => this.getMixSend(m.id, mix.id) && this.contents.get(m.id)?.has(source.id))
         .map(m => ({
           name: m.name,
-          audible: !this.getMixSend(m.id, mix.id).muted && this.audible.get(m.id).has(source.id),
+          audible: !isSilent(this.getMixSend(m.id, mix.id)) && this.audible.get(m.id).has(source.id),
         }));
       return viaNote(through, !!this.getSend(source.id, mix.id), this.audible.get(mix.id)?.get(source.id));
     },
 
     // The sources that this mix send brings to a mix that has them already.
     mixNote(from, into) {
-      if (this.getMixSend(from.id, into.id)?.muted !== false) return "";
+      const send = this.getMixSend(from.id, into.id);
+      if (!send || isSilent(send)) return "";
       const inner = this.audible.get(from.id);
       const outer = this.audible.get(into.id);
       const again = this.sources
@@ -173,10 +177,9 @@ export default {
         <SendCell v-for="source in sources" :key="source.id"
                   :mix="mix" :note="sourceNote(source, mix)" :send="getSend(source.id, mix.id)"
                   :source="source"/>
-        <template v-for="(from, index) in getInnerMixes()" :key="from.id">
-          <td v-if="refusal(from, mix)" :class="{first: index === 0}"
-              :title="refusal(from, mix).reason" class="refused">
-            {{ refusal(from, mix).text }}
+        <template v-for="({from, refused}, index) in getInnerCells(mix)" :key="from.id">
+          <td v-if="refused" :class="{first: index === 0}" :title="refused.reason" class="refused">
+            {{ refused.text }}
           </td>
           <SendCell v-else :add-title="addTitle(from, mix)" :class="{first: index === 0}" :mix="mix"
                     :note="mixNote(from, mix)" :send="getMixSend(from.id, mix.id)" :source="from"
