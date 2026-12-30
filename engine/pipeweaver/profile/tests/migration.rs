@@ -116,9 +116,10 @@ fn v1_gain(v1: &Value, source: &str, target: &str) -> f64 {
 
 fn v2_gain(profile: &Profile, source: &str, target: &str) -> f64 {
     let mix = profile.target_mix(id(target)).unwrap();
-    profile
-        .send(id(source), mix)
-        .map_or(0.0, |send| profile.effective_send_gain(send) as f64)
+    let gains = profile.effective_gains();
+    gains
+        .get(&(id(source), mix))
+        .map_or(0.0, |gain| *gain as f64)
 }
 
 #[test]

@@ -1,10 +1,10 @@
-//! The N-mix matrix as stored in the profile: mixes, source-to-mix sends and
-//! the mix each target plays. Every change goes through a method here, so the
+//! The N-mix matrix as stored in the profile: mixes, source-to-mix and
+//! mix-to-mix sends and the mix each target plays. Every change goes through a method here, so the
 //! daemon and its tests share one set of rules.
 
-use crate::{Mix, MixSend, Profile};
+use crate::{Mix, MixSend, Profile, SubmixSend};
 use pipeweaver_shared::MuteTarget;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use ulid::Ulid;
 
 /// A send at or below this level is silent.
@@ -19,10 +19,28 @@ pub const MAX_MIX_NAME_LENGTH: usize = 32;
 
 /// Linear gain of a send level: [`MIN_SEND_DB`] and below is exact silence.
 pub fn db_to_gain(db: f32) -> f32 {
-    if db <= MIN_SEND_DB {
+    linear(db, false) as f32
+}
+
+/// The linear gain of a send. In f64, as the gains along nested mixes multiply.
+fn linear(db: f32, muted: bool) -> f64 {
+    if muted || db <= MIN_SEND_DB {
         0.0
     } else {
-        10f32.powf(db / 20.0)
+        10f64.powf(f64::from(db) / 20.0)
+    }
+}
+
+/// A level within the range, for one from a profile file.
+fn repair_db(gain_db: &mut f32, notes: &mut Vec<String>) {
+    let clamped = if gain_db.is_finite() {
+        gain_db.clamp(MIN_SEND_DB, MAX_SEND_DB)
+    } else {
+        MIN_SEND_DB
+    };
+    if clamped.to_bits() != gain_db.to_bits() {
+        notes.push(format!("clamped send level {gain_db}"));
+        *gain_db = clamped;
     }
 }
 
@@ -158,7 +176,8 @@ impl Profile {
         Ok(())
     }
 
-    /// Delete a mix no target plays, with its sends and mute assignments.
+    /// Delete a mix no target plays, with its sends, those into and from other
+    /// mixes too, and its mute assignments.
     pub fn delete_mix(&mut self, id: Ulid) -> Result<(), String> {
         if self.mix(id).is_none() {
             return Err("Mix not found".into());
@@ -168,6 +187,7 @@ impl Profile {
         }
         self.mixes.retain(|m| m.id != id);
         self.sends.retain(|s| s.mix != id);
+        self.submix_sends.retain(|s| s.from != id && s.into != id);
         let mixes: HashSet<Ulid> = self.mixes.iter().map(|m| m.id).collect();
         self.prune_mute_mixes(&mixes);
         Ok(())
@@ -230,6 +250,98 @@ impl Profile {
     pub fn set_send_mute(&mut self, source: Ulid, mix: Ulid, muted: bool) -> Result<(), String> {
         self.send_mut(source, mix)?.muted = muted;
         Ok(())
+    }
+
+    /// Mixyard: send a mix into another one, as a whole.
+    pub fn add_submix_send(&mut self, from: Ulid, into: Ulid, gain_db: f32) -> Result<(), String> {
+        check_db(gain_db)?;
+        if self.mix(from).is_none() || self.mix(into).is_none() {
+            return Err("Mix not found".into());
+        }
+        if self.submix_send(from, into).is_some() {
+            return Err("Send already exists".into());
+        }
+        if let Some(loop_) = self.submix_loop(from, into) {
+            return Err(loop_);
+        }
+        self.submix_sends.push(SubmixSend {
+            from,
+            into,
+            gain_db,
+            muted: false,
+        });
+        Ok(())
+    }
+
+    pub fn submix_send(&self, from: Ulid, into: Ulid) -> Option<&SubmixSend> {
+        (self.submix_sends.iter()).find(|s| s.from == from && s.into == into)
+    }
+
+    fn submix_send_mut(&mut self, from: Ulid, into: Ulid) -> Result<&mut SubmixSend, String> {
+        (self.submix_sends.iter_mut())
+            .find(|s| s.from == from && s.into == into)
+            .ok_or_else(|| "Send not found".to_string())
+    }
+
+    pub fn remove_submix_send(&mut self, from: Ulid, into: Ulid) -> Result<(), String> {
+        self.submix_send_mut(from, into)?;
+        (self.submix_sends).retain(|s| !(s.from == from && s.into == into));
+        Ok(())
+    }
+
+    pub fn set_submix_send_gain(
+        &mut self,
+        from: Ulid,
+        into: Ulid,
+        gain_db: f32,
+    ) -> Result<(), String> {
+        check_db(gain_db)?;
+        self.submix_send_mut(from, into)?.gain_db = gain_db;
+        Ok(())
+    }
+
+    pub fn set_submix_send_mute(
+        &mut self,
+        from: Ulid,
+        into: Ulid,
+        muted: bool,
+    ) -> Result<(), String> {
+        self.submix_send_mut(from, into)?.muted = muted;
+        Ok(())
+    }
+
+    /// Why sending `from` into `into` would make a mix feed itself, if it would.
+    fn submix_loop(&self, from: Ulid, into: Ulid) -> Option<String> {
+        let name = |id: &Ulid| self.mix(*id).map_or("?", |mix| mix.name.as_str());
+        if from == into {
+            return Some(format!("{} cannot go into itself", name(&from)));
+        }
+        // The shortest way from `into` to `from`: each line ends in the mix it has reached.
+        let mut lines = vec![vec![into]];
+        let mut seen = HashSet::from([into]);
+        while !lines.is_empty() {
+            let mut longer = vec![];
+            for line in &lines {
+                let end = line[line.len() - 1];
+                if end == from {
+                    let way: Vec<_> = line.iter().map(name).collect();
+                    return Some(format!(
+                        "{} cannot go into {}, which already goes into it ({}): a mix cannot feed \
+                         itself",
+                        name(&from),
+                        name(&into),
+                        way.join(" -> ")
+                    ));
+                }
+                for send in self.submix_sends.iter().filter(|s| s.from == end) {
+                    if seen.insert(send.into) {
+                        longer.push([line.as_slice(), &[send.into]].concat());
+                    }
+                }
+            }
+            lines = longer;
+        }
+        None
     }
 
     pub fn set_target_mix(&mut self, target: Ulid, mix: Ulid) -> Result<(), String> {
@@ -334,22 +446,97 @@ impl Profile {
         }
     }
 
-    /// The linear gain the engine renders for one send: 0 when the send or a
-    /// covering mute button is muted, otherwise its level.
-    pub fn effective_send_gain(&self, send: &MixSend) -> f32 {
-        if send.muted || self.is_muted_by_button(send.source, send.mix) {
-            0.0
-        } else {
-            db_to_gain(send.gain_db)
+    /// The mixes, each after all that go into it. One in a loop is left out: there is none in a
+    /// profile that was repaired or only changed through this module.
+    fn mixes_in_order(&self) -> Vec<Ulid> {
+        let mut order = vec![];
+        let mut left: HashSet<Ulid> = self.mixes.iter().map(|m| m.id).collect();
+        while !left.is_empty() {
+            let waits: HashSet<Ulid> = (self.submix_sends.iter())
+                .filter(|s| left.contains(&s.from))
+                .map(|s| s.into)
+                .collect();
+            let ready: Vec<Ulid> = left
+                .iter()
+                .filter(|m| !waits.contains(m))
+                .copied()
+                .collect();
+            if ready.is_empty() {
+                break;
+            }
+            left.retain(|m| waits.contains(m));
+            order.extend(ready);
         }
+        order
     }
 
-    /// Whether `source` is silent in every mix (no send is audible).
+    /// For each mix the sources in it, each with the sum over all ways it takes there of the
+    /// product of the weights along the way.
+    fn contents(
+        &self,
+        send: impl Fn(&MixSend) -> f64,
+        submix: impl Fn(&SubmixSend) -> f64,
+        silenced: impl Fn(Ulid, Ulid) -> bool,
+    ) -> BTreeMap<Ulid, BTreeMap<Ulid, f64>> {
+        let mut contents: BTreeMap<Ulid, BTreeMap<Ulid, f64>> = BTreeMap::new();
+        for mix in self.mixes_in_order() {
+            let mut sources: BTreeMap<Ulid, f64> = BTreeMap::new();
+            for s in self.sends.iter().filter(|s| s.mix == mix) {
+                *sources.entry(s.source).or_default() += send(s);
+            }
+            for s in self.submix_sends.iter().filter(|s| s.into == mix) {
+                for (source, weight) in contents.get(&s.from).into_iter().flatten() {
+                    *sources.entry(*source).or_default() += weight * submix(s);
+                }
+            }
+            for (source, weight) in &mut sources {
+                if silenced(*source, mix) {
+                    *weight = 0.0;
+                }
+            }
+            contents.insert(mix, sources);
+        }
+        contents
+    }
+
+    /// The linear gain the engine renders for each source in each mix it reaches, directly or
+    /// through other mixes, by (source, mix). Several ways add up. A mute button silences its source
+    /// in the mixes it covers, and so also in what those send on. A pair that is silent has gain 0;
+    /// one that is absent has no way at all (mix-minus).
+    ///
+    /// Always finite: even with every mix in every other one at +12 dB a gain stays below 1e23.
+    pub fn effective_gains(&self) -> BTreeMap<(Ulid, Ulid), f32> {
+        let contents = self.contents(
+            |s| linear(s.gain_db, s.muted),
+            |s| linear(s.gain_db, s.muted),
+            |source, mix| self.is_muted_by_button(source, mix),
+        );
+        by_source(contents, |gain| gain as f32)
+    }
+
+    /// In how many ways each source gets into each mix it reaches, by (source, mix).
+    pub fn ways(&self) -> BTreeMap<(Ulid, Ulid), u64> {
+        by_source(self.contents(|_| 1.0, |_| 1.0, |_, _| false), |n| n as u64)
+    }
+
+    /// The largest peak of each mix: all its sources at full scale. Mute buttons do not count, as
+    /// they are released at any time.
+    pub fn mix_peaks(&self) -> BTreeMap<Ulid, f64> {
+        let contents = self.contents(
+            |s| linear(s.gain_db, s.muted),
+            |s| linear(s.gain_db, s.muted),
+            |_, _| false,
+        );
+        (contents.into_iter())
+            .map(|(mix, sources)| (mix, sources.values().sum()))
+            .collect()
+    }
+
+    /// Whether `source` is silent in every mix.
     pub fn is_source_silent(&self, source: Ulid) -> bool {
-        self.sends
-            .iter()
-            .filter(|s| s.source == source)
-            .all(|s| self.effective_send_gain(s) == 0.0)
+        (self.effective_gains().iter())
+            .filter(|((s, _), _)| *s == source)
+            .all(|(_, gain)| *gain == 0.0)
     }
 
     /// Add `mix` to (or remove it from) the list of a source's mute button.
@@ -398,9 +585,10 @@ impl Profile {
     }
 
     /// Make the stored matrix consistent: drop sends and mute assignments to
-    /// unknown sources or mixes and duplicate sends, clamp levels, release mute
+    /// unknown sources or mixes, duplicate sends and a mix send that closes a
+    /// loop (of those in it the last), clamp levels, release mute
     /// buttons whose mixes are all gone, and give a target without a valid mix
-    /// a silent one: a mix without sends, or a new empty mix.
+    /// a silent one: a mix nothing goes into, or a new empty mix.
     /// Returns what was changed. A profile the matrix cannot hold (more sources
     /// or mixes than it has, or a target without a mix when every mix is
     /// audible and there is no room for another) is an error: repairing it
@@ -429,22 +617,25 @@ impl Profile {
         self.sends.retain(|s| {
             sources.contains(&s.source) && mixes.contains(&s.mix) && pairs.insert((s.source, s.mix))
         });
-        if self.sends.len() != before {
-            notes.push(format!(
-                "dropped {} dangling or duplicate sends",
-                before - self.sends.len()
-            ));
+        let mut dropped = before - self.sends.len();
+        for send in std::mem::take(&mut self.submix_sends) {
+            let known = mixes.contains(&send.from) && mixes.contains(&send.into);
+            if !known || self.submix_send(send.from, send.into).is_some() {
+                dropped += 1;
+            } else if let Some(loop_) = self.submix_loop(send.from, send.into) {
+                notes.push(format!("dropped a mix send: {loop_}"));
+            } else {
+                self.submix_sends.push(send);
+            }
+        }
+        if dropped > 0 {
+            notes.push(format!("dropped {dropped} dangling or duplicate sends"));
         }
         for send in &mut self.sends {
-            let clamped = if send.gain_db.is_finite() {
-                send.gain_db.clamp(MIN_SEND_DB, MAX_SEND_DB)
-            } else {
-                MIN_SEND_DB
-            };
-            if clamped.to_bits() != send.gain_db.to_bits() {
-                notes.push(format!("clamped send level {}", send.gain_db));
-                send.gain_db = clamped;
-            }
+            repair_db(&mut send.gain_db, &mut notes);
+        }
+        for send in &mut self.submix_sends {
+            repair_db(&mut send.gain_db, &mut notes);
         }
         let released = self.prune_mute_mixes(&mixes);
         if released > 0 {
@@ -464,7 +655,10 @@ impl Profile {
             let silent = self
                 .mixes
                 .iter()
-                .find(|m| !self.sends.iter().any(|s| s.mix == m.id))
+                .find(|m| {
+                    !self.sends.iter().any(|s| s.mix == m.id)
+                        && !self.submix_sends.iter().any(|s| s.into == m.id)
+                })
                 .map(|m| m.id);
             let fallback = match silent {
                 Some(id) => id,
@@ -494,6 +688,15 @@ impl Profile {
         }
         Ok(notes)
     }
+}
+
+fn by_source<T>(
+    contents: BTreeMap<Ulid, BTreeMap<Ulid, f64>>,
+    value: impl Fn(f64) -> T,
+) -> BTreeMap<(Ulid, Ulid), T> {
+    let pairs = (contents.into_iter())
+        .flat_map(|(mix, sources)| sources.into_iter().map(move |(s, v)| ((s, mix), v)));
+    pairs.map(|(pair, v)| (pair, value(v))).collect()
 }
 
 #[cfg(test)]
@@ -592,7 +795,7 @@ mod tests {
         let b = p.create_mix("B").unwrap();
         p.add_send(source, a, 6.0).unwrap();
         p.add_send(source, b, -6.0).unwrap();
-        let gain = |p: &Profile, mix| p.effective_send_gain(p.send(source, mix).unwrap());
+        let gain = |p: &Profile, mix| p.effective_gains()[&(source, mix)];
         assert!((gain(&p, a) - 10f32.powf(0.3)).abs() < 1e-6);
 
         p.set_send_mute(source, a, true).unwrap();
@@ -825,5 +1028,217 @@ mod tests {
         states(&mut p, &[a, b], &[mix], &[mix]);
         assert_eq!(p.button_mute(source), ButtonMute::SomeMixes);
         assert_eq!(p.mute_switch(source), (vec![a, b], false));
+    }
+
+    /// A profile with one source and the named mixes.
+    fn nest(names: &[&str]) -> (Profile, Ulid, Vec<Ulid>) {
+        let (mut p, source, _) = profile();
+        let mixes = names.iter().map(|n| p.create_mix(n).unwrap()).collect();
+        (p, source, mixes)
+    }
+
+    fn close(gain: f32, db: f64) -> bool {
+        (f64::from(gain) / 10f64.powf(db / 20.0) - 1.0).abs() < 1e-6
+    }
+
+    #[test]
+    fn a_source_goes_wherever_its_mix_goes_and_several_ways_add_up() {
+        let (mut p, source, m) = nest(&["Music", "Headphones", "Stream", "Other"]);
+        p.add_send(source, m[0], -6.0).unwrap();
+        p.add_submix_send(m[0], m[1], -3.0).unwrap();
+        p.add_submix_send(m[1], m[2], 2.0).unwrap();
+        let gains = p.effective_gains();
+        assert!(close(gains[&(source, m[0])], -6.0));
+        assert!(close(gains[&(source, m[1])], -9.0));
+        assert!(close(gains[&(source, m[2])], -7.0));
+        assert!(!gains.contains_key(&(source, m[3])), "mix-minus");
+
+        // Also directly into Stream, and from Music past Headphones.
+        p.add_send(source, m[2], -20.0).unwrap();
+        p.add_submix_send(m[0], m[2], 0.0).unwrap();
+        let sum: f64 = [-7.0, -20.0, -6.0]
+            .map(|db| 10f64.powf(db / 20.0))
+            .iter()
+            .sum();
+        assert!((f64::from(p.effective_gains()[&(source, m[2])]) - sum).abs() < 1e-6);
+        assert_eq!(p.ways()[&(source, m[2])], 3);
+        assert_eq!(p.ways()[&(source, m[1])], 1);
+        assert!((p.mix_peaks()[&m[2]] - sum).abs() < 1e-6);
+        assert_eq!(p.mix_peaks()[&m[3]], 0.0);
+    }
+
+    #[test]
+    fn a_silent_mix_send_keeps_its_pairs_at_gain_zero() {
+        let (mut p, source, m) = nest(&["Music", "Headphones"]);
+        p.add_send(source, m[0], 0.0).unwrap();
+        p.add_submix_send(m[0], m[1], 0.0).unwrap();
+        let pairs: Vec<_> = p.effective_gains().into_keys().collect();
+        p.set_submix_send_mute(m[0], m[1], true).unwrap();
+        let muted = p.effective_gains();
+        p.set_submix_send_mute(m[0], m[1], false).unwrap();
+        p.set_submix_send_gain(m[0], m[1], MIN_SEND_DB).unwrap();
+        for gains in [muted, p.effective_gains()] {
+            assert_eq!(gains[&(source, m[0])], 1.0);
+            assert_eq!(gains[&(source, m[1])], 0.0);
+            assert_eq!(gains.into_keys().collect::<Vec<_>>(), pairs);
+        }
+        p.remove_submix_send(m[0], m[1]).unwrap();
+        assert!(!p.effective_gains().contains_key(&(source, m[1])));
+    }
+
+    #[test]
+    fn a_mute_button_silences_its_mix_and_what_that_mix_sends_on() {
+        let (mut p, source, m) = nest(&["Music", "Headphones", "Recording"]);
+        p.add_send(source, m[0], 0.0).unwrap();
+        p.add_submix_send(m[0], m[1], 0.0).unwrap();
+        p.add_submix_send(m[1], m[2], 0.0).unwrap();
+        let mut heard = |covered: usize| {
+            let states = &mut p.devices.sources.virtual_devices[0].mute_states;
+            states.mute_state.insert(MuteTarget::TargetA);
+            states.mute_targets[MuteTarget::TargetA] = HashSet::from([m[covered]]);
+            let gains = p.effective_gains();
+            [0, 1, 2].map(|mix| gains[&(source, m[mix])] > 0.0)
+        };
+        assert_eq!(heard(0), [false, false, false]);
+        assert_eq!(heard(1), [true, false, false], "also where it comes nested");
+        assert_eq!(heard(2), [true, true, false]);
+        assert!(p.mix_peaks()[&m[2]] > 0.0, "the button can be released");
+    }
+
+    #[test]
+    fn thirty_two_mixes_deep_every_gain_is_finite() {
+        for db in [MAX_SEND_DB, -89.9] {
+            let (mut p, source, _) = profile();
+            while p.mixes.len() < MAX_MIXES {
+                p.create_mix(&format!("m{}", p.mixes.len())).unwrap();
+            }
+            // Listed last to first, so that nothing depends on the order of the mixes.
+            p.mixes.reverse();
+            let m: Vec<Ulid> = p.mixes.iter().rev().map(|mix| mix.id).collect();
+            p.add_send(source, m[0], db).unwrap();
+            for i in 1..MAX_MIXES {
+                p.add_submix_send(m[i - 1], m[i], db).unwrap();
+            }
+            let last = p.effective_gains()[&(source, m[MAX_MIXES - 1])];
+            if db > 0.0 {
+                assert!(close(last, 32.0 * 12.0), "{last}");
+            } else {
+                assert_eq!(last, 0.0, "too quiet for a number is silent");
+            }
+            // Every mix in every later one.
+            for from in 0..MAX_MIXES {
+                if from > 0 {
+                    p.add_send(source, m[from], db).unwrap();
+                }
+                for into in from + 2..MAX_MIXES {
+                    p.add_submix_send(m[from], m[into], db).unwrap();
+                }
+            }
+            assert!(p.effective_gains().values().all(|gain| *gain < 1e23));
+            assert_eq!(p.ways()[&(source, m[MAX_MIXES - 1])], 1 << 31);
+            assert!(p.add_submix_send(m[31], m[0], 0.0).is_err());
+        }
+    }
+
+    #[test]
+    fn a_loop_is_refused_by_name() {
+        let (mut p, _, m) = nest(&["Music", "Headphones", "Stream"]);
+        let refused = p.add_submix_send(m[0], m[0], 0.0).unwrap_err();
+        assert_eq!(refused, "Music cannot go into itself");
+        p.add_submix_send(m[0], m[1], 0.0).unwrap();
+        p.add_submix_send(m[1], m[2], 0.0).unwrap();
+        // Also through a muted send: it can be unmuted at any time.
+        p.set_submix_send_mute(m[0], m[1], true).unwrap();
+        let refused = p.add_submix_send(m[2], m[0], 0.0).unwrap_err();
+        assert!(
+            refused.contains("(Music -> Headphones -> Stream)"),
+            "{refused}"
+        );
+        assert!(p.add_submix_send(m[1], m[0], 0.0).is_err());
+        assert!(p.add_submix_send(m[0], m[1], 0.0).is_err(), "duplicate");
+        assert!(p.add_submix_send(m[0], m[2], 12.1).is_err());
+        assert!(p.add_submix_send(m[0], Ulid::generate(), 0.0).is_err());
+        assert!(p.set_submix_send_gain(m[0], m[1], -91.0).is_err());
+        assert!(p.remove_submix_send(m[0], m[2]).is_err());
+        assert_eq!(p.submix_sends.len(), 2);
+        p.add_submix_send(m[0], m[2], 0.0).unwrap(); // Two ways, no loop.
+    }
+
+    #[test]
+    fn deleting_a_mix_takes_its_mix_sends_both_ways() {
+        let (mut p, source, m) = nest(&["Music", "Headphones", "Stream"]);
+        let target = p.target_ids()[0];
+        p.add_send(source, m[0], 0.0).unwrap();
+        p.add_submix_send(m[0], m[1], 0.0).unwrap();
+        p.add_submix_send(m[1], m[2], 0.0).unwrap();
+        p.set_target_mix(target, m[1]).unwrap();
+        assert!(p.delete_mix(m[1]).is_err(), "a target plays it");
+        assert_eq!(
+            p.submix_sends.len(),
+            2,
+            "a refused deletion changes nothing"
+        );
+        p.set_target_mix(target, m[2]).unwrap();
+        p.delete_mix(m[1]).unwrap();
+        assert!(p.submix_sends.is_empty());
+        assert!(!p.effective_gains().contains_key(&(source, m[2])));
+        assert!(p.repair_matrix().unwrap().is_empty());
+    }
+
+    #[test]
+    fn repair_drops_the_mix_send_that_closes_a_loop() {
+        let (mut p, source, m) = nest(&["Music", "Headphones", "Stream"]);
+        let target = p.target_ids()[0];
+        let silent = p.target_mix(target).unwrap();
+        p.add_send(source, m[0], 0.0).unwrap();
+        let send = |from, into, gain_db| SubmixSend {
+            from,
+            into,
+            gain_db,
+            muted: false,
+        };
+        p.submix_sends = vec![
+            send(m[0], m[1], 40.0),
+            send(m[1], m[2], f32::NAN),
+            send(m[2], m[0], 0.0),
+            send(m[1], m[1], 0.0),
+            send(m[0], m[1], 0.0),
+            send(m[0], Ulid::generate(), 0.0),
+        ];
+        // Until it is repaired, what is in the loop has no gain, and nothing hangs.
+        assert!(p.effective_gains().is_empty());
+        let notes = p.repair_matrix().unwrap();
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("Stream cannot go into Music")),
+            "{notes:?}"
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("dropped 2 dangling")),
+            "{notes:?}"
+        );
+        let expected = [send(m[0], m[1], MAX_SEND_DB), send(m[1], m[2], MIN_SEND_DB)];
+        assert_eq!(p.submix_sends, expected);
+        assert!(p.repair_matrix().unwrap().is_empty());
+
+        // An output that lost its mix gets none that another mix feeds.
+        p.devices.targets.virtual_devices[0].mix = Ulid::generate();
+        p.delete_mix(silent).unwrap();
+        p.repair_matrix().unwrap();
+        let mix = p.target_mix(target).unwrap();
+        assert!(!m.contains(&mix));
+    }
+
+    #[test]
+    fn a_profile_without_mix_sends_still_loads() {
+        let mut stored = serde_json::to_value(Profile::base_settings()).unwrap();
+        stored
+            .as_object_mut()
+            .unwrap()
+            .remove("submix_sends")
+            .unwrap();
+        let p: Profile = serde_json::from_value(stored).unwrap();
+        assert!(p.submix_sends.is_empty());
     }
 }

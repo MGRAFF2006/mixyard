@@ -40,6 +40,10 @@ pub struct Profile {
     #[serde(default)]
     pub sends: Vec<MixSend>,
 
+    /// Mixyard: the mixes that go into other mixes, never in a loop.
+    #[serde(default)]
+    pub submix_sends: Vec<SubmixSend>,
+
     /// The expected Quantum of the audio devices
     #[serde(default)]
     pub audio_node_quantum: Option<Quantum>,
@@ -106,6 +110,17 @@ pub struct MixSend {
     pub mix: Ulid,
     /// From [`MIN_SEND_DB`] (silence) to [`MAX_SEND_DB`]. Mixes may sum above
     /// full scale; that is a warning, not an error, and nothing limits it.
+    pub gain_db: f32,
+    pub muted: bool,
+}
+
+/// Mixyard: the level at which one mix goes into another, as a whole. The engine renders no mix from
+/// a mix: it gets each source's gain in each mix ([`Profile::effective_gains`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubmixSend {
+    pub from: Ulid,
+    pub into: Ulid,
+    /// Same range as [`MixSend::gain_db`].
     pub gain_db: f32,
     pub muted: bool,
 }

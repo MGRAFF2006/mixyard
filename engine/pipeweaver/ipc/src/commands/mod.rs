@@ -84,17 +84,22 @@ pub enum APICommand {
     SetTargetMediaKeys(Ulid, MediaKeys),
 
     // The N-mix matrix. Mixes are rendered by the engine; every target plays
-    // one mix; a source reaches a mix only through a send.
+    // one mix; a source reaches a mix only through a send, its own or that of a mix it is in.
     /// Name -> the new mix's id.
     CreateMix(String),
     RenameMix(Ulid, String),
-    /// Rejected while a target plays the mix.
+    /// Rejected while a target plays the mix. Its sends go, also those into and from other mixes.
     DeleteMix(Ulid),
     /// Source, mix, level in dB (-90 to +12).
     AddSend(Ulid, Ulid, f32),
     RemoveSend(Ulid, Ulid),
     SetSendGain(Ulid, Ulid, f32),
     SetSendMute(Ulid, Ulid, bool),
+    /// Mixyard: a mix, the mix it goes into, level in dB (-90 to +12). Rejected if it closes a loop.
+    AddSubmixSend(Ulid, Ulid, f32),
+    RemoveSubmixSend(Ulid, Ulid),
+    SetSubmixSendGain(Ulid, Ulid, f32),
+    SetSubmixSendMute(Ulid, Ulid, bool),
     /// Target, mix.
     SetTargetMix(Ulid, Ulid),
 

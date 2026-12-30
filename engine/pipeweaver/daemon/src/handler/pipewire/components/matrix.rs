@@ -4,7 +4,9 @@
 //! source's chain (node, pass-through or custom filters) feeds that source's
 //! input pair, and each target's chain starts at its mix's output pair. Sends,
 //! levels and mutes never touch links; they become a [`MatrixSpec`] that the
-//! filter's callback applies with a 10 ms ramp.
+//! filter's callback applies with a 10 ms ramp. A mix that goes into another one
+//! becomes sends of its sources too ([`Profile::effective_gains`]), so nesting
+//! costs no time and the callback knows nothing of it.
 
 use crate::handler::pipewire::components::links::LinkManagement;
 use crate::handler::pipewire::components::node::NodeManagement;
@@ -324,6 +326,7 @@ impl MatrixManagement for PipewireManager {
     }
 
     async fn matrix_fade_out_source(&mut self, id: Ulid) {
+        // One that is only heard through nested mixes has a send into the innermost.
         if !self.profile.sends.iter().any(|send| send.source == id) {
             return;
         }
@@ -498,16 +501,14 @@ impl MatrixLocal for PipewireManager {
     fn matrix_spec(&mut self) -> MatrixSpec {
         let sources = &self.matrix.sources;
         let mixes = &self.matrix.mixes;
-        let sends = self
-            .profile
-            .sends
-            .iter()
-            .filter(|send| self.matrix.faded_out != Some(send.source))
-            .filter_map(|send| {
+        // Mixyard: also what reaches a mix through another mix.
+        let sends = (self.profile.effective_gains().into_iter())
+            .filter(|((source, _), _)| self.matrix.faded_out != Some(*source))
+            .filter_map(|((source, mix), gain)| {
                 Some(MatrixSend {
-                    source: *sources.get(&send.source)?,
-                    mix: *mixes.get(&send.mix)?,
-                    gain: self.profile.effective_send_gain(send),
+                    source: *sources.get(&source)?,
+                    mix: *mixes.get(&mix)?,
+                    gain,
                 })
             })
             .collect();

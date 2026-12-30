@@ -184,6 +184,26 @@ impl IPCHandlerLocal for PipewireManager {
                 .set_send_mute(source, mix, muted)
                 .map(|_| Resp::Ok)
                 .map_err(profile_err),
+            Cmd::AddSubmixSend(from, into, gain_db) => self
+                .profile
+                .add_submix_send(from, into, gain_db)
+                .map(|_| Resp::Ok)
+                .map_err(profile_err),
+            Cmd::RemoveSubmixSend(from, into) => self
+                .profile
+                .remove_submix_send(from, into)
+                .map(|_| Resp::Ok)
+                .map_err(profile_err),
+            Cmd::SetSubmixSendGain(from, into, gain_db) => self
+                .profile
+                .set_submix_send_gain(from, into, gain_db)
+                .map(|_| Resp::Ok)
+                .map_err(profile_err),
+            Cmd::SetSubmixSendMute(from, into, muted) => self
+                .profile
+                .set_submix_send_mute(from, into, muted)
+                .map(|_| Resp::Ok)
+                .map_err(profile_err),
             Cmd::SetTargetMix(target, mix) => {
                 self.set_target_mix(target, mix).await.map(|_| Resp::Ok)
             }
