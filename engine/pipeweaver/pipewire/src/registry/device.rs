@@ -2,6 +2,7 @@ use anyhow::{Result, bail};
 
 use crate::registry::device_node::RegistryDeviceNode;
 use crate::store::Store;
+use pipeweaver_shared::DeviceHardware;
 use pipewire::device::{Device, DeviceChangeMask, DeviceListener};
 use pipewire::keys::{DEVICE_DESCRIPTION, DEVICE_NAME, DEVICE_NICK, OBJECT_SERIAL};
 use pipewire::registry::{GlobalObject, RegistryRc};
@@ -37,6 +38,14 @@ pub fn handle_device(
             let listener = proxy
                 .add_listener_local()
                 .info(move |info| {
+                    // Mixyard: without a change of theirs, the properties are empty.
+                    if info.change_mask().contains(DeviceChangeMask::PROPS)
+                        && let Some(props) = info.props()
+                        && let Some(store) = info_local.upgrade()
+                        && let Some(dev) = store.borrow_mut().unmanaged_devices.get_mut(&id)
+                    {
+                        dev.hardware = hardware(props);
+                    }
                     // For some reason, subscribe_params doesn't seem to work, so instead
                     // we'll listen for param changes, then call an enum to fetch the changes
                     if info.change_mask().contains(DeviceChangeMask::PARAMS)
@@ -147,9 +156,21 @@ pub fn handle_device(
     }
 }
 
+/// Mixyard: what tells which hardware a device is. BlueZ's own name for it is `device.alias` here;
+/// the description is the name the user may have given it.
+pub(crate) fn hardware(props: &DictRef) -> DeviceHardware {
+    let get = |key| props.get(key).map(str::to_string);
+    DeviceHardware {
+        bluetooth_address: get("api.bluez5.address"),
+        bluetooth_name: get("device.alias"),
+        sysfs_path: get("device.sysfs.path"),
+    }
+}
+
 #[allow(unused)]
 pub(crate) struct RegistryDevice {
     object_serial: u32,
+    pub(crate) hardware: DeviceHardware,
 
     nickname: Option<String>,
     description: Option<String>,
@@ -183,6 +204,7 @@ impl From<&DictRef> for RegistryDevice {
 
         Self {
             object_serial,
+            hardware: DeviceHardware::default(),
             nickname,
             description,
             name,

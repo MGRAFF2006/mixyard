@@ -63,7 +63,10 @@ directories = "6.0"
 simplelog = "0.12"
 
 ### Async Runtime ###
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["net"] }
+
+### Mixyard: media players (MPRIS). Already here for the portal and the tray.
+zbus = { version = "5.17", default-features = false, features = ["tokio"] }
 
 ### CLI
 clap = { workspace = true }

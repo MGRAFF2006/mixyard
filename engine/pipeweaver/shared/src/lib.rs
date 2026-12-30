@@ -188,6 +188,16 @@ pub struct AppDefinition {
     pub name: String,
 }
 
+/// Mixyard: what tells which hardware a sound device belongs to, as PipeWire reports it: for a
+/// Bluetooth device its address and the name it gave itself, for others their place in sysfs.
+#[derive(Debug, Default, Clone, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct DeviceHardware {
+    pub bluetooth_address: Option<String>,
+    pub bluetooth_name: Option<String>,
+    pub sysfs_path: Option<String>,
+}
+
 #[derive(Debug, Copy, Clone, Hash, Eq, PartialEq)]
 #[cfg_attr(feature = "enum-map", derive(Enum))]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]

@@ -5,6 +5,7 @@ use crate::handler::pipewire::manager::{
 use crate::handler::primary_worker::ManagerMessage::{
     Execute, ExecuteAt, GetAudioConfiguration, SetAudioQuantum, SetMetering,
 };
+use crate::media;
 use crate::profile_file::{read_profile, write_profile};
 use crate::servers::http_server::{MeterEvent, PatchEvent};
 use crate::settings::check_settings_path;
@@ -57,6 +58,8 @@ pub struct PrimaryWorker {
 
     shutdown: Stop,
     settings: Arc<RwLock<GlobalSettings>>,
+    /// Mixyard: how far the devices' play and skip buttons work.
+    media_keys: watch::Receiver<media::Report>,
 }
 
 impl PrimaryWorker {
@@ -66,6 +69,7 @@ impl PrimaryWorker {
         meter: Sender<MeterEvent>,
         manager_alive: watch::Sender<bool>,
         settings: Arc<RwLock<GlobalSettings>>,
+        media_keys: watch::Receiver<media::Report>,
     ) -> Self {
         Self {
             last_status: None,
@@ -75,6 +79,7 @@ impl PrimaryWorker {
 
             shutdown,
             settings,
+            media_keys,
         }
     }
 
@@ -320,6 +325,8 @@ impl PrimaryWorker {
                         }
                     }
 
+                    Ok(()) = self.media_keys.changed() => unread.changed = true,
+
                     _ = profile_tick.tick() => {
                         if profile_changed {
                             profile_changed = false;
@@ -564,6 +571,7 @@ impl PrimaryWorker {
         });
         status.config.global_settings = *self.settings.read().await;
         status.config.http_settings = http_settings();
+        status.media_keys = self.media_keys.borrow_and_update().clone();
 
         let serial = self.last_status.as_ref().map_or(0, |s| s.serial);
         status.serial = serial + 1;
@@ -929,9 +937,25 @@ pub async fn start_primary_worker(
     config_path: PathBuf,
     settings: Arc<RwLock<GlobalSettings>>,
 ) -> Result<()> {
-    let mut manager =
-        PrimaryWorker::new(shutdown, broadcast_tx, meter_tx, manager_alive_tx, settings);
-    manager.run(message_receiver, config_path).await
+    let (report, media_keys) = watch::channel(media::Report::new());
+    let media = task::spawn(media::run(
+        shutdown.clone(),
+        broadcast_tx.subscribe(),
+        manager_alive_tx.subscribe(),
+        report,
+    ));
+    let mut manager = PrimaryWorker::new(
+        shutdown,
+        broadcast_tx,
+        meter_tx,
+        manager_alive_tx,
+        settings,
+        media_keys,
+    );
+    let result = manager.run(message_receiver, config_path).await;
+    // It ends with the daemon, as the worker does, and gives the devices back.
+    let _ = media.await;
+    result
 }
 
 #[cfg(test)]
@@ -948,7 +972,8 @@ mod tests {
         let (meter, _) = broadcast::channel(4);
         let (alive, _) = watch::channel(true);
         let settings = Arc::new(RwLock::new(GlobalSettings::default()));
-        PrimaryWorker::new(Stop::new(), patch, meter, alive, settings)
+        let (_, media_keys) = watch::channel(media::Report::new());
+        PrimaryWorker::new(Stop::new(), patch, meter, alive, settings, media_keys)
     }
 
     /// A stand-in for the engine: it applies the change, then either answers the status request

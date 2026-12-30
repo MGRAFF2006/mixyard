@@ -160,6 +160,8 @@ export default {
   padding: 0;
   top: 0;
   z-index: 100;
+  max-height: calc(100vh - 10px);
+  overflow-y: auto;
   box-shadow: 2px 4px 6px rgba(0, 0, 0, 0.3);
 }
 

@@ -9,9 +9,10 @@ impl Store {
         self.unmanaged_clients.insert(id, device);
     }
 
-    pub fn unmanaged_client_set_binary(&mut self, id: u32, name: String) {
+    pub fn unmanaged_client_set_process(&mut self, id: u32, name: String, pid: Option<u32>) {
         let nodes = if let Some(client) = self.unmanaged_clients.get_mut(&id) {
             client.application_binary = Some(name);
+            client.application_pid = pid;
             client.nodes.clone()
         } else {
             vec![]

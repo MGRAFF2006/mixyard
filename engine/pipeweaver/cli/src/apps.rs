@@ -1,10 +1,12 @@
 //! `mixyard apps`: send an application to a channel, now and every time it runs, and take that
-//! back. Like effects, routes belong to the engine's own profile: `apply` leaves them alone.
+//! back. Like effects, routes belong to the engine's own profile: `apply` leaves them alone. So does
+//! what the play and skip buttons of an output's devices act on (`mixyard media-keys`).
 
 use crate::daemon::Engine;
 use crate::engine::{not_reachable, rejected, text, transport, usage};
 use crate::offline::{CliError, write_json};
 use pipeweaver_ipc::commands::{APICommand, DaemonStatus};
+use pipeweaver_profile::MediaKeys;
 use pipeweaver_shared::{AppDefinition, DeviceType};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -264,6 +266,71 @@ pub fn keep_level(args: &[OsString], output: &mut impl Write) -> Result<(), CliE
     )
 }
 
+/// `media-keys OUTPUT off|heard|primary APPLICATION`
+pub fn media_keys(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
+    let args = args.iter().map(text).collect::<Result<Vec<_>, _>>()?;
+    let (name, application) = match args.as_slice() {
+        [name, "off" | "heard"] => (*name, None),
+        [name, "primary", application] => (*name, Some(*application)),
+        _ => return Err(usage()),
+    };
+    let mut engine = Engine::connect().map_err(not_reachable)?;
+    let status = engine.status().map_err(transport)?;
+    let outputs = &status.audio.profile.devices.targets.physical_devices;
+    let fits = |output: &&pipeweaver_profile::PhysicalTargetDevice| output.description.name == name;
+    let id = match outputs.iter().find(fits) {
+        Some(output) => output.description.id,
+        None => {
+            let names: Vec<_> = outputs.iter().map(|o| &*o.description.name).collect();
+            return Err(CliError::new(
+                "no-such-output",
+                format!(
+                    "There is no output {name:?} for a device with buttons; there are: {}",
+                    names.join(", ")
+                ),
+                3,
+            ));
+        }
+    };
+    let keys = match application {
+        Some(application) => primary(&apps(&status), application)?,
+        None if args[1] == "heard" => MediaKeys::Heard,
+        None => MediaKeys::Off,
+    };
+    let on = keys != MediaKeys::Off;
+    (engine.run(APICommand::SetTargetMediaKeys(id, keys)))
+        .map_err(transport)?
+        .map_err(rejected)?;
+    if on {
+        // The daemon looks for the buttons and the players now.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let status = engine.status().map_err(transport)?;
+    let report = (crate::status::media_keys(&status).into_iter()).find(|r| r.output == name);
+    write_json(
+        output,
+        &json!({"schemaVersion": 1, "mode": "media-keys", "output": name, "on": on, "state": report}),
+    )
+}
+
+/// The application called `wanted`, or one that Mixyard does not see now by PROCESS/NAME.
+fn primary(apps: &[App], wanted: &str) -> Result<MediaKeys, CliError> {
+    let (process, name) = match find(apps, wanted, Some(DeviceType::Source), false) {
+        Ok(app) => (app.process.clone(), app.name.clone()),
+        Err(error) => match wanted.split_once('/') {
+            Some((process, name))
+                if error.code == "no-such-application"
+                    && !process.is_empty()
+                    && !name.is_empty() =>
+            {
+                (process.into(), name.into())
+            }
+            _ => return Err(error),
+        },
+    };
+    Ok(MediaKeys::Primary { process, name })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,6 +388,25 @@ mod tests {
     }
 
     #[test]
+    fn a_primary_application_need_not_run() {
+        let apps = [
+            app(DeviceType::Source, "firefox", "Firefox"),
+            app(DeviceType::Target, "obs", "OBS"),
+        ];
+        let is = |wanted: &str| match primary(&apps, wanted) {
+            Ok(MediaKeys::Primary { process, name }) => format!("{process}/{name}"),
+            Ok(other) => panic!("{other:?}"),
+            Err(error) => error.code.to_string(),
+        };
+        assert_eq!(is("firefox"), "firefox/Firefox");
+        assert_eq!(is("FIREFOX/firefox"), "firefox/Firefox");
+        assert_eq!(is("spotify/Spotify"), "spotify/Spotify");
+        // It records, so no button acts on it; and a name alone could be anything.
+        assert_eq!(is("obs"), "no-such-application");
+        assert_eq!(is("spotify/"), "no-such-application");
+    }
+
+    #[test]
     fn wrong_arguments_are_usage_errors_before_the_engine_is_asked() {
         for args in [
             &["route", "obs"][..],
@@ -336,5 +422,12 @@ mod tests {
                 .code,
             "usage"
         );
+        for args in [&["Phones"][..], &["Phones", "on"], &["Phones", "primary"]] {
+            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            assert_eq!(
+                media_keys(&args, &mut Vec::new()).unwrap_err().code,
+                "usage"
+            );
+        }
     }
 }

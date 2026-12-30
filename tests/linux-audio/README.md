@@ -34,6 +34,7 @@ graph:
 | 22. Above full scale | (Runs after case 8.) A tone at 0.8 through a +6 dB send leaves the mix at 1.596: neither clipped nor limited | `levels` |
 | 23. Live effects | (Runs after case 17.) A source gets effects while it plays, without a click, and with every stage off they are a copy. Five equalizer bands and the low cut give the levels of the RBJ cookbook's formulas, computed apart from Mixyard's code, within 0.03 dB; compressor, gate and limiter hold their static curves; `mixyard effects levels` reports what was measured. Every parameter and switch turned from end to end, going through the presets, and taking the effects out make no click and no forbidden call on the data thread. On an output next to another filter, in both orders, both count, also after an engine reset; a value out of range and a second set of effects are refused; removed channels leave no filter behind | `levels`, `pwh.py eq-gain`, `smooth`, `stats`, rt-audit |
 | 24. Applications and levels | (With a daemon of its own, before case 19; the earlier ones must write no stream target.) WirePlumber places the streams, as on a desktop. An application plays into the default device until a channel is chosen for it, then into that channel, also when it is started again, while another application stays; a recorder gets the mix, also the next time, and its file holds the mix's tone at its level. Taking a route back works while the application runs and while it does not. A level set with `wpctl` on an output goes back to the user's, `mixyard status` tells, a mute from outside stands, `keep-level off` lets a level stand, and Mixyard's own quick changes are not taken for another program's | `links`, `wpctl`, `levels`, daemon status |
+| 25. Buttons of a device | (After case 24, with its daemon.) Two sinks with the properties of Bluetooth headsets and an input device for each, and four players that play from a child process. While the setting is off, the daemon has no input device open. Switched on, it has that headset's buttons and not the other's. Play/pause pauses exactly the two players heard there, and a second press resumes exactly those, not one paused by hand before; the player on the other headset is asked nothing, nor is `playerctld`. Pause never starts anything, next goes to one player, a primary application is the only one asked, and with the send muted none is. A volume key gives the buttons back, and the reconnected headset's are taken again. They are given back when the device is detached or unplugged, when the setting is switched off and when the daemon stops, and taken again after an engine reset. The setting outlives a daemon restart | the players' own log of requests, `/proc/locks`, `/proc/PID/fd`, `mixyard status` |
 | 20. Soak | (Only with `--soak MINUTES`, alone, nightly for 30.) While applications come and go, levels and mutes move, every source and output runs effects, a mix and a source with changing effects are made, renamed and deleted, an output changes its mix and a UI opens and closes its meters, over and over: after 2 minutes of warm-up the daemon's memory grows by at most 8 MiB and the graph counts at most 6 xruns per minute (without the one a test player's own start may cost); with nothing playing, the daemon holds exactly as many threads and open files at the end as after 10 rounds; afterwards every mix still plays its levels, and the stop leaves nothing behind | `/proc`, `pw-top`, `pwh.py sample-loop`, `soak-check`, `levels` |
 
 Expected levels come from the dB values the test sets, not from the daemon.
@@ -154,6 +155,11 @@ with `<victim>`'s ports (`engine/pipeweaver/pipewire/src/store/fault.rs`).
 CI's audio lanes build with it; release builds never do. Without it, case 15
 fails at its first check.
 
+Case 25 needs it too: `MIXYARD_FAULT_INPUT=<directory>` holds the input devices
+the daemon finds, instead of the machine's (`daemon/src/media/buttons.rs`). The
+key events come from a pipe, and a lock on it stands for the grab, so the
+kernel's own grab (`EVIOCGRAB`) is not tested here.
+
 `MIXYARD_HARNESS_ALLOW_HOST=1` overrides the container check on a disposable
 machine. Logs, captures, `pw-dump` snapshots and each check's JSON land in
 `--out`; CI uploads them when a lane fails.
@@ -174,6 +180,9 @@ machine. Logs, captures, `pw-dump` snapshots and each check's JSON land in
   positive control and case 17. The audit needs a C
   compiler (`install-deps.sh` installs `gcc`) and `addr2line` (binutils) to
   name the code in a backtrace.
+- `apps.sh`: applications and levels (24).
+- `keys.sh`, `player.py`: the buttons of a device (25), with players that speak
+  MPRIS.
 - `cli.sh`: the product CLI `mixyard` against the daemon (16), run last.
 - `run.sh`: the cases above; `--rate HZ` sets the graph rate and
   `--matrix-only` runs cases 3–8 and 17 alone.

@@ -7,10 +7,10 @@
 #   --seconds N    length of each audio capture (default 3; the nightly run uses more)
 #   --rate HZ      graph rate (default 48000)
 #   --matrix-only  only the mix matrix and real-time cases (3-8, 17), e.g. at a second graph rate
-#   --effects-only only the live effects and the applications (23, 24)
+#   --effects-only only the live effects, the applications and the buttons (23-25)
 #   --soak MIN     only case 20: steady use for MIN minutes with bounded memory and xruns
 #
-# Order: 1, 2, 3-8 (matrix.sh), 12-15 and 21 (consent.sh), 17 (rt.sh), 23 (effects.sh), 9, 10, 11, 16 (cli.sh), 24 (apps.sh), 19;
+# Order: 1, 2, 3-8 (matrix.sh), 12-15 and 21 (consent.sh), 17 (rt.sh), 23 (effects.sh), 9, 10, 11, 16 (cli.sh), 24 (apps.sh), 25 (keys.sh), 19;
 # 18 is checked at the daemon starts of cases 1 and 10.
 #
 # Runs in a private PipeWire session with fake hardware (session.sh), never in
@@ -59,6 +59,7 @@ source "$MIXYARD_HARNESS/rt.sh"
 source "$MIXYARD_HARNESS/cli.sh"
 source "$MIXYARD_HARNESS/effects.sh"
 source "$MIXYARD_HARNESS/apps.sh"
+source "$MIXYARD_HARNESS/keys.sh"
 source "$MIXYARD_HARNESS/soak.sh"
 
 PORT=6498
@@ -238,6 +239,11 @@ rt_record_build "$SESSION_DIR" || fail "could not build rt-record (needs libpipe
 rt_audit_build "$SESSION_DIR" || fail "could not build rt-audit.so (needs a C compiler)"
 check "negative control detected: rt-audit sees an allocation, a futex wake and wait, and a contended pthread mutex on a data thread" \
   rt_audit_selftest
+# Case 25: where a daemon built with the fault-injection feature looks for input devices, in place
+# of the machine's own.
+INPUT_DIR=$SESSION_DIR/input
+mkdir -p "$INPUT_DIR/sys/class/input" "$INPUT_DIR/dev/input"
+export MIXYARD_FAULT_INPUT=$INPUT_DIR
 # The daemon's IPC socket (session_start set XDG_RUNTIME_DIR); daemon_stop checks it is gone.
 SOCK=$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket
 fake_hw_start || fail "fake hardware did not start"
@@ -292,10 +298,11 @@ fake_app() {
 }
 
 if [ "$EFFECTS_ONLY" = 1 ]; then
-  note "effects and applications cases only, at $RATE Hz"
+  note "effects, applications and buttons cases only, at $RATE Hz"
   daemon_start effects
   effects_cases
   apps_cases
+  keys_cases
   daemon_stop effects-only
   check "no Mixyard nodes or links after SIGTERM" pwh_ok no-owned-effects-only assert-no-owned --wait 5
   exit 0
@@ -880,6 +887,7 @@ check "graph nodes back to the baseline" diff "$CASE_OUT/baseline-nodes.txt" "$C
 # With a daemon of its own: the ones above must write no stream target at all.
 daemon_start apps
 apps_cases
+keys_cases
 daemon_stop apps
 check "no Mixyard nodes or links after SIGTERM" pwh_ok no-owned-apps assert-no-owned --wait 5
 

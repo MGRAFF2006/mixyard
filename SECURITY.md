@@ -46,6 +46,12 @@ otherwise.
   is restricted to the current user; `mixyard stop` works only there.
 - Real microphones are captured only after consent and real outputs play only
   while armed, per device and per engine session.
+- Mixyard opens an input device only while you let it handle the buttons of an
+  output (`mixyard media-keys`, off at first), only the one that belongs to the
+  attached headset or speaker, and never one with letter keys. It logs which
+  of its buttons did what, and nothing about other keys. The group `input`,
+  which this needs on most systems, lets all of your programs read every
+  keyboard; Mixyard does not add you to it.
 - No release binaries have been published yet. Build from source as described
   in the [README](README.md); when releases exist, verify downloads against the
   `SHA256SUMS` file attached to the release. Binaries are not code-signed yet.

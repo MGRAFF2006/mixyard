@@ -124,6 +124,10 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       reversible also in what WirePlumber remembers (suite case 24).
 - [x] Outputs that programs record from keep their level when a program changes
       it (suite case 24).
+- [x] The play and skip buttons of a headset or speaker act on the players
+      heard on that output, or on one chosen application: off until switched
+      on, per output (suite case 25, with a stand-in for the headset). Not yet
+      tried with a real one.
 - [ ] No Mixyard sink as the fallback default while no other output exists
       (accepted for 0.1; suite case 11 checks the fallback and that a real sink
       wins back, and the daemon's PipeWire protocol log shows that Mixyard

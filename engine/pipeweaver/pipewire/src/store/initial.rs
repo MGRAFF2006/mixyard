@@ -112,6 +112,7 @@ pub(super) mod tests {
             nickname: None,
             description: None,
             name: Some("sink".into()),
+            hardware: Default::default(),
             _proxy: None,
             _listener: None,
             port_count: Default::default(),

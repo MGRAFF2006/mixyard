@@ -1,4 +1,5 @@
 mod handler;
+mod media;
 mod platform;
 mod profile_file;
 mod servers;

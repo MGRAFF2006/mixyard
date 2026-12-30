@@ -211,6 +211,22 @@ pub struct PhysicalTargetDevice {
 
     #[serde(default)]
     pub attached_port_maps: Vec<Ulid>,
+
+    /// Mixyard: what the play and skip buttons of its devices act on.
+    #[serde(default)]
+    pub media_keys: MediaKeys,
+}
+
+/// Mixyard: what the play, pause, next and previous buttons on a device act on.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MediaKeys {
+    /// Mixyard leaves the buttons alone: the desktop decides.
+    #[default]
+    Off,
+    /// The players heard on this output.
+    Heard,
+    /// One application, while it is heard on this output.
+    Primary { process: String, name: String },
 }
 
 impl Default for VirtualSourceDevice {
@@ -240,6 +256,7 @@ impl Default for PhysicalTargetDevice {
             sync_with_devices: false,
 
             attached_port_maps: Default::default(),
+            media_keys: MediaKeys::Off,
         }
     }
 }

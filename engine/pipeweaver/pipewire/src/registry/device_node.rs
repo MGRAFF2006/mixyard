@@ -1,14 +1,16 @@
+use crate::registry::device::hardware;
 use crate::registry::port::RegistryPort;
 use crate::store::Store;
 use crate::store::utils::get_media_class;
 use crate::{DeviceNode, Direction, MediaClass, NodePort};
 use anyhow::{Result, anyhow, bail};
 use enum_map::EnumMap;
+use pipeweaver_shared::DeviceHardware;
 use pipewire::core::CoreRc;
 use pipewire::keys::{
     DEVICE_ID, MEDIA_CLASS, NODE_DESCRIPTION, NODE_NAME, NODE_NICK, OBJECT_PATH, OBJECT_SERIAL,
 };
-use pipewire::node::{Node, NodeListener};
+use pipewire::node::{Node, NodeChangeMask, NodeListener};
 use pipewire::registry::{GlobalObject, RegistryRc};
 use pipewire::spa::param::ParamType;
 use pipewire::spa::pod::serialize::PodSerializer;
@@ -54,6 +56,13 @@ pub fn handle_device_node(
                         let mut store = store.borrow_mut();
 
                         if store.unmanaged_device_node_get(id).is_some() {
+                            // Mixyard: without a change of theirs, the properties are empty.
+                            if info.change_mask().contains(NodeChangeMask::PROPS)
+                                && let Some(props) = info.props()
+                                && let Some(node) = store.unmanaged_device_node_get(id)
+                            {
+                                node.hardware = hardware(props);
+                            }
                             store.unmanaged_node_port_count_update(id, inputs, outputs);
 
                             if info.props().is_some() && store.unmanaged_node_set_clock_ready(id) {
@@ -89,6 +98,8 @@ pub(crate) struct RegistryDeviceNode {
     pub nickname: Option<String>,
     pub description: Option<String>,
     pub name: Option<String>,
+    /// Mixyard: its own, for a node without a PipeWire device.
+    pub hardware: DeviceHardware,
 
     pub(crate) _proxy: Option<Node>,
     pub(crate) _listener: Option<NodeListener>,
@@ -143,6 +154,7 @@ impl TryFrom<&DictRef> for RegistryDeviceNode {
             nickname,
             description,
             name,
+            hardware: DeviceHardware::default(),
 
             _proxy: None,
             _listener: None,
@@ -258,6 +270,7 @@ impl RegistryDeviceNode {
             name: self.name.clone(),
             nickname: self.nickname.clone(),
             description: self.description.clone(),
+            hardware: self.hardware.clone(),
 
             volume: self.volume,
             muted: self.muted,

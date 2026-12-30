@@ -4,6 +4,7 @@ use crate::store::Store;
 use crate::{DeviceRoute, Direction, MediaClass, PipewireReceiver};
 use anyhow::bail;
 use log::{debug, warn};
+use pipeweaver_shared::DeviceHardware;
 use std::time::{Duration, Instant};
 
 /// Mixyard: how long an unmute Mixyard sent waits for its report before a
@@ -223,7 +224,16 @@ impl Store {
         };
 
         let is_usable = node.usable_media_class().is_some();
-        let device_node = node.to_device_node(id, media_class, is_usable);
+        let mut device_node = node.to_device_node(id, media_class, is_usable);
+        // Mixyard: what the device says about its hardware goes before what its node says.
+        let device = node
+            .parent_id
+            .and_then(|id| self.unmanaged_devices.get(&id));
+        if let Some(device) = device
+            && device.hardware != DeviceHardware::default()
+        {
+            device_node.hardware = device.hardware.clone();
+        }
 
         // Mark as sent BEFORE sending to prevent race conditions
         if let Some(node) = self.unmanaged_device_nodes.get_mut(&id) {

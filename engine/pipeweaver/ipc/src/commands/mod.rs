@@ -1,9 +1,9 @@
 use enum_map::EnumMap;
 use json_patch::Patch;
-use pipeweaver_profile::{Filter, Profile};
+use pipeweaver_profile::{Filter, MediaKeys, Profile};
 use pipeweaver_shared::{
-    AppDefinition, AppTarget, Colour, DeviceType, EffectLevels, FilterConfig, FilterValue, FilterValueSet,
-    ForeignLinkReport, MuteState, MuteTarget, NodeType, OrderGroup, PortDirection, Quantum,
+    AppDefinition, AppTarget, Colour, DeviceHardware, DeviceType, EffectLevels, FilterConfig,
+    FilterValue, FilterValueSet, ForeignLinkReport, MuteState, MuteTarget, NodeType, OrderGroup, PortDirection, Quantum,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -80,6 +80,8 @@ pub enum APICommand {
     SetTargetVolume(Ulid, u8),
     /// Mixyard: virtual target; whether its level stays when another program changes it.
     SetTargetKeepLevel(Ulid, bool),
+    /// Mixyard: physical target; what the play and skip buttons of its devices act on.
+    SetTargetMediaKeys(Ulid, MediaKeys),
 
     // The N-mix matrix. Mixes are rendered by the engine; every target plays
     // one mix; a source reaches a mix only through a send.
@@ -184,6 +186,49 @@ pub struct DaemonStatus {
     /// status leaves out a patch with a serial it already has.
     #[serde(default)]
     pub serial: u64,
+    /// Mixyard: every physical target whose devices' buttons Mixyard was asked to handle.
+    #[serde(default)]
+    pub media_keys: HashMap<Ulid, MediaKeysState>,
+}
+
+/// Mixyard: how far the buttons of an output's devices work (`PhysicalTargetDevice::media_keys`).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaKeysState {
+    /// For each attached device, in the order of its `attached_devices`.
+    pub buttons: Vec<ButtonState>,
+    /// The players the buttons act on now: those heard there, or the primary one of them.
+    pub players: Vec<MediaPlayer>,
+    /// Players that play although Mixyard cannot tell where, so no button acts on them.
+    pub unplaced: Vec<String>,
+    /// The session bus, which players are controlled through, cannot be reached.
+    pub no_session_bus: bool,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaPlayer {
+    pub name: String,
+    pub playing: bool,
+}
+
+/// Mixyard: whether Mixyard gets the buttons of an attached device, and if not, why.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ButtonState {
+    /// Mixyard alone gets them.
+    Active,
+    /// The sound device is not there.
+    NotConnected,
+    /// No input device belongs to it.
+    NotFound,
+    /// Several input devices could be its buttons.
+    Ambiguous,
+    /// Its buttons come with other keys, such as volume, which the desktop would lose.
+    OtherKeys,
+    /// The user may not read input devices.
+    NoAccess,
+    /// Another program has them for itself.
+    Busy,
+    /// Another output with the same device has them already.
+    Shared,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -277,6 +322,8 @@ pub struct PhysicalDevice {
     pub name: Option<String>,
     pub description: Option<String>,
     pub is_usable: bool,
+    #[serde(default)]
+    pub hardware: DeviceHardware,
 
     pub volume: u8,
     pub muted: bool,
@@ -311,4 +358,7 @@ pub struct Application {
     /// Mixyard: its program forbids to move it, so a route does not reach it.
     #[serde(default)]
     pub dont_move: bool,
+    /// Mixyard: its process, as the program says.
+    #[serde(default)]
+    pub process_id: Option<u32>,
 }
