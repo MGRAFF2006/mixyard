@@ -117,6 +117,12 @@ rt_record_build() {
   cc -O2 -Wall -Werror -o "$RT_RECORD" "$MIXYARD_HARNESS/rt-record.c" $(pkg-config --cflags --libs libpipewire-0.3) -lpthread
 }
 
+# rt_late_build DIR: compiles the watch for stalls of the machine into DIR. Sets RT_LATE.
+rt_late_build() {
+  RT_LATE=$1/rt-late
+  cc -O2 -Wall -Werror -o "$RT_LATE" "$MIXYARD_HARNESS/rt-late.c" -lpthread
+}
+
 # rt_record_selftest: the recorder loses nothing while its file cannot be written for two seconds,
 # and it says so when the graph ran without it.
 rt_record_selftest() {
@@ -165,6 +171,13 @@ record_run() {
 
 # record_count: the frames recorded so far, up to the graph's last cycle.
 record_count() { od -An -N8 -tu8 "$REC_FRAMES" | tr -d ' '; }
+
+# record_clock: "FRAME TIME": a frame recorded just now, and the time in seconds of CLOCK_MONOTONIC.
+record_clock() {
+  python3 -c '
+import struct, sys, time
+print(struct.unpack("Q", open(sys.argv[1], "rb").read(8))[0], round(time.monotonic(), 3))' "$REC_FRAMES"
+}
 
 # record_reach FRAMES: waits (at most 60 s) until that many are recorded. Fails at once if the
 # recorder has ended.

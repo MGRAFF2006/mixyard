@@ -592,7 +592,10 @@ def cmd_steady(args):
     """A tone that goes on without a gap or a jump, on every channel, from half a second after its
     onset to the end. A sine's next sample follows from the last two; a sample off that by more
     than 2 % of the amplitude is a jump. A pitch off by a part in a thousand, as while a clock is
-    corrected, stays far below that."""
+    corrected, stays far below that.
+    With --stalls, what rt-late printed, and --clock, a frame and when it was recorded: `stalled` is
+    true if the jumps are all that is wrong, the machine was late just before each of them, and the
+    tone is back within a fifth of a second."""
     rate, ch, samp = read_wav(args.captured)
     frames = len(samp) // ch
     onset = first_sound(frames_of(samp, ch))
@@ -601,10 +604,20 @@ def cmd_steady(args):
         return out({**res, "error": "captured is silent"}, False)
     start = onset + rate // 2
     k = 2 * math.cos(2 * math.pi * args.freq / rate)
-    jumps, worst = [], 0.0
+    jumps, worst, longest = [], 0.0, 0
+    block = rate // 100
+    turn = 2 * math.pi * args.freq / rate
+    wave = [(math.cos(turn * i), math.sin(turn * i)) for i in range(block)]
+
+    def level(part):
+        """The tone's own amplitude in a block, whatever else is in it."""
+        return 2 / block * math.hypot(sum(v * w[0] for v, w in zip(part, wave)),
+                                      sum(v * w[1] for v, w in zip(part, wave)))
+
     for c in range(ch):
         x = samp[start * ch + c::ch]
         last = -rate
+        wrong = set()
         for i in range(1, len(x) - 1):
             off = abs(x[i + 1] + x[i - 1] - k * x[i]) / args.amplitude
             worst = max(worst, off)
@@ -612,11 +625,31 @@ def cmd_steady(args):
                 if i - last > rate // 50:
                     jumps.append({"channel": c, "s": round((start + i) / rate, 3)})
                 last = i
+                wrong.add(i // block)
+        # How long it is not the tone at a stretch, in blocks of 10 ms: silence, or a constant, has no
+        # jumps inside. On every channel, as one may fade away while the other has the jump.
+        stretch = 0
+        for b in range(len(x) // block if args.stalls else 0):
+            good = b not in wrong and abs(level(x[b * block:(b + 1) * block]) / args.amplitude - 1) <= 0.1
+            stretch = 0 if good else stretch + 1
+            longest = max(longest, stretch)
     # The quietest channel's: silence has no jumps either.
     peak = min(max((abs(v) for v in samp[start * ch + c::ch]), default=0.0) for c in range(ch))
     seconds = (frames - start) / rate
     res.update(seconds=round(seconds, 2), jumps=len(jumps), first=jumps[:10], worst=worst, peak=peak)
-    return out(res, not jumps and seconds >= args.min_seconds and peak >= 0.9 * args.amplitude)
+    sound = seconds >= args.min_seconds and peak >= 0.9 * args.amplitude
+    if args.stalls:
+        frame, now = float(args.clock[0]), float(args.clock[1])
+        stalls = [(float(end) - float(late) / 1000, float(end))
+                  for end, late, _ in (line.split() for line in open(args.stalls))]
+        # A stall is heard up to three cycles of 43 ms and the bridge's reserve later. The clock is read
+        # up to a cycle after its frame.
+        times = [now - (frame - jump["s"] * rate) / rate for jump in jumps]
+        alone = [round(jump["s"], 3) for jump, t in zip(jumps, times)
+                 if not any(begin - 0.1 <= t <= end + 0.25 for begin, end in stalls)]
+        res.update(stalls=len(stalls), without_stall=alone[:10], longest_ms=10 * longest,
+                   stalled=bool(jumps) and sound and not alone and longest <= 20)
+    return out(res, not jumps and sound)
 
 
 def cmd_mutate(args):
@@ -2126,6 +2159,8 @@ def main():
     p.add_argument("--freq", type=float, required=True)
     p.add_argument("--amplitude", type=float, required=True)
     p.add_argument("--min-seconds", type=float, required=True)
+    p.add_argument("--stalls", help="what rt-late printed meanwhile")
+    p.add_argument("--clock", nargs=2, metavar=("FRAME", "TIME"), help="what record_clock printed")
     p.set_defaults(fn=cmd_steady)
 
     p = sub.add_parser("smooth", help="a changing low tone has no sharp corner")

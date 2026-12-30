@@ -547,6 +547,38 @@ print(next(n["id"] for n in json.load(sys.stdin)["nodes"] if str(n["id"]) != sys
   for sink in ci_hw_decoy ci_hw_victim; do pw-cli destroy "$(pw_id "$sink")" > /dev/null; done
 }
 
+# c_excused STALL TRUE_OR_FALSE DESCRIPTION [AMPLITUDE [MUTATION...]]: whether a jump at 1002 s of the
+# machine's clock counts as the machine's, had rt-late printed STALL. MUTATION: something else that is
+# wrong with the recording too.
+c_excused() {
+  local wav=$CASE_OUT/excuse.wav amplitude=${4:-$AMP}
+  if [ $# -gt 4 ]; then
+    pwh mutate --captured "$CASE_OUT/excuse-jump.wav" --out "$wav" --all-channels "${@:5}" > /dev/null
+  else
+    cp "$CASE_OUT/excuse-jump.wav" "$wav"
+  fi
+  printf '%s' "${1:+$1$'\n'}" > "$CASE_OUT/excuse-stalls.txt"
+  pwh steady --captured "$wav" --freq 1000 --amplitude "$amplitude" --min-seconds 3 \
+    --stalls "$CASE_OUT/excuse-stalls.txt" --clock 0 1000 > "$CASE_OUT/excuse.json" || true
+  check "$3" test "$(json_get stalled < "$CASE_OUT/excuse.json")" = "$2"
+}
+
+# c_excuses: which jumps case 21 lays on the machine. Needs no sound.
+c_excuses() {
+  local stall="1002.010 12.0 1"
+  pwh tone "$CASE_OUT/excuse-tone.wav" --tone "1000=$AMP" --seconds 5 --rate "$RATE" > /dev/null
+  pwh mutate --captured "$CASE_OUT/excuse-tone.wav" --out "$CASE_OUT/excuse-jump.wav" \
+    --frame $((2 * RATE)) --frames $((RATE / 4000)) --skip > /dev/null
+  c_excused "$stall" True "a stall of the machine just before a jump excuses it"
+  c_excused "$stall" True "also with a cycle of silence" "$AMP" --value 0 --frame $((2 * RATE)) --frames $((RATE / 20))
+  c_excused "1001.500 12.0 1" False "one half a second before does not, as when only Mixyard is late"
+  c_excused "" False "nor does none"
+  c_excused "$stall" False "nor any, if the tone is too quiet" "$(python3 -c "print($AMP * 1.5)")"
+  c_excused "$stall" False "or stays silent" "$AMP" --value 0 --frame $((2 * RATE)) --frames $((2 * RATE))
+  c_excused "$stall" False "or is a constant from then on" "$AMP" --value "$AMP" --frame $((2 * RATE)) --frames $((3 * RATE))
+  c_excused "$stall" False "or stays spoilt" "$AMP" --add-tone "3100=$AMP" --frame $((2 * RATE)) --frames $((2 * RATE))
+}
+
 # own_clock_case: a microphone whose clock runs slower than the graph Mixyard plays in, on a driver
 # and cycle length of its own (#170). PipeWire runs its driver at RATE - 20 Hz, 417 ppm off at
 # 48 kHz, which is more than real devices are; without correction the capture bridge runs dry every
@@ -576,26 +608,45 @@ own_clock_case() {
   cli node edit Smic attach-physical-node "$(pw_id ci_slow_mic)"
   cli consent grant ci_slow_mic
   sleep 1
-  # A hosted runner now and then holds up a cycle for longer than the 2.7 ms the bridge allows,
-  # which is a jump too. Clocks that drift apart, what this is about, break every recording.
-  local try
+  # A machine that stalls makes a jump too. rt-late tells: it depends on nothing of Mixyard's. So a jump
+  # without a stall is a fault, and a recording whose every jump comes with one is made again.
+  # Without the right to watch, as on some machines, every jump counts as a fault.
+  c_excuses
+  local try late judged=0 clock excuse
   for try in 1 2 3; do
+    "$RT_LATE" 3 > "$CASE_OUT/slow-mic-stalls-$try.txt" 2> "$CASE_OUT/slow-mic-stalls.log" &
+    late=$!
     record_start mixyard_stap "$CASE_OUT/slow-mic.wav" --monitor
     sleep 2
     pw-top -b -n 5 > "$CASE_OUT/slow-mic-top.txt" || true # the first ones may miss a driver's cycles
     check "the microphone runs on its own clock" \
       grep -Eq "^R +[0-9]+ +256 +$rate .* ci_slow_clock\$" "$CASE_OUT/slow-mic-top.txt"
+    record_wait $((seconds * RATE))
+    clock=$(record_clock)
     record_stop $((seconds * RATE))
+    excuse=()
+    if kill "$late" 2> /dev/null; then
+      # shellcheck disable=SC2206
+      excuse=(--stalls "$CASE_OUT/slow-mic-stalls-$try.txt" --clock $clock)
+    else
+      note "stalls of this machine are not watched: $(cat "$CASE_OUT/slow-mic-stalls.log")"
+    fi
+    wait "$late" 2> /dev/null || true
     pwh_ok "slow-mic-$try" steady --captured "$CASE_OUT/slow-mic.wav" --freq 1000 --amplitude "$AMP" \
-      --min-seconds $((seconds - 2)) && break
-    note "recording $try has a gap or a jump"
-    try=failed
+      --min-seconds $((seconds - 2)) "${excuse[@]}" && { judged=1; break; }
+    check "every jump in recording $try comes with a stall of the machine" \
+      grep -q '"stalled": true' "$CASE_OUT/slow-mic-$try.json"
   done
-  check "its tone goes on for $seconds s without a gap or a jump" test "$try" != failed
-  pwh_ok slow-mic-skip-wav mutate --captured "$CASE_OUT/slow-mic.wav" --out "$CASE_OUT/slow-mic-skip.wav" \
-    --frame $((seconds * RATE / 2)) --frames $((RATE / 4000)) --skip
-  expect_fail "steady detects a skipped quarter of a period" pwh_quiet negative-steady steady \
-    --captured "$CASE_OUT/slow-mic-skip.wav" --freq 1000 --amplitude "$AMP" --min-seconds $((seconds - 2))
+  if [ $judged = 1 ]; then
+    note "ok: its tone goes on for $seconds s without a gap or a jump"
+    pwh_ok slow-mic-skip-wav mutate --captured "$CASE_OUT/slow-mic.wav" --out "$CASE_OUT/slow-mic-skip.wav" \
+      --frame $((seconds * RATE / 2)) --frames $((RATE / 4000)) --skip
+    expect_fail "steady detects a skipped quarter of a period" pwh_quiet negative-steady steady \
+      --captured "$CASE_OUT/slow-mic-skip.wav" --freq 1000 --amplitude "$AMP" --min-seconds $((seconds - 2))
+  else
+    note "NOT JUDGED: this machine stalled during every recording"
+    [ -z "${GITHUB_ACTIONS:-}" ] || echo "::warning::Case 21 (a microphone on a slower clock) was not judged: the machine stalled during every recording"
+  fi
   local strip
   for strip in Smic Stap Sout; do cli node edit "$strip" remove; done
   cli disarm ci_hw_sink
