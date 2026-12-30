@@ -217,6 +217,7 @@ sys.exit([a["streams"] for a in apps if a["application"] == "Tunebox"] != [[{"ch
   daemon_stop apps-released
   daemon_start apps
   app_route Tunebox Melodies || fail "the fourth route was refused"
+  check "a player from before the restart can be routed" app_linked harness.tunebox mixyard_melodies
   app_stop "$other"
   app_start chatter Chatter play; other=$APP_PID
   sleep 1

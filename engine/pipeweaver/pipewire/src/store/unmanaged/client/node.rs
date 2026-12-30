@@ -421,11 +421,12 @@ impl Store {
     }
 
     pub fn unmanaged_client_node_check(&mut self, id: u32) {
+        // Also for one that is usable: it may have run before its properties were known.
+        self.unmanaged_client_node_announce(id);
         if self.usable_client_nodes.contains(&id) {
             // We already know this is usable, so don't trigger again
             return;
         }
-        self.unmanaged_client_node_announce(id);
 
         if let Some(node) = self.unmanaged_client_nodes.get(&id)
             && let Some(parent) = self.unmanaged_clients.get(&node.parent_id)
