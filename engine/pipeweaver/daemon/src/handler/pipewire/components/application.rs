@@ -12,13 +12,11 @@ use ulid::Ulid;
 
 type Target = Option<Option<NodeTarget>>;
 
-/// Mixyard: moving an application stream means writing its target into PipeWire's `default`
-/// metadata, and WirePlumber remembers that target across restarts (restore-stream), so a later
-/// stream can land in a Mixyard node after Mixyard has dropped its device attachments. Until
-/// Mixyard routes applications without persistent metadata, it does not move them: users pick a
-/// Mixyard device in their system mixer instead.
-const ALLOW_APPLICATION_ROUTING: bool = false;
-const APPLICATION_ROUTING_DISABLED: &str = "Moving applications is disabled in this Mixyard version; choose a Mixyard device in your system's sound settings instead";
+/// Mixyard: moving one stream for now is off. WirePlumber would remember it for the application's
+/// next stream, and nothing would show that. A route ([`ApplicationManagement::set_application_target`])
+/// is the user's choice for the application, is shown, and can be taken back.
+const TRANSIENT_ROUTING_DISABLED: &str =
+    "Mixyard moves applications, not single streams: choose a channel for the application";
 pub(crate) trait ApplicationManagement {
     async fn set_application_target(&mut self, def: AppDefinition, target: Ulid) -> Result<()>;
     async fn clear_application_target(&mut self, def: AppDefinition) -> Result<()>;
@@ -39,20 +37,22 @@ pub(crate) trait ApplicationManagement {
 
 impl ApplicationManagement for PipewireManager {
     async fn set_application_target(&mut self, def: AppDefinition, target: Ulid) -> Result<()> {
-        if !ALLOW_APPLICATION_ROUTING {
-            bail!(APPLICATION_ROUTING_DISABLED);
+        let wanted = match def.device_type {
+            DeviceType::Source => NodeType::VirtualSource,
+            DeviceType::Target => NodeType::VirtualTarget,
+        };
+        match self.get_node_type(target) {
+            Some(node_type) if node_type == wanted => {}
+            Some(_) => bail!(
+                "An application plays into a virtual source and records from a virtual target"
+            ),
+            None => bail!("Target not found: {target}"),
         }
-        // Perform Validation on the Target
-        if let Some(target) = self.get_application_type_from_node(target) {
-            if target != def.device_type {
-                bail!("Device Type Mismatch");
-            }
-        } else {
-            bail!("Target not found: {}", target);
-        }
+        self.profile.application_releases[def.device_type]
+            .remove(&(def.process.clone(), def.name.clone()));
 
         // Ok, first, does this binary exist in the profile?
-        let map = &mut self.profile.application_mapping[def.device_type];
+        let map = &mut self.profile.application_routes[def.device_type];
 
         // Update or Insert the definition into the map
         let process_name = def.process.clone();
@@ -67,8 +67,10 @@ impl ApplicationManagement for PipewireManager {
         // Next, we need to find all nodes which match this definition
         let matching_nodes = self.find_matching_nodes(&def);
 
-        // Send all the nodes across to the new target
+        // Send all the nodes across to the new target, also one moved elsewhere by hand before:
+        // this is the user's latest word.
         for node in matching_nodes {
+            self.application_target_ignore.remove(&node);
             let message = SetApplicationTarget(node, target);
             self.pipewire().send_message(message)?;
         }
@@ -77,10 +79,7 @@ impl ApplicationManagement for PipewireManager {
     }
 
     async fn clear_application_target(&mut self, def: AppDefinition) -> Result<()> {
-        if !ALLOW_APPLICATION_ROUTING {
-            bail!(APPLICATION_ROUTING_DISABLED);
-        }
-        let map = &mut self.profile.application_mapping[def.device_type];
+        let map = &mut self.profile.application_routes[def.device_type];
         if let Some(app) = map.get_mut(&def.process) {
             app.remove(&def.name);
 
@@ -91,7 +90,11 @@ impl ApplicationManagement for PipewireManager {
         }
 
         let matching_nodes = self.find_matching_nodes(&def);
+        if matching_nodes.is_empty() {
+            self.profile.application_releases[def.device_type].insert((def.process, def.name));
+        }
         for node in matching_nodes {
+            self.application_target_ignore.remove(&node);
             let message = ClearApplicationTarget(node);
             self.pipewire().send_message(message)?;
         }
@@ -99,37 +102,12 @@ impl ApplicationManagement for PipewireManager {
         Ok(())
     }
 
-    async fn set_application_transient_target(&mut self, id: u32, target: Ulid) -> Result<()> {
-        if !ALLOW_APPLICATION_ROUTING {
-            bail!(APPLICATION_ROUTING_DISABLED);
-        }
-        if let Some(node) = self.application_nodes.get(&id) {
-            if let Some(target) = self.get_application_type_from_node(target) {
-                if target != get_application_type(node.node_class) {
-                    bail!("Target Type mismatch");
-                }
-            } else {
-                bail!("Invalid Target");
-            }
-
-            // Send this node to its new target
-            let message = SetApplicationTarget(id, target);
-            self.pipewire().send_message(message)?;
-        }
-
-        Ok(())
+    async fn set_application_transient_target(&mut self, _id: u32, _target: Ulid) -> Result<()> {
+        bail!(TRANSIENT_ROUTING_DISABLED);
     }
 
-    async fn clear_application_transient_target(&mut self, id: u32) -> Result<()> {
-        if !ALLOW_APPLICATION_ROUTING {
-            bail!(APPLICATION_ROUTING_DISABLED);
-        }
-        // We need to force this transient target back to the default output
-        if self.application_nodes.contains_key(&id) {
-            let message = ClearApplicationTarget(id);
-            self.pipewire().send_message(message)?;
-        }
-        Ok(())
+    async fn clear_application_transient_target(&mut self, _id: u32) -> Result<()> {
+        bail!(TRANSIENT_ROUTING_DISABLED);
     }
 
     async fn set_application_volume(&mut self, id: u32, volume: u8) -> Result<()> {
@@ -229,8 +207,12 @@ impl ApplicationManagement for PipewireManager {
                     }
                 }
             }
-        } else {
-            warn!("No Target found for {}", node_id);
+        } else if self.application_released(node_id)
+            && matches!(node_target, Some(Some(NodeTarget::Node(_))))
+        {
+            debug!("{node_id} was sent where its former route went; back to the default");
+            self.pipewire()
+                .send_message(ClearApplicationTarget(node_id))?;
         }
         Ok(())
     }
@@ -329,17 +311,27 @@ impl ApplicationManagement for PipewireManager {
 }
 
 trait ApplicationManagementLocal {
+    /// Whether the user took this application's route back while it did not run; asked once.
+    fn application_released(&mut self, id: u32) -> bool;
     fn get_application_assignment(&mut self, id: u32) -> Option<Ulid>;
-    fn get_application_type_from_node(&self, id: Ulid) -> Option<DeviceType>;
     fn find_matching_nodes(&self, def: &AppDefinition) -> Vec<u32>;
 }
 
 impl ApplicationManagementLocal for PipewireManager {
+    fn application_released(&mut self, id: u32) -> bool {
+        let Some(node) = self.application_nodes.get(&id) else {
+            return false;
+        };
+        let device_type = get_application_type(node.node_class);
+        let application = (node.process_name.clone(), node.name.clone());
+        self.profile.application_releases[device_type].remove(&application)
+    }
+
     fn get_application_assignment(&mut self, id: u32) -> Option<Ulid> {
         if let Some(node) = self.application_nodes.get(&id) {
             let node_type = get_application_type(node.node_class);
 
-            let mapping = &self.profile.application_mapping[node_type];
+            let mapping = &self.profile.application_routes[node_type];
             if let Some(app) = mapping.get(&node.process_name) {
                 if let Some(id) = app.get(&node.name) {
                     return Some(*id);
@@ -353,18 +345,6 @@ impl ApplicationManagementLocal for PipewireManager {
             warn!("Node Not Present Application Node List: {}", id);
         }
         None
-    }
-
-    fn get_application_type_from_node(&self, id: Ulid) -> Option<DeviceType> {
-        match self.get_node_type(id) {
-            None => None,
-            Some(node_type) => match node_type {
-                NodeType::PhysicalSource => Some(DeviceType::Source),
-                NodeType::PhysicalTarget => Some(DeviceType::Target),
-                NodeType::VirtualSource => Some(DeviceType::Source),
-                NodeType::VirtualTarget => Some(DeviceType::Target),
-            },
-        }
     }
 
     fn find_matching_nodes(&self, def: &AppDefinition) -> Vec<u32> {

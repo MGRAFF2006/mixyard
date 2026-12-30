@@ -158,6 +158,10 @@ pub(crate) struct PipewireManager {
     pub(crate) grants: Grants,
     /// Mixyard: the foreign links the PipeWire thread last reported (`foreign.rs` there).
     pub(crate) foreign_links: ForeignLinkReport,
+    /// How often another program changed the level of a target that keeps its own.
+    pub(crate) level_attempts: HashMap<Ulid, u32>,
+    /// When Mixyard last set a virtual target's level, whose echoes may come after the next one.
+    pub(crate) level_set: HashMap<Ulid, Instant>,
     /// Mixyard: counts the changes of `profile` and `node_list` (#184).
     revision: Revision,
 }
@@ -210,6 +214,8 @@ impl PipewireManager {
 
             grants: Grants::default(),
             foreign_links: ForeignLinkReport::default(),
+            level_attempts: Default::default(),
+            level_set: Default::default(),
             revision: Revision::default(),
         }
     }
@@ -241,6 +247,7 @@ impl PipewireManager {
             },
             attachments: self.attachment_states(),
             foreign_links: self.foreign_links.clone(),
+            level_attempts: self.level_attempts.clone(),
             unwired: self.matrix.unwired(&self.profile),
             defaults: enum_map! {
                 DeviceType::Source => match &self.default_source {

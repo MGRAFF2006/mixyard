@@ -283,6 +283,13 @@ impl NodeManagement for PipewireManager {
             // If it could not be removed, its sends sound again with the sync after the command.
             self.matrix.faded_out = None;
             removed?;
+            // Applications sent there go back to the default device.
+            for processes in self.profile.application_routes.values_mut() {
+                for routes in processes.values_mut() {
+                    routes.retain(|_, target| *target != id);
+                }
+                processes.retain(|_, routes| !routes.is_empty());
+            }
         }
         Ok(())
     }

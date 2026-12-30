@@ -87,6 +87,7 @@ impl Profile {
                         filters: vec![],
                         attached_devices: Default::default(),
                         attached_port_maps: vec![],
+                        keep_level: true,
                     }],
 
                     device_order: enum_map! {
@@ -111,8 +112,10 @@ impl Profile {
             audio_node_quantum: None,
             // Upstream pre-assigned Firefox, Chromium and Chrome to Browser, which moves those
             // streams by writing their target into the `default` metadata as soon as they
-            // appear. Mixyard starts with no assignments and does not move applications yet
-            // (ALLOW_APPLICATION_ROUTING in the daemon).
+            // appear. Mixyard starts with no assignments: the user makes them
+            // (`application_routes`).
+            application_routes: Default::default(),
+            application_releases: Default::default(),
             application_mapping: enum_map! {
                 DeviceType::Source => Default::default(),
                 DeviceType::Target => Default::default(),

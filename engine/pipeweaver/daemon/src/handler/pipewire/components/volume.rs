@@ -9,6 +9,7 @@ use log::debug;
 use pipeweaver_pipewire::{PipewireMessage, oneshot};
 use pipeweaver_profile::PhysicalTargetDevice;
 use pipeweaver_shared::{FilterValue, MuteState, NodeType};
+use std::time::{Duration, Instant};
 use ulid::Ulid;
 
 pub(crate) trait VolumeManager {
@@ -31,6 +32,7 @@ pub(crate) trait VolumeManager {
     async fn set_source_volume(&mut self, id: Ulid, volume: u8, api: bool) -> Result<()>;
 
     async fn set_target_volume(&mut self, id: Ulid, volume: u8, from_api: bool) -> Result<()>;
+    fn set_target_keep_level(&mut self, id: Ulid, keep: bool) -> Result<()>;
 
     async fn set_metering(&mut self, enabled: bool) -> Result<()>;
     fn get_node_volume(&self, id: Ulid) -> Result<u8>;
@@ -148,6 +150,15 @@ impl VolumeManager for PipewireManager {
                 self.set_source_volume(id, volume, false).await?;
             }
             NodeType::PhysicalSource => {}
+            NodeType::VirtualTarget if self.keeps_level(id, volume) => {
+                // Mixyard: not ours, or an echo of an older level of ours: the level goes back.
+                let own = (self.level_set.get(&id)).is_some_and(|set| set.elapsed() < LEVEL_ECHO);
+                if !own {
+                    debug!("[{id}] Another program set the level to {volume}; it goes back");
+                    *self.level_attempts.entry(id).or_default() += 1;
+                }
+                self.sync_pipewire_volume(id).await;
+            }
             NodeType::PhysicalTarget | NodeType::VirtualTarget => {
                 debug!("Sync Volume from Pipewire: {} - {}", id, volume);
                 self.set_target_volume(id, volume, false).await?;
@@ -288,6 +299,7 @@ impl VolumeManager for PipewireManager {
         if node_type == NodeType::VirtualTarget {
             // We should always change this, regardless of mute state
             if api {
+                self.level_set.insert(id, Instant::now());
                 let message = PipewireMessage::SetNodeVolume(id, volume);
                 self.pipewire().send_message(message)?;
             }
@@ -323,6 +335,15 @@ impl VolumeManager for PipewireManager {
             self.get_virtual_target_mut(id).unwrap().volume = volume;
         }
 
+        Ok(())
+    }
+
+    fn set_target_keep_level(&mut self, id: Ulid, keep: bool) -> Result<()> {
+        let target = self
+            .get_virtual_target_mut(id)
+            .ok_or_else(|| anyhow!("Only an output that programs record from keeps its level"))?;
+        target.keep_level = keep;
+        self.level_attempts.remove(&id);
         Ok(())
     }
 
@@ -418,11 +439,21 @@ pub(crate) fn target_filter_volume(target: &PhysicalTargetDevice) -> u8 {
     }
 }
 
+/// How long the echoes of a level Mixyard set may take.
+const LEVEL_ECHO: Duration = Duration::from_millis(500);
+
 trait VolumeManagerLocal {
+    /// The target keeps its own level, and `volume` is another.
+    fn keeps_level(&self, id: Ulid, volume: u8) -> bool;
     async fn volume_target_load_with_mute(&self, id: Ulid, volume: u8) -> Result<()>;
 }
 
 impl VolumeManagerLocal for PipewireManager {
+    fn keeps_level(&self, id: Ulid, volume: u8) -> bool {
+        (self.get_virtual_target(id))
+            .is_some_and(|target| target.keep_level && target.volume != volume)
+    }
+
     async fn volume_target_load_with_mute(&self, id: Ulid, volume: u8) -> Result<()> {
         let err = anyhow!("Unable to Locate Node");
         let node_type = self.get_node_type(id).ok_or(err)?;

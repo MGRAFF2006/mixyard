@@ -137,6 +137,9 @@ impl IPCHandlerLocal for PipewireManager {
                 .set_target_volume(id, volume, true)
                 .await
                 .map(|_| Resp::Ok),
+            Cmd::SetTargetKeepLevel(id, keep) => {
+                self.set_target_keep_level(id, keep).map(|_| Resp::Ok)
+            }
             Cmd::CreateMix(name) => {
                 let id = self.profile.create_mix(&name).map_err(profile_err)?;
                 if let Err(e) = self.matrix_sync_mixes().await {
