@@ -71,6 +71,8 @@ jobs:
         cargo clippy --locked -p mixyard-engine-pipewire --features fault-injection --all-targets -- -D warnings
     - name: Unit tests
       run: cargo test --locked
+    - name: Web UI unit tests
+      run: npm --prefix web test
     # The mixyard CLI (cli/) was built by the tests above.
     - name: Independent policy oracles against the built mixyard CLI
       run: |

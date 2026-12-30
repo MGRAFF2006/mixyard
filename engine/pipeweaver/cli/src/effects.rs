@@ -149,6 +149,14 @@ fn parse(symbol: &str, value: &str) -> Result<FilterValueSet, CliError> {
             _ => return Err(invalid(format!("{symbol} is on or off, not {value:?}"))),
         })
     } else {
+        let thousands = value
+            .split_once(',')
+            .is_some_and(|(_, rest)| rest.len() == 3);
+        if thousands && matches!(param.kind, Kind::Hertz | Kind::Millisecond) {
+            return Err(invalid(format!(
+                "{value:?} can mean two numbers; write it without a comma"
+            )));
+        }
         match value.replace(',', ".").parse::<f32>() {
             Ok(number) if (param.min..=param.max).contains(&number) => FilterValue::Float32(number),
             _ => {

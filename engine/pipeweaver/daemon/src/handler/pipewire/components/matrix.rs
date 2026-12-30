@@ -26,6 +26,9 @@ use ulid::Ulid;
 /// How long PipeWire gets to bring up the matrix or its new ports.
 const READY_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How many cycles new links get before what they carry is heard.
+const SETTLE_CYCLES: usize = 6;
+
 /// Same curve as the per-node meters (audio_filters/internal/meter.rs).
 const METER_POWER: f32 = 3.8;
 
@@ -172,6 +175,9 @@ pub(crate) trait MatrixManagement {
     /// Silence a source that is about to be removed, and wait until its sends have faded out. The
     /// profile keeps them until it is gone.
     async fn matrix_fade_out_source(&mut self, id: Ulid);
+    /// Wait until new links in front of the matrix carry sound. PipeWire starts the two of a stereo
+    /// pair in different cycles, and a filter's first cycles can hold what came before.
+    async fn matrix_settle(&mut self);
     /// Relink a source after the end of its chain changed.
     async fn matrix_rewire_source(&mut self, id: Ulid) -> Result<()>;
 
@@ -325,6 +331,16 @@ impl MatrixManagement for PipewireManager {
         // The source is removed either way.
         if let Err(e) = self.matrix_sync(true).await {
             warn!("[Matrix] Removing source {id} without its fade: {e}");
+        }
+    }
+
+    async fn matrix_settle(&mut self) {
+        // Each of these takes at least one cycle of the graph.
+        for _ in 0..SETTLE_CYCLES {
+            if let Err(e) = self.matrix_sync(true).await {
+                warn!("[Matrix] Not waiting for the new links: {e}");
+                return;
+            }
         }
     }
 

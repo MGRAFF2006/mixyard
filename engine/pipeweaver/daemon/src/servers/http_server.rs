@@ -1,5 +1,6 @@
 use crate::APP_NAME;
 use crate::handler::packet::{Messenger, device_cut_ahead, handle_packet};
+use crate::handler::pipewire::components::audio_filters::pwv::effects;
 use crate::servers::http_guard::{loopback_guard, note_user};
 use actix_cors::Cors;
 use actix_web::dev::ServerHandle;
@@ -111,6 +112,7 @@ pub async fn spawn_http_server(
             .service(get_devices)
             .service(websocket)
             .service(websocket_meter)
+            .service(effect_presets)
             .default_service(web::to(default))
     })
     .on_connect(note_user)
@@ -425,6 +427,12 @@ async fn websocket_meter(
         }
     });
     Ok(response)
+}
+
+/// Mixyard: the effects' presets, which never change while the daemon runs.
+#[get("/api/effect-presets")]
+async fn effect_presets() -> HttpResponse {
+    HttpResponse::Ok().json(effects::presets())
 }
 
 // So, fun note, according to the actix manual, web::Json uses serde_json to deserialise, good

@@ -275,7 +275,13 @@ impl FilterManagement for PipewireManager {
         Ok(())
     }
 
-    async fn filter_custom_create(&mut self, target: Ulid, filter: Filter) -> Result<()> {
+    async fn filter_custom_create(&mut self, target: Ulid, mut filter: Filter) -> Result<()> {
+        if let FilterType::PWV(new) = &mut filter.filter
+            && matches!(new.plugin_type, PWVFilters::Effects)
+        {
+            // The profile gets what will run, not what was asked for.
+            new.values = effects::to_profile(&effects::from_profile(&new.values));
+        }
         let id = next_filter_id();
         // Mixyard: the values it comes with, as when it is loaded from the profile.
         let defaults = match &filter.filter {
@@ -308,6 +314,9 @@ impl FilterManagement for PipewireManager {
         // state after the command), so inserting the filter does not cut into the sound.
         self.matrix_fade_out_source(target).await;
         let inserted = self.filter_insert(target, filter).await;
+        if self.matrix.faded_out.is_some() {
+            self.matrix_settle().await;
+        }
         self.matrix.faded_out = None;
         inserted
     }
@@ -1220,6 +1229,9 @@ impl FilterManagementLocal for PipewireManager {
         }
         self.matrix_fade_out_source(device).await;
         let result = self.chain_relink(device, before, after).await;
+        if self.matrix.faded_out.is_some() {
+            self.matrix_settle().await;
+        }
         self.matrix.faded_out = None;
         result
     }

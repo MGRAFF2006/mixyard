@@ -7,6 +7,9 @@ export const store = reactive({
 
   pausedPaths: [],
 
+  // Mixyard: the effects' presets, which stay the same while the daemon runs
+  effectPresets: [],
+
   // Mixyard: patches that came before the first status of a connection
   earlyPatches: [],
 

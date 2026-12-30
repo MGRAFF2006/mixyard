@@ -67,7 +67,7 @@ pub(crate) fn check(id: u32, value: &FilterValue) -> Result<FilterValue> {
 }
 
 /// The values saved in a profile. A missing, unknown or unusable one gives the default.
-fn from_profile(saved: &HashMap<String, FilterValue>) -> Values {
+pub(crate) fn from_profile(saved: &HashMap<String, FilterValue>) -> Values {
     let mut values = Values::default();
     for (id, param) in PARAMS.iter().enumerate() {
         if let Some(value) = saved.get(param.symbol).and_then(number) {

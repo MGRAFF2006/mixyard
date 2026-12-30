@@ -355,7 +355,7 @@ export default {
 
     starters() {
       const microphone = get_device_type(this.id) === DeviceType.PhysicalSource;
-      return (store.getAudio().effect_presets ?? []).filter(p => p.microphone === microphone);
+      return store.effectPresets.filter(p => p.microphone === microphone);
     },
 
     filters() {

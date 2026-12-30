@@ -7,7 +7,7 @@ import Toggle from "@/views/desktop/filters/layout/inputs/Toggle.vue";
 import EffectSlider from "./EffectSlider.vue";
 import EqualizerCurve from "./EqualizerCurve.vue";
 import LevelMeter from "./LevelMeter.vue";
-import {BANDS, matchPreset} from "./rack.js";
+import {BANDS, matchPreset, measureRoom, measureVoice} from "./rack.js";
 
 const SILENT = -120;
 const NOTHING = {
@@ -18,11 +18,8 @@ const NOTHING = {
 const FALL_DB = 1.5;
 /** Where speech should peak. */
 const VOICE = [-18, -6];
-const VOICE_PEAK = -10;
-/** How far above the room's noise the gate opens. */
-const ABOVE_NOISE = 6;
-/** Noise stays within this range; what swings more was a voice or a bang. */
-const STEADY_DB = 10;
+/** The engine's state follows its answer to a change within this time. */
+const STATE_FOLLOWS_MS = 300;
 const LISTEN_MS = {room: 4000, voice: 6000};
 
 export default {
@@ -40,6 +37,9 @@ export default {
       /** Values on their way to the engine: shown until its state has them. */
       sent: {},
       queued: {},
+      /** Which change each of them came with. */
+      sentAt: {},
+      changes: 0,
       busy: false,
       error: undefined,
       /** What is being measured: {what, ends, highest}. */
@@ -64,7 +64,7 @@ export default {
         (preset) => preset.microphone === this.isMicrophone || preset.id === this.current?.preset.id);
     },
     allPresets() {
-      return store.getAudio().effect_presets ?? [];
+      return store.effectPresets;
     },
     current() {
       // One made for the other kind of channel only if it is exactly that one.
@@ -91,12 +91,6 @@ export default {
       this.stopMeter();
       this.startMeter();
     },
-    params() {
-      // The engine's state has arrived: drop what it now holds.
-      for (const [symbol, value] of Object.entries(this.sent)) {
-        if (this.same(this.stored(symbol), value)) delete this.sent[symbol];
-      }
-    },
   },
 
   mounted() {
@@ -110,9 +104,6 @@ export default {
     stored(symbol) {
       return Object.values(this.params[symbol].value)[0];
     },
-    same(a, b) {
-      return typeof a === "boolean" ? a === b : Math.abs(a - b) < 1e-3;
-    },
     value(symbol) {
       return this.sent[symbol] ?? this.stored(symbol);
     },
@@ -124,6 +115,8 @@ export default {
     async set(values) {
       this.error = undefined;
       Object.assign(this.sent, values);
+      this.changes += 1;
+      for (const symbol of Object.keys(values)) this.sentAt[symbol] = this.changes;
       Object.assign(this.queued, values);
       if (this.busy) return;
       this.busy = true;
@@ -132,6 +125,14 @@ export default {
           const next = Object.entries(this.queued).map(([symbol, value]) => ({symbol, value}));
           this.queued = {};
           await setFilterValues(this.filterId, next);
+          // From here on the engine's state counts: it may be changed elsewhere, too. A value that
+          // was moved on meanwhile stays.
+          const mine = Object.fromEntries(next.map(({symbol}) => [symbol, this.sentAt[symbol]]));
+          setTimeout(() => {
+            for (const [symbol, at] of Object.entries(mine)) {
+              if (this.sentAt[symbol] === at) delete this.sent[symbol];
+            }
+          }, STATE_FOLLOWS_MS);
         }
       } catch (error) {
         this.error = `${error}`;
@@ -205,8 +206,9 @@ export default {
         return;
       }
       const session = this.meter;
-      // The gate measures after the low cut, and only while it is on.
-      if (what === "room") await this.set({gate_on: true, enabled: true});
+      // The gain counts only while the effects are on. The gate measures after the low cut, and
+      // only while it is on.
+      await this.set(what === "room" ? {gate_on: true, enabled: true} : {enabled: true});
       if (this.meter !== session) return; // closed meanwhile
       const from = Date.now() + 500;
       this.listening = {what, from, ends: from + LISTEN_MS[what], heard: []};
@@ -214,29 +216,17 @@ export default {
     heard() {
       const {what, heard} = this.listening;
       this.listening = undefined;
-      heard.sort((a, b) => a - b);
-      const highest = heard.at(-1) ?? SILENT;
-      const usual = heard[Math.floor(heard.length / 4)] ?? SILENT;
       if (what === "room") {
-        if (highest <= -100) {
-          this.note = {what, text: "No sound arrived, so there was nothing to measure."};
-        } else if (highest > -25 || highest - usual > STEADY_DB) {
-          this.note = {what, text: "That was not a quiet moment: a voice or another sound came through. Try again and stay silent until it is done."};
-        } else {
-          const threshold = Math.max(this.param("gate_threshold").min, Math.ceil(highest) + ABOVE_NOISE);
-          this.setOne("gate_threshold", threshold);
-          this.note = {what, text: `Your room peaks at ${Math.round(highest)} dB. The gate now opens at ${threshold} dB.`};
-        }
+        const {problem, noise, threshold} = measureRoom(heard, this.param("gate_threshold"));
+        if (problem === undefined) this.setOne("gate_threshold", threshold);
+        this.note = {what, text: problem
+          ?? `Your room peaks at ${Math.round(noise)} dB. The gate now opens at ${threshold} dB.`};
         return;
       }
-      if (highest < -65) {
-        this.note = {what, text: "Mixyard heard no voice. Is the right microphone allowed in this channel's menu?"};
-        return;
-      }
-      const {min, max} = this.param("input_gain");
-      const gain = Math.round(Math.min(max, Math.max(min, this.value("input_gain") + VOICE_PEAK - highest)));
-      this.setGain(gain);
-      this.note = {what, text: `Input gain set to ${gain > 0 ? "+" : ""}${gain} dB, so that your voice peaks near ${VOICE_PEAK} dB.`};
+      const {problem, gain, peak} = measureVoice(heard, this.value("input_gain"), this.param("input_gain"));
+      if (problem === undefined) this.setGain(gain);
+      this.note = {what, text: problem
+        ?? `Input gain set to ${gain > 0 ? "+" : ""}${gain} dB. Your voice now peaks near ${peak} dB.`};
     },
     secondsLeft() {
       return Math.max(1, Math.ceil((this.listening.ends - this.now) / 1000));

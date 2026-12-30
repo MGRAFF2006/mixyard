@@ -264,6 +264,10 @@ export function runWebsocket() {
       websocket.get_status()
         .then((data) => {
           store.socketConnected(data)
+          fetch(getBaseHTTPAddress() + 'api/effect-presets')
+            .then((response) => response.json())
+            .then((presets) => store.effectPresets = presets)
+            .catch((error) => console.error('No effect presets: ' + error))
           if (window_visible) {
             websocket_meter.connect();
           }

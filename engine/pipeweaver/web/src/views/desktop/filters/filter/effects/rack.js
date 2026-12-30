@@ -117,7 +117,43 @@ export function response(value, frequencies) {
   });
 }
 
-const STAGES = ["lowcut_on", "gate_on", "eq_on", "comp_on", "delay_on", "limiter_on"];
+/** Noise stays within this range; what swings more was a voice or a bang. */
+const STEADY_DB = 10;
+/** How far above the room's noise the gate opens. */
+const ABOVE_NOISE = 6;
+/** Where a voice should peak. */
+export const VOICE_PEAK = -10;
+
+/** The highest of the readings, and the level of the pauses between: all but the lowest few. */
+function heardRange(heard) {
+  const sorted = [...heard].sort((a, b) => a - b);
+  return {highest: sorted.at(-1) ?? -120, quiet: sorted[Math.floor(sorted.length / 20)] ?? -120};
+}
+
+/** What readings of a silent moment (dBFS) mean for the gate: {threshold, noise} or {problem}. */
+export function measureRoom(heard, {min, max}) {
+  const {highest, quiet} = heardRange(heard);
+  if (highest <= -100) return {problem: "No sound arrived, so there was nothing to measure."};
+  if (highest > -25 || highest - quiet > STEADY_DB) {
+    return {problem: "That was not a quiet moment: a voice or another sound came through. Try again and stay silent until it is done."};
+  }
+  return {noise: highest, threshold: Math.min(max, Math.max(min, Math.ceil(highest) + ABOVE_NOISE))};
+}
+
+/** What readings of a voice behind a gain (dB) mean for that gain: {gain, peak} or {problem}. */
+export function measureVoice(heard, gain, {min, max}) {
+  const {highest, quiet} = heardRange(heard);
+  if (highest < -90 || highest - gain < -70) {
+    return {problem: "Mixyard heard no voice. Is the right microphone allowed in this channel's menu?"};
+  }
+  if (highest - quiet < STEADY_DB) {
+    return {problem: "Mixyard heard only a steady sound. Speak a few sentences until it is done."};
+  }
+  const next = Math.round(Math.min(max, Math.max(min, gain + VOICE_PEAK - highest)));
+  return {gain: next, peak: Math.round(highest + next - gain)};
+}
+
+const STAGES =  ["lowcut_on", "gate_on", "eq_on", "comp_on", "delay_on", "limiter_on"];
 /** They fit the room and the microphone, not the sound. */
 const OF_THE_ROOM = ["enabled", "gate_threshold", "gate_own"];
 

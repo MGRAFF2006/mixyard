@@ -74,6 +74,9 @@ export default {
         // Create the focus trap, to prevent moving out..
         this.trap = focusTrap.createFocusTrap(this.$refs.dialog, {
           allowOutsideClick: true,
+          // Escape is this dialog's (closeModalEsc), and first that of a field in it. The trap
+          // would act on it before either.
+          escapeDeactivates: false,
         });
         this.trap.activate();
       })
@@ -105,6 +108,11 @@ export default {
       return this.is_visible;
     }
   },
+  beforeUnmount() {
+    // What it holds is gone, a removed channel's window for example.
+    this.trap?.deactivate({returnFocus: false});
+  },
+
   computed: {
     dialogStyle() {
       if (this.fullWindow) {

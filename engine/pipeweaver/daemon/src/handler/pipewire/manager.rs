@@ -1,7 +1,7 @@
 use crate::handler::pipewire::components::application::{
     ApplicationManagement, get_application_type,
 };
-use crate::handler::pipewire::components::audio_filters::pwv::effects::{self, EffectHandle};
+use crate::handler::pipewire::components::audio_filters::pwv::effects::EffectHandle;
 use crate::handler::pipewire::components::defaults::DefaultHandlers;
 use crate::handler::pipewire::components::filters::FilterManagement;
 use crate::handler::pipewire::components::links::LinkManagement;
@@ -231,7 +231,6 @@ impl PipewireManager {
             profile: self.profile.clone(),
             profile_revision: self.profile_revision(),
             filter_config: self.filter_config.clone(),
-            effect_presets: effects::presets(),
             devices: {
                 let mut devices = self.node_list.clone();
                 for device in devices.values_mut().flat_map(|list| list.iter_mut()) {

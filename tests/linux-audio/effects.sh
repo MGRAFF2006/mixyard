@@ -16,8 +16,12 @@ fx() {
 }
 fx_do() { fx "$@" || fail "mixyard effects $*"; }
 
-# fx_refused CMD...: the daemon answers CMD with an error.
-fx_refused() { ! "$@" 2> /dev/null; }
+# fx_refused TEXT CMD...: the daemon answers CMD with an error that has TEXT in it.
+fx_refused() {
+  local text=$1
+  shift
+  ! "$@" 2> "$CASE_OUT/refused.err" && grep -q "$text" "$CASE_OUT/refused.err"
+}
 
 # fx_id NODE: the filter id of its effects. fx_param SYMBOL: a parameter's number.
 fx_id() {
@@ -50,7 +54,7 @@ fx_stop() {
 # fx_tone FREQ DB: plays a tone at DB below full scale into Voice.
 fx_tone() {
   local wav=$CASE_OUT/tone-fx-$1-$2.wav
-  [ -f "$wav" ] || pwh tone "$wav" --tone "$1=$(fx_amplitude "$2")" --seconds $((4 * SECONDS_PER_CAPTURE + 20)) \
+  [ -f "$wav" ] || pwh tone "$wav" --tone "$1=$(fx_amplitude "$2")" --seconds $((8 * SECONDS_PER_CAPTURE + 60)) \
     --rate "$RATE" > /dev/null
   fx_play "$wav"
   sleep 1
@@ -166,7 +170,7 @@ sys.exit(not (near(r["highestDbfs"]["input"], 20) and near(r["highestDbfs"]["out
     sh -c '! "$1" effects set Voice comp_ratio 90 2> "$2" && grep -q "1 to 20" "$2"' - "$BIN/mixyard" "$CASE_OUT/effects-range.err"
   id=$(fx_id Voice)
   check "the daemon refuses it too" \
-    fx_refused rt_set "$id" "$(fx_param comp_ratio)" '{"Float32":90.0}'
+    fx_refused "1 to 20" rt_set "$id" "$(fx_param comp_ratio)" '{"Float32":90.0}'
   check "and leaves the level as it was" python3 -c 'import json, sys; sys.exit(json.loads(sys.argv[1])["effects"]["comp_ratio"] != 4)' "$(fx show Voice && echo "$FX_JSON")"
 
   # Every knob turned from end to end, every stage switched, while the tone plays.
@@ -209,7 +213,7 @@ sys.exit(not (near(r["highestDbfs"]["input"], 20) and near(r["highestDbfs"]["out
   sleep 0.5
   level_check "also the other way round" fx_level effects-moved "$FX_LOW" -36 0.002
   check "a second set of effects on one channel is refused" \
-    fx_refused rt_add_filter "$(node_id VoiceOut)" Effects
+    fx_refused "already has effects" rt_add_filter "$(node_id VoiceOut)" Effects
   rt_command '{"Daemon":"ResetAudio"}' || fail "could not reset the audio engine"
   sleep 3
   engine_up || fail "the engine did not come back"
