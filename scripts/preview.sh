@@ -61,8 +61,10 @@ else
   BUILD_DIR=$ENGINE/target/release
 fi
 BINARIES=(mixyard-daemon mixyard mixyard-client)
-UI_URL=http://127.0.0.1:6498
-UI_PORT=6498
+# The UI's port. Another: MIXYARD_PORT=6598 scripts/preview.sh run (or install)
+DEFAULT_PORT=6498
+UI_PORT=${MIXYARD_PORT:-$DEFAULT_PORT}
+UI_URL=http://127.0.0.1:$UI_PORT
 
 UNIT_NAME="mixyard-daemon.service"
 UNIT_MARK="# Installed by Mixyard's scripts/preview.sh"
@@ -138,6 +140,9 @@ pkg_hint() {
     *) echo "install $1 (Debian/Ubuntu names) with your package manager" ;;
   esac
 }
+
+{ [[ $UI_PORT =~ ^[1-9][0-9]{3,4}$ ]] && [ "$UI_PORT" -ge 1024 ] && [ "$UI_PORT" -le 65535 ]; } ||
+  die "MIXYARD_PORT=$UI_PORT is not a port from 1024 to 65535"
 
 PROBLEMS=()
 problem() { PROBLEMS+=("$*"); }
@@ -292,12 +297,22 @@ port_in_use() {
   [ $rc = 0 ] || [ $rc = 124 ]
 }
 
+# port_owner: who listens on the UI's port, as "NAME (process ID)"; empty if it is another user's
+# program or `ss` is missing.
+port_owner() {
+  command -v ss > /dev/null || return 0
+  ss -Hltnp "sport = :$UI_PORT" 2> /dev/null |
+    sed -n 's/.*users:(("\([^"]*\)",pid=\([0-9]*\).*/\1 (process \2)/p' | sort -u | head -n 1
+}
+
 refuse_if_running() {
+  local owner
   if daemon_alive; then
     die "a Mixyard daemon is already running ($(pgrep -u "$(id -u)" -x mixyard-daemon | tr '\n' ' ')). Stop it first: 'mixyard stop', or 'systemctl --user stop $UNIT_NAME' if you installed the service"
   fi
   if port_in_use; then
-    die "another program listens on 127.0.0.1:$UI_PORT. Find it with: ss -ltnp 'sport = :$UI_PORT'"
+    owner=$(port_owner) || owner=""
+    die "port $UI_PORT is taken by ${owner:-another program}. Stop that, or give Mixyard another port: MIXYARD_PORT=$((UI_PORT < 65435 ? UI_PORT + 100 : 6498)) $SELF $command"
   fi
 }
 
@@ -406,10 +421,23 @@ cmd_run() {
   report "PipeWire session"
   refuse_if_running
   say ""
-  say "Mixyard is starting. Open its UI at $UI_URL"
+  say "Mixyard is starting. In a few seconds it is at  $UI_URL/"
   say "Commands: $BUILD_DIR/mixyard --help    Stop: Ctrl-C here, or 'mixyard stop'"
   say ""
-  exec "$BUILD_DIR/mixyard-daemon" --background
+  # Below the daemon's first messages, once it answers. The daemon keeps this script's process id.
+  (
+    for _ in $(seq 60); do
+      sleep 0.5
+      kill -0 $$ 2> /dev/null || exit 0
+      if port_in_use; then
+        say ""
+        say "Mixyard runs. Open this address in your browser:  $UI_URL/"
+        say ""
+        exit 0
+      fi
+    done
+  ) &
+  exec "$BUILD_DIR/mixyard-daemon" --background --port "$UI_PORT"
 }
 
 # is_program PATH: a program of Mixyard's, and not one of the user's with its name. The names of
@@ -518,7 +546,7 @@ StartLimitIntervalSec=120
 StartLimitBurst=5
 
 [Service]
-ExecStart="$INSTALL_DIR/mixyard-daemon" --background
+ExecStart="$INSTALL_DIR/mixyard-daemon" --background --port $UI_PORT
 Restart=on-failure
 RestartSec=5
 
@@ -545,7 +573,7 @@ EOF
   say "Installed ${BINARIES[*]} in $INSTALL_DIR and started $UNIT_NAME."
   [ $enable = 0 ] || say "It starts with your session."
   case ":$PATH:" in *":$INSTALL_DIR:"*) ;; *) say "Add $INSTALL_DIR to your PATH to run 'mixyard' directly." ;; esac
-  say "Mixyard UI: $UI_URL"
+  say "Open this address in your browser:  $UI_URL/"
   printf 'Next, choose your microphone and headphones: %q setup\n' "$INSTALL_DIR/mixyard"
 }
 

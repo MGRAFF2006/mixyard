@@ -117,6 +117,17 @@ pub async fn spawn_http_server(
     })
     .on_connect(note_user)
     .bind((settings.bind_address.clone(), settings.port))
+    .and_then(|server| {
+        // Mixyard: for a page opened at `[::1]`, or at a `localhost` that means it, which the
+        // guard sends to the address above; it refuses all else there. Works without, too.
+        match std::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, settings.port)) {
+            Ok(listener) => server.listen(listener),
+            Err(e) => {
+                debug!("[HTTP] Not on [::1]: {e}");
+                Ok(server)
+            }
+        }
+    })
     .map(HttpServer::run);
 
     let server = match server {

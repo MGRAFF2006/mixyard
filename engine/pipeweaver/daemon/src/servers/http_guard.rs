@@ -7,9 +7,10 @@
 //!
 //! - name exactly `127.0.0.1:<port>` in `Host`, the address the daemon binds and the UI is opened
 //!   at. A DNS-rebinding page (attacker hostname that resolves to 127.0.0.1) sends its own
-//!   hostname and is rejected. `localhost` is rejected too: it can resolve to `::1`, where
+//!   hostname and is rejected. `localhost` is not served either: it can resolve to `::1`, where
 //!   another program may serve pages under the same `http://localhost:<port>` origin and later
-//!   reach the daemon when the browser falls back to IPv4;
+//!   reach the daemon when the browser falls back to IPv4. Opening a page at `localhost` or
+//!   `[::1]` leads to the same page at `127.0.0.1` ([`own_page`]), the API answers neither;
 //! - carry no `Origin`, or exactly `http://127.0.0.1:<port>`. Browsers send `Origin` on
 //!   cross-origin requests, on every POST and on every WebSocket upgrade, so a cross-site page
 //!   cannot send commands or open the status/meter sockets. Non-browser clients (the CLI's
@@ -26,8 +27,10 @@ use actix_web::HttpResponse;
 use actix_web::body::MessageBody;
 use actix_web::dev::{Extensions, ServiceRequest, ServiceResponse};
 use actix_web::http::header::{
-    CONTENT_SECURITY_POLICY, HOST, HeaderValue, ORIGIN, X_FRAME_OPTIONS,
+    ACCEPT, CONTENT_SECURITY_POLICY, ContentType, HOST, HeaderMap, HeaderValue, LOCATION, ORIGIN,
+    UPGRADE, X_FRAME_OPTIONS,
 };
+use actix_web::http::{Method, Uri};
 use actix_web::middleware::Next;
 use actix_web::rt::net::TcpStream;
 use log::warn;
@@ -64,6 +67,49 @@ impl Rejection {
 
 fn is_own_authority(authority: &str, port: u16) -> bool {
     authority == format!("{OWN_HOST}:{port}")
+}
+
+/// Where a page opened at another name of this machine is: `Some` for a page, not the API, asked
+/// for at `localhost` or `[::1]` with the daemon's port. The answer tells and changes nothing.
+fn own_page(method: &Method, host: Option<&str>, uri: &Uri, port: u16) -> Option<String> {
+    let same_machine = ["localhost", "[::1]"]
+        .iter()
+        .any(|name| host.is_some_and(|host| host.eq_ignore_ascii_case(&format!("{name}:{port}"))));
+    let page = [Method::GET, Method::HEAD].contains(method)
+        && uri.path().starts_with('/')
+        && !uri.path().starts_with("/api");
+    let path = uri.path_and_query().map_or("/", |path| path.as_str());
+    (same_machine && page).then(|| format!("http://{OWN_HOST}:{port}{path}"))
+}
+
+/// The answer to a refused request: for someone who opened a page a page, with a link to the
+/// right address if that was the mistake.
+fn refusal(rejection: Rejection, headers: &HeaderMap, port: u16) -> HttpResponse {
+    let wants_page = (headers.get(ACCEPT))
+        .and_then(|accept| accept.to_str().ok())
+        .is_some_and(|accept| accept.contains("text/html"));
+    if !wants_page {
+        return HttpResponse::Forbidden().body(rejection.message());
+    }
+    let (title, text) = match rejection {
+        Rejection::ForeignHost => (
+            "Mixyard is at another address",
+            format!(
+                "For your safety Mixyard answers only at its own address: \
+                 <a href=\"http://{OWN_HOST}:{port}/\">http://{OWN_HOST}:{port}/</a>"
+            ),
+        ),
+        _ => ("Mixyard refused this page", rejection.message().to_string()),
+    };
+    HttpResponse::Forbidden()
+        .content_type(ContentType::html())
+        .body(format!(
+            "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
+             <meta name=\"viewport\" content=\"width=device-width\"><title>{title}</title>\
+             <style>body{{background:#111;color:#eee;font:18px/1.5 sans-serif;max-width:36em;\
+             margin:15vh auto;padding:0 1em}}a{{color:#8cf}}</style>\
+             <h1>{title}</h1><p>{text}</p></html>\n"
+        ))
 }
 
 /// The states of a client that got its connection, as the kernel prints them: ESTABLISHED, and
@@ -205,6 +251,17 @@ pub(crate) async fn loopback_guard(
             .collect::<Vec<_>>()
     };
     let (hosts, origins) = (values(HOST), values(ORIGIN));
+    let own_page = match (hosts.as_slice(), req.headers().contains_key(UPGRADE)) {
+        ([host], false) => own_page(req.method(), Some(host), req.uri(), crate::http_port()),
+        _ => None,
+    };
+    if let Some(page) = own_page {
+        // Not kept by the browser: another program may use the port one day.
+        let response = HttpResponse::TemporaryRedirect()
+            .insert_header((LOCATION, page))
+            .finish();
+        return Ok(req.into_response(response).map_into_right_body());
+    }
     let user = match req.conn_data::<UserVerdict>() {
         Some(UserVerdict(verdict)) => *verdict,
         // Every connection has a verdict; requests made by unit tests have no connection.
@@ -219,7 +276,7 @@ pub(crate) async fn loopback_guard(
         check_request(
             hosts.first().copied(),
             origins.first().copied(),
-            crate::HTTP_PORT,
+            crate::http_port(),
         )
     };
     if let Err(rejection) = verdict {
@@ -231,7 +288,7 @@ pub(crate) async fn loopback_guard(
             origins,
             rejection
         );
-        let response = HttpResponse::Forbidden().body(rejection.message());
+        let response = refusal(rejection, req.headers(), crate::http_port());
         return Ok(req.into_response(response).map_into_right_body());
     }
     next.call(req).await.map(|mut response| {
@@ -438,6 +495,61 @@ mod tests {
     }
 
     #[actix_web::test]
+    async fn a_page_at_localhost_leads_to_the_own_address() {
+        use actix_web::http::StatusCode;
+        use actix_web::middleware::from_fn;
+        use actix_web::{App, test, web};
+
+        let app = test::init_service(
+            App::new()
+                .wrap(from_fn(loopback_guard))
+                .default_service(web::to(|| async { "ok" })),
+        )
+        .await;
+        let port = crate::http_port();
+        let get = |host: String, path: &str| {
+            test::TestRequest::get()
+                .uri(path)
+                .insert_header((HOST, host))
+                .insert_header((ACCEPT, "text/html,*/*"))
+        };
+        for name in ["localhost", "LocalHost", "[::1]"] {
+            let host = format!("{name}:{port}");
+            let request = get(host.clone(), "/desktop?a=b").to_request();
+            let response = test::call_service(&app, request).await;
+            assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT, "{name}");
+            assert_eq!(
+                response.headers().get(LOCATION).unwrap(),
+                &format!("http://127.0.0.1:{port}/desktop?a=b")
+            );
+            // The API, a command and a socket are refused there.
+            for request in [
+                get(host.clone(), "/api/get-devices"),
+                get(host.clone(), "/").method(Method::POST),
+                get(host.clone(), "/").insert_header((UPGRADE, "websocket")),
+            ] {
+                let response = test::call_service(&app, request.to_request()).await;
+                assert_eq!(response.status(), StatusCode::FORBIDDEN, "{name}");
+            }
+        }
+        for host in [
+            format!("rebind.example:{port}"),
+            format!("localhost.example:{port}"),
+            "localhost:80".to_string(),
+        ] {
+            let response = test::call_service(&app, get(host.clone(), "/").to_request()).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{host}");
+            let page = test::read_body(response).await;
+            let page = std::str::from_utf8(&page).unwrap();
+            assert!(page.contains(&format!("<a href=\"http://127.0.0.1:{port}/\">")));
+            assert!(
+                !page.contains("example"),
+                "the page repeats nothing it was sent"
+            );
+        }
+    }
+
+    #[actix_web::test]
     async fn the_middleware_rejects_repeated_host_or_origin() {
         use actix_web::http::StatusCode;
         use actix_web::middleware::from_fn;
@@ -449,7 +561,7 @@ mod tests {
                 .route("/", web::get().to(|| async { "ok" })),
         )
         .await;
-        let own = format!("127.0.0.1:{}", crate::HTTP_PORT);
+        let own = format!("127.0.0.1:{}", crate::http_port());
         let own_origin = format!("http://{own}");
         let (own, own_origin) = (own.as_str(), own_origin.as_str());
         let cases: [(&[&str], &[&str], StatusCode); 5] = [

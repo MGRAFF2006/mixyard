@@ -61,8 +61,10 @@ What differs from upstream at runtime:
   `io.mixyard.daemon`, config and logs in `~/.config/mixyard-daemon` and
   `~/.local/share/mixyard-daemon`.
 - **Control API:** `http://127.0.0.1:6498`, loopback only, with no option to
-  change that. Requests need `Host: 127.0.0.1:6498` (not `localhost`, which
-  can resolve to another program on `::1`) and, if they carry an `Origin`,
+  change that; `--port` or `MIXYARD_PORT` chooses another port. Requests need
+  `Host: 127.0.0.1:6498` (a page opened at `localhost` or `[::1]` is sent
+  there; the API refuses both, as `localhost` can resolve to another program
+  on `::1`) and, if they carry an `Origin`,
   exactly `http://127.0.0.1:6498`; a repeated `Host` or `Origin` is
   rejected. Responses forbid framing. The Vite dev
   server (`npm run dev`) is a different origin, so its commands are rejected:

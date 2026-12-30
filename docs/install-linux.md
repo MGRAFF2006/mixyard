@@ -116,7 +116,7 @@ scripts/preview.sh install
 
 Both build first (`cargo build --locked --release`; the first build takes a
 few minutes and downloads the Rust and npm dependencies) and then print the
-UI's address: **<http://127.0.0.1:6498>**. `install` also copies `mixyard`,
+UI's address: **<http://127.0.0.1:6498>** (`localhost:6498` leads there too). `install` also copies `mixyard`,
 `mixyard-daemon` and `mixyard-client` to `~/.local/bin`.
 
 Make the `mixyard` command available in your terminal:
@@ -382,9 +382,10 @@ your defaults instead.
 
 ## Troubleshooting
 
-**`scripts/preview.sh` says another program listens on 127.0.0.1:6498.** The
-UI address is fixed. Find the program with `ss -ltnp 'sport = :6498'`. If it is
-another `mixyard-daemon`, stop it with `mixyard stop`. (Started directly, the
+**`scripts/preview.sh` says the port is taken.** It names the program, if it is
+one of yours. Give Mixyard another port: `MIXYARD_PORT=6598 scripts/preview.sh
+run` (or `install`; the service keeps it until you install again). If it is another
+`mixyard-daemon`, stop it with `mixyard stop`. (Started directly, the
 daemon fails with `Error: channel closed` in this case; its log names the
 port.)
 
