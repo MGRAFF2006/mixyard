@@ -21,6 +21,9 @@ branch provides today.
 - **Local profiles and drafts.** `mixyard profiles` stores named routing
   profiles and a revisioned draft with undo, conflict detection and preview
   ([profiles](docs/profiles.md)).
+- **In the tray and the bar.** The tray icon's menu mutes every channel and
+  switches its effects, and a [panel](packaging/dms/README.md) for
+  DankMaterialShell shows levels and volumes too.
 - **Applications go to their channel by themselves.** Choose a channel for an
   application once, in the UI or with `mixyard apps route`; Mixyard sends it
   there every time it runs, so a recorder gets the recording mix by itself. Its

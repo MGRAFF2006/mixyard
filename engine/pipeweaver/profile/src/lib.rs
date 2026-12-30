@@ -1,5 +1,6 @@
 mod default;
 mod matrix;
+pub use matrix::ButtonMute;
 mod migrate;
 mod session;
 

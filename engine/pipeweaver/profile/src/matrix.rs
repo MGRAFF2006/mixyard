@@ -50,6 +50,14 @@ fn check_name(name: &str) -> Result<String, String> {
     Ok(name.to_string())
 }
 
+/// Where a source's mute buttons silence it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonMute {
+    None,
+    SomeMixes,
+    EveryMix,
+}
+
 impl Profile {
     /// Every source id, physical first.
     pub fn source_ids(&self) -> Vec<Ulid> {
@@ -292,6 +300,38 @@ impl Profile {
             let mixes = &states.mute_targets[button];
             mixes.is_empty() || mixes.contains(&mix)
         })
+    }
+
+    /// How much of `source` its mute buttons silence.
+    pub fn button_mute(&self, source: Ulid) -> ButtonMute {
+        let pressed = (self.mute_states(source)).is_some_and(|s| !s.mute_state.is_empty());
+        if !pressed {
+            ButtonMute::None
+        } else if (self.mixes.iter()).all(|mix| self.is_muted_by_button(source, mix.id)) {
+            ButtonMute::EveryMix
+        } else {
+            ButtonMute::SomeMixes
+        }
+    }
+
+    /// For a switch that mutes `source` everywhere or not at all: the buttons it changes, and
+    /// whether to press them. To mute, one that covers every mix, else all that are left; once
+    /// nothing is left to press, or every mix is muted, it releases them.
+    pub fn mute_switch(&self, source: Ulid) -> (Vec<MuteTarget>, bool) {
+        let Some(states) = self.mute_states(source) else {
+            return (vec![], false);
+        };
+        let both = [MuteTarget::TargetA, MuteTarget::TargetB];
+        let (pressed, free): (Vec<_>, Vec<_>) = both
+            .into_iter()
+            .partition(|b| states.mute_state.contains(b));
+        if free.is_empty() || self.button_mute(source) == ButtonMute::EveryMix {
+            return (pressed, false);
+        }
+        match (free.iter()).find(|button| states.mute_targets[**button].is_empty()) {
+            Some(button) => (vec![*button], true),
+            None => (free, true),
+        }
     }
 
     /// The linear gain the engine renders for one send: 0 when the send or a
@@ -751,5 +791,39 @@ mod tests {
         assert_eq!(db_to_gain(0.0), 1.0);
         assert!((db_to_gain(12.0) - 3.981_071_7).abs() < 1e-5);
         assert!(db_to_gain(-89.9) > 0.0);
+    }
+
+    #[test]
+    fn a_mute_switch_silences_every_mix_or_says_that_it_does_not() {
+        let mut p = Profile::base_settings();
+        let source = p.devices.sources.virtual_devices[0].description.id;
+        let states = |p: &mut Profile, pressed: &[MuteTarget], first: &[Ulid], second: &[Ulid]| {
+            let states = &mut p.devices.sources.virtual_devices[0].mute_states;
+            states.mute_state = pressed.iter().copied().collect();
+            states.mute_targets[MuteTarget::TargetA] = first.iter().copied().collect();
+            states.mute_targets[MuteTarget::TargetB] = second.iter().copied().collect();
+        };
+        let (a, b) = (MuteTarget::TargetA, MuteTarget::TargetB);
+        let mix = p.mixes[0].id;
+        let mut other = p.mixes[0].clone();
+        other.id = Ulid::generate();
+        p.mixes.push(other);
+
+        states(&mut p, &[], &[], &[]);
+        assert_eq!(p.button_mute(source), ButtonMute::None);
+        assert_eq!(p.mute_switch(source), (vec![a], true));
+        states(&mut p, &[b], &[], &[]);
+        assert_eq!(p.button_mute(source), ButtonMute::EveryMix);
+        assert_eq!(p.mute_switch(source), (vec![b], false));
+        // The first button is limited to one mix: the second one mutes the rest.
+        states(&mut p, &[a], &[mix], &[]);
+        assert_eq!(p.button_mute(source), ButtonMute::SomeMixes);
+        assert_eq!(p.mute_switch(source), (vec![b], true));
+        // Both are: they cannot mute it everywhere, and are released together.
+        states(&mut p, &[], &[mix], &[mix]);
+        assert_eq!(p.mute_switch(source), (vec![a, b], true));
+        states(&mut p, &[a, b], &[mix], &[mix]);
+        assert_eq!(p.button_mute(source), ButtonMute::SomeMixes);
+        assert_eq!(p.mute_switch(source), (vec![a, b], false));
     }
 }
