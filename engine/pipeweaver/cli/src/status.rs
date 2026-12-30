@@ -333,7 +333,8 @@ fn no_buttons(state: ButtonState) -> Option<(&'static str, &'static str)> {
         ),
         ButtonState::NoAccess => (
             "no-access",
-            "has buttons that you may not read: add your user to the group `input` and log in again",
+            "has buttons that you may not read: the group `input` allows it, but lets all of your \
+             programs read every keyboard too",
         ),
         ButtonState::Busy => (
             "buttons-in-use",

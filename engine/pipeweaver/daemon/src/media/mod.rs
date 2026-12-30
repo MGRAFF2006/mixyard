@@ -37,6 +37,9 @@ pub type Report = HashMap<Ulid, MediaKeysState>;
 /// The least time between two looks at the status: a dragged fader changes it many times a second.
 /// A press looks at once.
 const REFRESH: Duration = Duration::from_millis(100);
+/// How long a player that plays may be without a stream, at its start and its end. After that it is
+/// not known where it is heard: it plays without sound, or where Mixyard cannot see it.
+const WITHOUT_STREAM: Duration = Duration::from_secs(2);
 /// How long to wait before the session bus is tried again.
 const RETRY: Duration = Duration::from_secs(10);
 
@@ -58,9 +61,25 @@ struct Tracked {
     player: Player,
     /// Its streams while they last ran.
     seen: Vec<Seen>,
+    /// Since when it has said that it plays, without a stream.
+    without: Option<Instant>,
     /// See [`Heard`].
     started: u64,
     played: u64,
+}
+
+impl Tracked {
+    /// Takes the streams it has now, if any. A paused player keeps those it had.
+    fn place(&mut self, streams: Option<Vec<Seen>>, now: Instant) {
+        if let Some(streams) = streams {
+            self.seen = streams;
+            self.without = None;
+        } else if self.player.state.playback != Playback::Playing {
+            self.without = None;
+        } else if now - *self.without.get_or_insert(now) >= WITHOUT_STREAM {
+            self.seen.clear();
+        }
+    }
 }
 
 pub async fn run(
@@ -220,7 +239,14 @@ impl Service {
         }
         self.connect();
         self.place(status);
-        let mut buttons = self.take_buttons(status);
+        let mut buttons = match self.bus {
+            Some(_) => self.take_buttons(status),
+            // Without players the desktop makes more of them.
+            None => {
+                self.grabbed.clear();
+                HashMap::new()
+            }
+        };
         let unplaced = self.players.values().filter(|tracked| {
             tracked.player.state.playback == Playback::Playing && tracked.seen.is_empty()
         });
@@ -247,7 +273,8 @@ impl Service {
         let busy = (report.values()).any(|state| state.buttons.contains(&ButtonState::Busy));
         self.tell(report);
         // Nobody tells when the bus is back, or when another program lets go of the buttons.
-        self.watcher.is_none() || busy
+        let waits = |t: &Tracked| t.without.is_some() && !t.seen.is_empty();
+        self.watcher.is_none() || busy || self.players.values().any(waits)
     }
 
     fn connect(&mut self) {
@@ -264,10 +291,9 @@ impl Service {
             .filter_map(|(id, tracked)| Some((id.clone(), tracked.player.process?)))
             .collect();
         let streams = heard::streams(status);
-        for (id, seen) in heard::owners(&streams, &processes, heard::parent) {
-            if let Some(tracked) = self.players.get_mut(&id) {
-                tracked.seen = seen;
-            }
+        let mut owners = heard::owners(&streams, &processes, heard::parent);
+        for (id, tracked) in &mut self.players {
+            tracked.place(owners.remove(id), Instant::now());
         }
     }
 
@@ -356,6 +382,7 @@ impl Service {
                         ..player.clone()
                     },
                     seen: vec![],
+                    without: None,
                     started: 0,
                     played: 0,
                 });
@@ -431,4 +458,45 @@ fn acts_on(
         MediaKeys::Primary { process, name } => seen.process == *process && seen.name == *name,
     };
     (tracked.seen.iter()).any(|seen| chosen(seen) && seen.heard_on(status, output, index))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_player_that_does_not_play_keeps_its_streams() {
+        let mut status = heard::tests::status();
+        let to = heard::tests::channel(&status, 0);
+        heard::tests::play(&mut status, "music", 7, Some(to));
+        let streams = heard::streams(&status).remove(&7).unwrap();
+        let mut player = Tracked {
+            player: Player {
+                id: "music".into(),
+                owner: ":1.7".into(),
+                name: "Music".into(),
+                process: Some(7),
+                state: Default::default(),
+            },
+            seen: vec![],
+            without: None,
+            started: 0,
+            played: 0,
+        };
+        let start = Instant::now();
+        player.place(Some(streams.clone()), start);
+        player.player.state.playback = Playback::Paused;
+        player.place(None, start + 9 * WITHOUT_STREAM);
+        assert_eq!(player.seen, streams, "paused");
+        // It plays again, and its stream comes a moment later, or never.
+        player.player.state.playback = Playback::Playing;
+        let again = start + 10 * WITHOUT_STREAM;
+        player.place(None, again);
+        player.place(None, again + WITHOUT_STREAM / 2);
+        assert_eq!(player.seen, streams);
+        player.place(None, again + WITHOUT_STREAM);
+        assert!(player.seen.is_empty(), "nobody knows where it plays");
+        player.place(Some(streams.clone()), again + 2 * WITHOUT_STREAM);
+        assert_eq!(player.seen, streams);
+    }
 }

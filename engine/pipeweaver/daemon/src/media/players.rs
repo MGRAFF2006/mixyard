@@ -73,7 +73,7 @@ async fn follow(events: &Sender<Event>) -> Result<()> {
 
     // A player is read again whenever it says that something changed. Of several answers under way
     // only the last one asked for counts.
-    let (answer, mut answers) = mpsc::channel::<(u64, Player)>(16);
+    let (answer, mut answers) = mpsc::channel::<(u64, String, Option<Player>)>(16);
     let mut asked = 0;
     let mut known: HashMap<String, (String, u64)> = HashMap::new();
     let mut read = |known: &mut HashMap<String, (String, u64)>, id: String, owner: String| {
@@ -81,19 +81,28 @@ async fn follow(events: &Sender<Event>) -> Result<()> {
         known.insert(id.clone(), (owner.clone(), asked));
         let (connection, answer, asked) = (connection.clone(), answer.clone(), asked);
         tokio::spawn(async move {
-            match tokio::time::timeout(ANSWER, look(&connection, &id, owner)).await {
-                Ok(Ok(player)) => {
-                    let _ = answer.send((asked, player)).await;
+            let player = match tokio::time::timeout(ANSWER, look(&connection, &id, owner)).await {
+                Ok(Ok(player)) => Some(player),
+                Ok(Err(e)) => {
+                    debug!("[Media] Cannot read {id}: {e}");
+                    None
                 }
-                Ok(Err(e)) => debug!("[Media] Cannot read {id}: {e}"),
-                Err(_) => debug!("[Media] {id} does not answer"),
-            }
+                Err(_) => {
+                    debug!("[Media] {id} does not answer");
+                    None
+                }
+            };
+            let _ = answer.send((asked, id, player)).await;
         });
     };
-    for name in bus.list_names().await? {
-        if is_player(&name)
-            && let Ok(owner) = bus.get_name_owner(name.inner().clone()).await
-        {
+    let hangs = "the session bus hangs";
+    let names = tokio::time::timeout(ANSWER, bus.list_names());
+    for name in names.await.context(hangs)?? {
+        if !is_player(&name) {
+            continue;
+        }
+        let owner = tokio::time::timeout(ANSWER, bus.get_name_owner(name.inner().clone()));
+        if let Ok(owner) = owner.await.context(hangs)? {
             read(&mut known, name.to_string(), owner.to_string());
         }
     }
@@ -105,10 +114,10 @@ async fn follow(events: &Sender<Event>) -> Result<()> {
                 if !is_player(&id) {
                     continue;
                 }
-                if owner.is_empty() {
-                    known.remove(&id);
-                    let _ = events.send(Event::PlayerGone(id)).await;
-                } else {
+                // Also when another program has the name now: that is another player.
+                known.remove(&id);
+                let _ = events.send(Event::PlayerGone(id.clone())).await;
+                if !owner.is_empty() {
                     read(&mut known, id, owner);
                 }
             }
@@ -135,9 +144,11 @@ async fn follow(events: &Sender<Event>) -> Result<()> {
                     read(&mut known, id, sender.clone());
                 }
             }
-            Some((asked, player)) = answers.recv() => {
-                if known.get(&player.id).is_some_and(|(_, last)| *last == asked) {
-                    let _ = events.send(Event::Player(player)).await;
+            Some((asked, id, player)) = answers.recv() => {
+                if known.get(&id).is_some_and(|(_, last)| *last == asked) {
+                    // What one that does not answer said before may be wrong by now.
+                    let event = player.map_or(Event::PlayerGone(id), Event::Player);
+                    let _ = events.send(event).await;
                 }
             }
         }

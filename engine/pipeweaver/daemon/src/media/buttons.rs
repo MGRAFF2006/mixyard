@@ -21,22 +21,23 @@ use tokio::task::JoinHandle;
 const EV_KEY: u16 = 1;
 /// Events that are not keys: wheels, knobs and switches.
 const EV_OTHERS: [u16; 3] = [2, 3, 5];
+const KEY_PAUSE: u16 = 119;
 const KEY_NEXTSONG: u16 = 163;
 const KEY_PLAYPAUSE: u16 = 164;
 const KEY_PREVIOUSSONG: u16 = 165;
 const KEY_STOPCD: u16 = 166;
 const KEY_PLAYCD: u16 = 200;
 const KEY_PAUSECD: u16 = 201;
+const KEY_PLAY: u16 = 207;
 /// Q to P: what has these is a keyboard.
 const KEYBOARD: std::ops::RangeInclusive<u16> = 16..=25;
 const BUS_BLUETOOTH: &str = "0005";
-#[cfg(not(feature = "fault-injection"))]
 const EVIOCGRAB: u32 = 0x4004_4590;
 
 fn button(key: u16) -> Option<Button> {
     match key {
-        KEY_PLAYPAUSE | KEY_PLAYCD => Some(Button::Toggle),
-        KEY_PAUSECD | KEY_STOPCD => Some(Button::Pause),
+        KEY_PLAYPAUSE | KEY_PLAYCD | KEY_PLAY => Some(Button::Toggle),
+        KEY_PAUSECD | KEY_PAUSE | KEY_STOPCD => Some(Button::Pause),
         KEY_NEXTSONG => Some(Button::Next),
         KEY_PREVIOUSSONG => Some(Button::Previous),
         _ => None,
@@ -48,6 +49,9 @@ fn button(key: u16) -> Option<Button> {
 pub struct Dirs {
     sys: PathBuf,
     dev: PathBuf,
+    /// Not the system's, but the audio suite's: a lock stands for the grab.
+    #[cfg(feature = "fault-injection")]
+    simulated: bool,
 }
 
 impl Dirs {
@@ -59,11 +63,14 @@ impl Dirs {
             return Self {
                 sys: dir.join("sys"),
                 dev: dir.join("dev/input"),
+                simulated: true,
             };
         }
         Self {
             sys: "/sys".into(),
             dev: "/dev/input".into(),
+            #[cfg(feature = "fault-injection")]
+            simulated: false,
         }
     }
 }
@@ -164,8 +171,12 @@ impl Input {
 
     fn belongs_to(&self, hardware: &DeviceHardware, sys: &Path) -> bool {
         if let Some(address) = &hardware.bluetooth_address {
-            if self.uniq.eq_ignore_ascii_case(address) {
-                return true;
+            if !self.bluetooth || !is_address(address) {
+                return false;
+            }
+            // BlueZ leaves it empty for a remote control; other kernel drivers fill it in.
+            if !self.uniq.is_empty() {
+                return self.uniq.eq_ignore_ascii_case(address);
             }
             let name = hardware.bluetooth_name.as_deref().unwrap_or_default();
             return self.is_avrcp()
@@ -216,8 +227,12 @@ pub fn find<'a>(
 }
 
 /// Takes the device for this file alone, or gives it back.
-#[cfg(not(feature = "fault-injection"))]
-fn grab(file: &File, on: bool) -> io::Result<()> {
+fn grab(dirs: &Dirs, file: &File, on: bool) -> io::Result<()> {
+    #[cfg(feature = "fault-injection")]
+    if dirs.simulated {
+        return lock(file, on);
+    }
+    let _ = dirs;
     // SAFETY: EVIOCGRAB takes its argument by value; the descriptor is open.
     match unsafe { libc::ioctl(file.as_raw_fd(), EVIOCGRAB as _, libc::c_int::from(on)) } {
         0 => Ok(()),
@@ -227,7 +242,7 @@ fn grab(file: &File, on: bool) -> io::Result<()> {
 
 /// Test only: see [`Dirs::system`].
 #[cfg(feature = "fault-injection")]
-fn grab(file: &File, on: bool) -> io::Result<()> {
+fn lock(file: &File, on: bool) -> io::Result<()> {
     let operation = if on {
         libc::LOCK_EX | libc::LOCK_NB
     } else {
@@ -240,8 +255,15 @@ fn grab(file: &File, on: bool) -> io::Result<()> {
     }
 }
 
+/// Forgets the presses from before the device was Mixyard's alone: the desktop has them too.
+fn drain(mut file: &File) {
+    let mut buffer = [0u8; 1024];
+    while file.read(&mut buffer).is_ok_and(|length| length > 0) {}
+}
+
 /// An input device whose events only Mixyard gets, until this is dropped.
 pub struct Grabbed {
+    dirs: Dirs,
     file: Arc<AsyncFd<File>>,
     reader: JoinHandle<()>,
 }
@@ -265,10 +287,15 @@ impl Grabbed {
         if describe(dirs, &input.event).as_ref() != Some(input) {
             return Err(ButtonState::NotFound);
         }
-        grab(&file, true).map_err(state)?;
+        grab(dirs, &file, true).map_err(state)?;
+        drain(&file);
         let file = Arc::new(AsyncFd::new(file).map_err(state)?);
         let reader = tokio::spawn(read(file.clone(), input.path.clone(), events));
-        Ok(Self { file, reader })
+        Ok(Self {
+            dirs: dirs.clone(),
+            file,
+            reader,
+        })
     }
 }
 
@@ -282,7 +309,7 @@ impl Grabbed {
 impl Drop for Grabbed {
     fn drop(&mut self) {
         // At once: the reader keeps the file open until its task has ended.
-        if let Err(e) = grab(self.file.get_ref(), false) {
+        if let Err(e) = grab(&self.dirs, self.file.get_ref(), false) {
             debug!("[Media] Giving buttons back: {e}");
         }
         self.reader.abort();
@@ -390,6 +417,8 @@ mod tests {
             Self(Dirs {
                 sys: dir.join("sys"),
                 dev: dir.join("dev"),
+                #[cfg(feature = "fault-injection")]
+                simulated: true,
             })
         }
 
@@ -479,6 +508,17 @@ mod tests {
         );
         let buds = bluetooth("80:C3:BA:00:00:09", "Buds");
         assert_eq!(sysfs.find(&buds, &[]), Ok("event8".into()));
+        // The name does not count against an address.
+        let at = "devices/virtual/input9";
+        sysfs.add(9, at, "Tour (AVRCP)", PHYS, "80:c3:ba:00:00:0a", PLAY);
+        let tour = bluetooth("80:C3:BA:00:00:0B", "Tour");
+        assert_eq!(sysfs.find(&tour, &[]), Err(ButtonState::NotFound));
+        // Nor is nothing an address, for a remote control on USB.
+        sysfs.add(10, "devices/usb1/1-1/1-1:1.0", "Remote", "usb", "", PLAY);
+        assert_eq!(
+            sysfs.find(&bluetooth("", ""), &[]),
+            Err(ButtonState::NotFound)
+        );
     }
 
     #[test]

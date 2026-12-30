@@ -14,6 +14,8 @@ pub enum Place {
     Channel(Ulid),
     /// A device, by its node name: it has another id each time it is connected.
     Device(String),
+    /// Whatever is the default device then: that may change while the player is paused.
+    Default,
 }
 
 /// A stream of a player while it last ran. A paused player has none, so this is kept.
@@ -22,13 +24,17 @@ pub struct Seen {
     pub process: String,
     pub name: String,
     place: Place,
+    /// Muted or turned down in Mixyard's list of applications.
+    silent: bool,
     /// The channel the user had chosen for the application then.
     route: Option<Ulid>,
 }
 
-/// Where a stream with this target goes: there, or to the default device.
+/// Where a stream with this target goes, if that is known.
 fn place(status: &DaemonStatus, target: Option<Ulid>) -> Option<Place> {
-    let id = target.or(status.audio.defaults_id[DeviceType::Target])?;
+    let Some(id) = target else {
+        return Some(Place::Default);
+    };
     let sources = &status.audio.profile.devices.sources.virtual_devices;
     if sources.iter().any(|source| source.description.id == id) {
         return Some(Place::Channel(id));
@@ -54,6 +60,7 @@ pub fn streams(status: &DaemonStatus) -> BTreeMap<u32, Vec<Seen>> {
                 process: process.clone(),
                 name: name.clone(),
                 place,
+                silent: stream.muted || stream.volume == 0,
                 route: route(status, process, name),
             });
         }
@@ -69,10 +76,17 @@ pub fn streams(status: &DaemonStatus) -> BTreeMap<u32, Vec<Seen>> {
 impl Seen {
     /// Where the stream goes, or would go if it played again.
     fn place_now(&self, status: &DaemonStatus) -> Option<Place> {
-        match route(status, &self.process, &self.name) {
+        let now = match route(status, &self.process, &self.name) {
             // Also one that was moved elsewhere by hand.
             route if route == self.route => Some(self.place.clone()),
             route => place(status, route),
+        };
+        match now {
+            Some(Place::Default) => {
+                let default = status.audio.defaults_id[DeviceType::Target];
+                default.and_then(|device| place(status, Some(device)))
+            }
+            now => now,
         }
     }
 
@@ -83,10 +97,13 @@ impl Seen {
         output: &PhysicalTargetDevice,
         index: usize,
     ) -> bool {
+        if self.silent {
+            return false;
+        }
         let id = output.description.id;
         let device = (output.attached_devices.get(index)).and_then(|d| d.name.as_ref());
         match self.place_now(status) {
-            None => false,
+            None | Some(Place::Default) => false,
             Some(Place::Device(name)) => device == Some(&name),
             Some(Place::Channel(channel)) => {
                 let profile = &status.audio.profile;
@@ -230,6 +247,7 @@ pub mod tests {
         let stream = Application {
             target_id: target,
             process_id: Some(pid),
+            volume: 100,
             ..Default::default()
         };
         status.audio.applications[DeviceType::Source]
@@ -292,15 +310,34 @@ pub mod tests {
     fn a_stream_without_a_target_goes_to_the_default_device() {
         let mut status = status();
         play(&mut status, "music", 7, None);
-        assert!(streams(&status).is_empty(), "there is no default");
+        assert_eq!(heard(&status, &only(&status)), [false, false], "no default");
         let device = status.audio.devices[DeviceType::Target][1].id;
         status.audio.defaults_id[DeviceType::Target] = Some(device);
         assert_eq!(heard(&status, &only(&status)), [false, true]);
         status.audio.defaults_id[DeviceType::Target] = Some(channel(&status, 0));
         assert_eq!(heard(&status, &only(&status)), [true, false]);
+        // It has no stream while it is paused, and the default device becomes another.
+        let seen = only(&status);
+        status.audio.defaults_id[DeviceType::Target] = Some(device);
+        assert_eq!(heard(&status, &seen), [false, true]);
         let streams = status.audio.applications[DeviceType::Source].get_mut("music");
         streams.unwrap().get_mut("music").unwrap()[0].dont_move = true;
         assert!(super::streams(&status).is_empty(), "nobody knows where");
+    }
+
+    #[test]
+    fn an_application_that_is_muted_is_heard_nowhere() {
+        let mut status = status();
+        let to = channel(&status, 0);
+        play(&mut status, "music", 7, Some(to));
+        assert_eq!(heard(&status, &only(&status)), [true, false]);
+        let silence: [fn(&mut Application); 2] = [|s| s.muted = true, |s| s.volume = 0];
+        for silence in silence {
+            let mut status = status.clone();
+            let streams = status.audio.applications[DeviceType::Source].get_mut("music");
+            silence(&mut streams.unwrap().get_mut("music").unwrap()[0]);
+            assert_eq!(heard(&status, &only(&status)), [false, false]);
+        }
     }
 
     #[test]
