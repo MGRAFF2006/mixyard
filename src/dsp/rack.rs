@@ -927,6 +927,31 @@ impl Rack {
         }
     }
 
+    /// Follows the stream to another sample rate. The memory stays that of the
+    /// first rate, so at a higher one the longest delay gets shorter.
+    pub fn set_rate(&mut self, sample_rate: u32) {
+        let rate = f64::from(sample_rate.max(8000));
+        if rate == self.rate {
+            return;
+        }
+        self.rate = rate;
+        self.keep = decay(GLIDE_MS, rate / CHUNK as f64);
+        for fade in [
+            &mut self.rack,
+            &mut self.low_cut_fade,
+            &mut self.gate_fade,
+            &mut self.eq_fade,
+            &mut self.comp_fade,
+            &mut self.delay_fade,
+            &mut self.limiter_fade,
+        ] {
+            fade.step = 1000.0 / (FADE_MS * rate);
+        }
+        for filter in self.low_cut.iter_mut().chain(&mut self.eq) {
+            filter.fresh = true;
+        }
+    }
+
     fn glides(&mut self) -> impl Iterator<Item = &mut Glide> {
         [
             &mut self.input_gain,
@@ -991,7 +1016,7 @@ impl Rack {
         if start(&mut self.delay_fade, id::DELAY_ON) {
             self.delay.filled = 0;
             self.delay.rise = 0.0;
-            self.delay.current = delay_frames(&values, self.rate);
+            self.delay.current = delay_frames(&values, self.rate).min(self.delay.line.len() - 1);
             self.delay.next = self.delay.current;
             self.delay.fade = 1.0;
         }
@@ -1226,8 +1251,8 @@ impl Rack {
     fn run_delay(&mut self, block: &mut Block, frames: usize, channels: usize) {
         let delay = &mut self.delay;
         let step = 1000.0 / (DELAY_FADE_MS * self.rate);
-        let wanted = delay_frames(&self.values, self.rate);
         let size = delay.line.len();
+        let wanted = delay_frames(&self.values, self.rate).min(size - 1);
         for frame in 0..frames {
             if delay.fade >= 1.0 {
                 delay.current = delay.next;

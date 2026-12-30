@@ -512,3 +512,14 @@ fn symbols_are_unique_and_defaults_in_range() {
     }
     assert_eq!(fit(id::EQ_1_Q, f32::NAN), 1.0);
 }
+
+#[test]
+fn the_equalizer_stays_in_tune_at_another_rate() {
+    let changes = [(id::EQ_ON, 1.0), (id::EQ_2_GAIN, 12.0), (id::EQ_2_Q, 5.0)];
+    let mut rack = Rack::new(RATE * 2, values(&changes));
+    let input = sine(1000.0, 0.1, RATE as usize);
+    rack.set_rate(RATE);
+    let [left, _] = run(&mut rack, &input);
+    let gain = db(amplitude(&left[RATE as usize / 2..], 1000.0) / 0.1);
+    assert!((gain - 12.0).abs() < 0.02, "{gain}");
+}
