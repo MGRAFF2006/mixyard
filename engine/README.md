@@ -97,11 +97,21 @@ What differs from upstream at runtime:
   when it closes a feedback loop (rules in the
   [roadmap](../docs/ROADMAP.md)); other such links stay, and the status
   reports them in `foreign_links`, with the last removed ones.
-- **Applications:** the daemon does not move application streams. Upstream
-  did so by writing each stream's target into PipeWire's `default` metadata,
-  which WirePlumber remembers across restarts. Choose a Mixyard device as an
-  application's output in your system's sound settings instead. The UI shows
-  application assignments read-only, and the API refuses them.
+- **Applications:** the daemon moves an application only after the user chose a
+  channel for it (`application_routes` in the profile), never by itself. Like a
+  system mixer it writes the stream's target into PipeWire's `default` metadata,
+  but as the node's name in `target.object`: WirePlumber follows that and
+  remembers nothing. It remembers serials and ids, before 0.5.15 under the
+  stream's media role, so other programs would follow. The device it had remembered is written
+  again as `target.node`, which it stores and does not follow while
+  `target.object` is there, and noted by name in `mixyard.remembered-target` for
+  a Mixyard that starts while the stream runs. Taking a route back removes the name. Two channels
+  whose names PipeWire cannot tell apart are refused. Assignments from upstream profiles are dropped,
+  and moving a single stream is refused.
+- **Levels:** a virtual output keeps the level set in Mixyard when another
+  program changes it (`keep_level`, on by default); the status counts the
+  attempts. A mute from outside is accepted, since a keyboard's microphone key
+  works that way.
 - **Default selection:** Mixyard nodes have the lowest `priority.session`, so
   WirePlumber prefers any other sink or source. With no other device at all,
   WirePlumber may still fall back to a Mixyard node.

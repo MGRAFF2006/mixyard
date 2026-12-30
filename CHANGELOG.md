@@ -21,6 +21,16 @@ branch provides today.
 - **Local profiles and drafts.** `mixyard profiles` stores named routing
   profiles and a revisioned draft with undo, conflict detection and preview
   ([profiles](docs/profiles.md)).
+- **Applications go to their channel by themselves.** Choose a channel for an
+  application once, in the UI or with `mixyard apps route`; Mixyard sends it
+  there every time it runs, so a recorder gets the recording mix by itself. Its
+  first fraction of a second can still come from the default microphone.
+  Nothing is moved before you choose, and `mixyard apps release` takes it back.
+  A program that does not let itself be moved stays where it is, and Mixyard
+  says so.
+- **Levels other programs cannot change.** A call app that turns its microphone
+  up or down no longer changes the level of the mix; the UI and `mixyard
+  status` say when one tried. `mixyard keep-level OUTPUT off` allows it.
 - **The UI opens at `localhost` too**, with a readable page instead of a bare
   "Forbidden" at any other address. `MIXYARD_PORT` or `mixyard-daemon --port`
   chooses another port, and `scripts/preview.sh` says which program holds a

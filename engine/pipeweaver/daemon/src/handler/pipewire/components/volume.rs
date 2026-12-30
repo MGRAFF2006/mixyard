@@ -9,11 +9,13 @@ use log::debug;
 use pipeweaver_pipewire::{PipewireMessage, oneshot};
 use pipeweaver_profile::PhysicalTargetDevice;
 use pipeweaver_shared::{FilterValue, MuteState, NodeType};
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 use ulid::Ulid;
 
 pub(crate) trait VolumeManager {
-    async fn volumes_load(&self) -> Result<()>;
-    async fn load_initial_volume(&self, id: Ulid) -> Result<()>;
+    async fn volumes_load(&mut self) -> Result<()>;
+    async fn load_initial_volume(&mut self, id: Ulid) -> Result<()>;
 
     async fn sync_pipewire_volume(&mut self, id: Ulid);
     async fn sync_pipewire_mute(&mut self, id: Ulid);
@@ -21,7 +23,8 @@ pub(crate) trait VolumeManager {
     async fn sync_all_pipewire_volumes(&mut self);
     async fn sync_all_pipewire_mutes(&mut self);
 
-    async fn sync_node_volume(&mut self, id: Ulid, volume: u8) -> Result<()>;
+    /// `even`: both sides have this volume.
+    async fn sync_node_volume(&mut self, id: Ulid, volume: u8, even: bool) -> Result<()>;
     async fn sync_node_mute(&mut self, id: Ulid, muted: bool) -> Result<()>;
 
     async fn device_sync_volume(&mut self, id: u32, volume: u8) -> Result<()>;
@@ -31,30 +34,47 @@ pub(crate) trait VolumeManager {
     async fn set_source_volume(&mut self, id: Ulid, volume: u8, api: bool) -> Result<()>;
 
     async fn set_target_volume(&mut self, id: Ulid, volume: u8, from_api: bool) -> Result<()>;
+    async fn set_target_keep_level(&mut self, id: Ulid, keep: bool) -> Result<()>;
 
     async fn set_metering(&mut self, enabled: bool) -> Result<()>;
     fn get_node_volume(&self, id: Ulid) -> Result<u8>;
 }
 
 impl VolumeManager for PipewireManager {
-    async fn volumes_load(&self) -> Result<()> {
-        // Need to go through the various node types, and call a volume set
-        for device in &self.profile.devices.sources.physical_devices {
-            self.load_initial_volume(device.description.id).await?;
-        }
-        for device in &self.profile.devices.sources.virtual_devices {
-            self.load_initial_volume(device.description.id).await?;
-        }
-        for device in &self.profile.devices.targets.virtual_devices {
-            self.load_initial_volume(device.description.id).await?;
-        }
-        for device in &self.profile.devices.targets.physical_devices {
-            self.load_initial_volume(device.description.id).await?;
+    async fn volumes_load(&mut self) -> Result<()> {
+        let devices = &self.profile.devices;
+        let sources = (devices
+            .sources
+            .physical_devices
+            .iter()
+            .map(|d| &d.description))
+        .chain(
+            devices
+                .sources
+                .virtual_devices
+                .iter()
+                .map(|d| &d.description),
+        );
+        let targets = (devices
+            .targets
+            .virtual_devices
+            .iter()
+            .map(|d| &d.description))
+        .chain(
+            devices
+                .targets
+                .physical_devices
+                .iter()
+                .map(|d| &d.description),
+        );
+        let ids: Vec<Ulid> = sources.chain(targets).map(|d| d.id).collect();
+        for id in ids {
+            self.load_initial_volume(id).await?;
         }
         Ok(())
     }
 
-    async fn load_initial_volume(&self, id: Ulid) -> Result<()> {
+    async fn load_initial_volume(&mut self, id: Ulid) -> Result<()> {
         let error = anyhow!("Unable to Locate Node");
         let node_type = self.get_node_type(id).ok_or(error)?;
 
@@ -74,8 +94,14 @@ impl VolumeManager for PipewireManager {
             }
             NodeType::VirtualTarget => {
                 let device = self.get_virtual_target(id).ok_or(error)?;
-                debug!("Setting Initial Volume for {} to {}", id, device.volume);
-                self.volume_target_load_with_mute(id, device.volume).await?
+                let volume = device.volume;
+                debug!("Setting Initial Volume for {} to {}", id, volume);
+                // A new PipeWire node starts, and reports itself, at full level.
+                let mut own = OwnLevels::default();
+                own.sent(100);
+                own.sent(volume);
+                self.own_levels.insert(id, own);
+                self.volume_target_load_with_mute(id, volume).await?
             }
         }
         Ok(())
@@ -83,6 +109,7 @@ impl VolumeManager for PipewireManager {
 
     async fn sync_pipewire_volume(&mut self, id: Ulid) {
         if let Ok(volume) = self.get_node_volume(id) {
+            self.own_levels.entry(id).or_default().sent(volume);
             let message = PipewireMessage::SetNodeVolume(id, volume);
             let _ = self.pipewire().send_message(message);
         }
@@ -138,16 +165,26 @@ impl VolumeManager for PipewireManager {
         }
     }
 
-    async fn sync_node_volume(&mut self, id: Ulid, volume: u8) -> Result<()> {
-        let volume = volume.clamp(0, 100);
-
+    async fn sync_node_volume(&mut self, id: Ulid, volume: u8, even: bool) -> Result<()> {
         let node_type = self.get_node_type(id).ok_or(anyhow!("Node Not Found"))?;
+        let own = even && (self.own_levels.get_mut(&id)).is_some_and(|own| own.reported(volume));
+        // A target that keeps its level is not boosted from outside either, so not limited yet.
+        let keeps_level = self.keeps_level(id, volume, even);
+        let volume = volume.clamp(0, 100);
         match node_type {
             NodeType::VirtualSource => {
                 debug!("Sync Trim from Pipewire: {} - {}", id, volume);
                 self.set_source_volume(id, volume, false).await?;
             }
             NodeType::PhysicalSource => {}
+            NodeType::VirtualTarget if keeps_level => {
+                // Mixyard: not ours, or an echo of an older level of ours: the level goes back.
+                if !own {
+                    debug!("[{id}] Another program set the level to {volume}; it goes back");
+                    *self.level_attempts.entry(id).or_default() += 1;
+                }
+                self.sync_pipewire_volume(id).await;
+            }
             NodeType::PhysicalTarget | NodeType::VirtualTarget => {
                 debug!("Sync Volume from Pipewire: {} - {}", id, volume);
                 self.set_target_volume(id, volume, false).await?;
@@ -288,6 +325,7 @@ impl VolumeManager for PipewireManager {
         if node_type == NodeType::VirtualTarget {
             // We should always change this, regardless of mute state
             if api {
+                self.own_levels.entry(id).or_default().sent(volume);
                 let message = PipewireMessage::SetNodeVolume(id, volume);
                 self.pipewire().send_message(message)?;
             }
@@ -323,6 +361,19 @@ impl VolumeManager for PipewireManager {
             self.get_virtual_target_mut(id).unwrap().volume = volume;
         }
 
+        Ok(())
+    }
+
+    async fn set_target_keep_level(&mut self, id: Ulid, keep: bool) -> Result<()> {
+        let target = self
+            .get_virtual_target_mut(id)
+            .ok_or_else(|| anyhow!("Only an output that programs record from keeps its level"))?;
+        target.keep_level = keep;
+        self.level_attempts.remove(&id);
+        if keep {
+            // The profile holds at most full level, PipeWire may be above it.
+            self.sync_pipewire_volume(id).await;
+        }
         Ok(())
     }
 
@@ -418,11 +469,43 @@ pub(crate) fn target_filter_volume(target: &PhysicalTargetDevice) -> u8 {
     }
 }
 
+/// How long PipeWire may take to report a level Mixyard set. It leaves out a level that was
+/// replaced at once, so one that never comes back is forgotten.
+const LEVEL_REPORT: Duration = Duration::from_secs(5);
+
+/// The levels Mixyard set on one node that PipeWire has not reported back, oldest first. They
+/// tell its own changes from another program's.
+#[derive(Debug, Default)]
+pub(crate) struct OwnLevels(VecDeque<(u8, Instant)>);
+
+impl OwnLevels {
+    fn sent(&mut self, volume: u8) {
+        self.0.push_back((volume, Instant::now()));
+    }
+
+    /// Whether a reported level is one Mixyard set. It and all set before it are then settled.
+    fn reported(&mut self, volume: u8) -> bool {
+        self.0.retain(|(_, sent)| sent.elapsed() < LEVEL_REPORT);
+        let Some(at) = self.0.iter().position(|(own, _)| *own == volume) else {
+            return false;
+        };
+        self.0.drain(..=at);
+        true
+    }
+}
+
 trait VolumeManagerLocal {
+    /// The target keeps its own level, on both sides, and `volume` is another.
+    fn keeps_level(&self, id: Ulid, volume: u8, even: bool) -> bool;
     async fn volume_target_load_with_mute(&self, id: Ulid, volume: u8) -> Result<()>;
 }
 
 impl VolumeManagerLocal for PipewireManager {
+    fn keeps_level(&self, id: Ulid, volume: u8, even: bool) -> bool {
+        (self.get_virtual_target(id))
+            .is_some_and(|target| target.keep_level && (target.volume != volume || !even))
+    }
+
     async fn volume_target_load_with_mute(&self, id: Ulid, volume: u8) -> Result<()> {
         let err = anyhow!("Unable to Locate Node");
         let node_type = self.get_node_type(id).ok_or(err)?;
@@ -448,5 +531,25 @@ impl VolumeManagerLocal for PipewireManager {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OwnLevels;
+
+    #[test]
+    fn own_levels_are_told_from_another_programs() {
+        let mut own = OwnLevels::default();
+        for level in [20, 30, 40] {
+            own.sent(level);
+        }
+        // PipeWire may leave out a level that was replaced at once.
+        assert!(own.reported(30));
+        // Another program, however soon after Mixyard's own change.
+        assert!(!own.reported(35));
+        assert!(!own.reported(20));
+        assert!(own.reported(40));
+        assert!(!own.reported(40));
     }
 }

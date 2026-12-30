@@ -1,5 +1,5 @@
 use crate::handler::pipewire::components::application::{
-    ApplicationManagement, get_application_type,
+    ApplicationManagement, Stream, get_application_type,
 };
 use crate::handler::pipewire::components::audio_filters::pwv::effects::EffectHandle;
 use crate::handler::pipewire::components::defaults::DefaultHandlers;
@@ -11,7 +11,7 @@ use crate::handler::pipewire::components::mute::MuteManager;
 pub(crate) use crate::handler::pipewire::components::mute::OwnedDeviceMutes;
 use crate::handler::pipewire::components::physical::PhysicalDevices;
 use crate::handler::pipewire::components::session::{Grants, SessionGrants, device_cuts_through};
-use crate::handler::pipewire::components::volume::VolumeManager;
+use crate::handler::pipewire::components::volume::{OwnLevels, VolumeManager};
 use crate::handler::pipewire::ipc::IPCHandler;
 use crate::handler::pipewire::revision::Revision;
 use crate::handler::primary_worker::WorkerMessage::{ManagerStopped, TransientChange};
@@ -152,12 +152,19 @@ pub(crate) struct PipewireManager {
 
     // A list of application nodes
     pub(crate) application_nodes: HashMap<u32, ApplicationNode>,
+    /// Mixyard: every program's stream, also one that does not run (`application_nodes` run).
+    pub(crate) streams: HashMap<u32, Stream>,
+    /// Streams with a route that were moved elsewhere by hand, and where to.
     pub(crate) application_target_ignore: HashMap<u32, Option<NodeTarget>>,
 
     /// Mixyard: microphone consent and output arming for this engine session (session.rs).
     pub(crate) grants: Grants,
     /// Mixyard: the foreign links the PipeWire thread last reported (`foreign.rs` there).
     pub(crate) foreign_links: ForeignLinkReport,
+    /// How often another program changed the level of a target that keeps its own.
+    pub(crate) level_attempts: HashMap<Ulid, u32>,
+    /// The levels Mixyard set on a virtual target that PipeWire has not reported back yet.
+    pub(crate) own_levels: HashMap<Ulid, OwnLevels>,
     /// Mixyard: counts the changes of `profile` and `node_list` (#184).
     revision: Revision,
 }
@@ -206,10 +213,13 @@ impl PipewireManager {
             bridged_filters: Default::default(),
 
             application_nodes: Default::default(),
+            streams: Default::default(),
             application_target_ignore: Default::default(),
 
             grants: Grants::default(),
             foreign_links: ForeignLinkReport::default(),
+            level_attempts: Default::default(),
+            own_levels: Default::default(),
             revision: Revision::default(),
         }
     }
@@ -241,6 +251,7 @@ impl PipewireManager {
             },
             attachments: self.attachment_states(),
             foreign_links: self.foreign_links.clone(),
+            level_attempts: self.level_attempts.clone(),
             unwired: self.matrix.unwired(&self.profile),
             defaults: enum_map! {
                 DeviceType::Source => match &self.default_source {
@@ -295,6 +306,7 @@ impl PipewireManager {
                         volume: application.volume,
                         muted: application.muted,
                         title: application.title.clone(),
+                        dont_move: application.dont_move,
 
                         target: match application.media_target {
                             None => None,
@@ -941,6 +953,17 @@ impl PipewireManager {
                                 }
                             }
                         }
+                        PipewireReceiver::StreamAdded(stream) => {
+                            if let Err(e) = self.stream_added(stream) {
+                                warn!("Unable to send a new stream to its channel: {e}");
+                            }
+                        }
+                        PipewireReceiver::StreamRemoved(id) => self.stream_removed(id),
+                        PipewireReceiver::SessionStarted => {
+                            if let Err(e) = self.session_started() {
+                                warn!("Unable to send the streams to their channels: {e}");
+                            }
+                        }
                         PipewireReceiver::ApplicationAdded(node) => {
                             if node.media_target.is_some() {
                                 // We already have a target defined, no point waiting for it.
@@ -974,9 +997,8 @@ impl PipewireManager {
                                     let _ = self.application_appeared(node);
                                 }
                                 handle.abort();
-                            } else {
-                                let _ = self.application_target_changed(id, Some(target));
                             }
+                            let _ = self.application_target_changed(id, Some(target));
 
                             if self.worker_sender.capacity() > 0 {
                                 let _ = self.worker_sender.send(TransientChange).await;
@@ -1029,9 +1051,9 @@ impl PipewireManager {
                                 }
                             }
                         }
-                        PipewireReceiver::NodeVolumeChanged(id, volume) => {
+                        PipewireReceiver::NodeVolumeChanged(id, volume, even) => {
                             if initial_ready {
-                                if let Err(e) = guard!(&mut exit_rx, self.sync_node_volume(id, volume), pipewire_exited) {
+                                if let Err(e) = guard!(&mut exit_rx, self.sync_node_volume(id, volume, even), pipewire_exited) {
                                     warn!("Error Setting Volume: {}", e);
                                 }
                                 if self.worker_sender.capacity() > 0 {

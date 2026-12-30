@@ -318,6 +318,32 @@ fn warnings(status: &DaemonStatus) -> Vec<Warning> {
             .map(|m| m.name.clone())
             .unwrap_or_else(|| id.to_string())
     };
+    for target in &profile.devices.targets.virtual_devices {
+        if let Some(times) = status.audio.level_attempts.get(&target.description.id) {
+            let often = match times {
+                1 => "once".into(),
+                times => format!("{times} times"),
+            };
+            out.push(Warning {
+                code: "level-kept",
+                subject: target.description.name.clone(),
+                message: format!(
+                    "another program tried to change its level ({often}); Mixyard kept yours. \
+                     `mixyard keep-level '{}' off` lets programs change it",
+                    target.description.name
+                ),
+            });
+        }
+    }
+    for application in crate::apps::unmoved(status) {
+        out.push(Warning {
+            code: "application-not-moved",
+            subject: application,
+            message: "it does not let itself be moved, so its channel does not get it: choose \
+                      the device in its own settings"
+                .into(),
+        });
+    }
     let sources = &profile.devices.sources;
     let buttons = sources
         .physical_devices

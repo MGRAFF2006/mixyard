@@ -78,6 +78,8 @@ pub enum APICommand {
     /// Input trim of a virtual source (its PipeWire volume), 0-100.
     SetSourceVolume(Ulid, u8),
     SetTargetVolume(Ulid, u8),
+    /// Mixyard: virtual target; whether its level stays when another program changes it.
+    SetTargetKeepLevel(Ulid, bool),
 
     // The N-mix matrix. Mixes are rendered by the engine; every target plays
     // one mix; a source reaches a mix only through a send.
@@ -207,6 +209,10 @@ pub struct AudioConfiguration {
     pub attachments: HashMap<Ulid, Vec<AttachmentState>>,
     /// Mixyard: links other programs made to Mixyard's nodes (see the engine README).
     pub foreign_links: ForeignLinkReport,
+    /// Mixyard: how often another program changed the level of a virtual target that keeps its
+    /// own, since the engine started.
+    #[serde(default)]
+    pub level_attempts: HashMap<Ulid, u32>,
     /// Mixyard: strips without their link to the matrix (PipeWire refused it and a repair failed):
     /// they carry nothing, whatever the profile says. Setting a target's mix again, or restarting
     /// the engine, makes the link anew.
@@ -301,4 +307,8 @@ pub struct Application {
     // previous behaviour for backwards compatibility reasons, and to prevent deserialization
     // breaking in apps that inherit this.
     pub target_id: Option<Ulid>,
+
+    /// Mixyard: its program forbids to move it, so a route does not reach it.
+    #[serde(default)]
+    pub dont_move: bool,
 }

@@ -27,6 +27,7 @@ impl Store {
         }
 
         self.unmanaged_device_nodes.insert(id, node);
+        self.unmanaged_client_nodes_target_update();
     }
 
     pub fn unmanaged_device_node_get(&mut self, id: u32) -> Option<&mut RegistryDeviceNode> {

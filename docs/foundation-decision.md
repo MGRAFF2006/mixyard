@@ -195,9 +195,8 @@ every cycle, so the same lag could arise there; since the real-time work of
   daemon serves.
 - **Upstream has no consent, arming or foreign-link policing.** This fork starts
   with no real devices, forgets attachments to real devices when the daemon
-  restarts, never writes the default sink or source, and does not move
-  application streams (users pick a Mixyard device in their system's sound
-  settings). It also captures an attached microphone only with consent, plays
+  restarts, never writes the default sink or source, and moves only
+  applications the user chose a channel for (since 2026-12-30; before, none). It also captures an attached microphone only with consent, plays
   into an attached output only while it is armed (both per engine session),
   and removes foreign links that close a feedback loop (see the
   [roadmap](ROADMAP.md)).

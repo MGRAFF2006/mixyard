@@ -1,5 +1,5 @@
 use crate::default_device::DefaultDefinition;
-use crate::store::{Store, TargetType};
+use crate::store::{Store, TargetKey};
 use pipewire::metadata::{Metadata, MetadataListener};
 use pipewire::registry::{GlobalObject, RegistryRc};
 use pipewire::spa::utils::dict::DictRef;
@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::rc::Weak;
 
 pub fn handle_metadata(
+    id: u32,
     global: &GlobalObject<&DictRef>,
     registry: RegistryRc,
     store: &mut Store,
@@ -22,23 +23,18 @@ pub fn handle_metadata(
                 let listener = metadata
                     .add_listener_local()
                     .property(move |subject, key, _type, value| {
-                        if key == Some("target.object") {
-                            let target = value.and_then(|s| s.parse::<u32>().ok());
-                            if let Some(listen_store) = listen_store.upgrade() {
-                                listen_store.borrow_mut().unmanaged_client_node_set_target(
-                                    subject,
-                                    TargetType::Serial(target),
-                                );
-                            }
-                        }
-                        if key == Some("target.node") {
-                            let target = value.and_then(|s| s.parse::<u32>().ok());
-                            if let Some(listen_store) = listen_store.upgrade() {
-                                listen_store.borrow_mut().unmanaged_client_node_set_target(
-                                    subject,
-                                    TargetType::Node(target),
-                                );
-                            }
+                        let target = match key {
+                            Some(key) => [TargetKey::Object, TargetKey::Node, TargetKey::Memory]
+                                .into_iter()
+                                .find(|target| target.name() == key),
+                            None => None,
+                        };
+                        if let Some(target) = target
+                            && let Some(listen_store) = listen_store.upgrade()
+                        {
+                            listen_store
+                                .borrow_mut()
+                                .unmanaged_client_node_set_target(subject, target, value);
                         }
                         if key == Some("default.audio.sink")
                             && _type == Some("Spa:String:JSON")
@@ -92,6 +88,7 @@ pub fn handle_metadata(
                     .register();
 
                 let session = MetadataStore {
+                    id,
                     metadata,
                     _listener: listener,
                 };
@@ -115,6 +112,7 @@ pub fn handle_metadata(
                     .register();
 
                 let settings = MetadataStore {
+                    id,
                     metadata,
                     _listener: listener,
                 };
@@ -125,6 +123,7 @@ pub fn handle_metadata(
 }
 
 pub(crate) struct MetadataStore {
+    pub(crate) id: u32,
     pub(crate) metadata: Metadata,
     pub(crate) _listener: MetadataListener,
 }

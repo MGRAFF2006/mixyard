@@ -23,11 +23,28 @@ use strum::IntoEnumIterator;
 use strum_macros::EnumIter;
 use ulid::Ulid;
 
-/// How a client is asking to target a node: either by raw pipewire node id,
-/// or by object serial (used when the target was learned from metadata).
-pub(crate) enum TargetType {
-    Node(Option<u32>),
-    Serial(Option<u32>),
+/// A stream's metadata about where it goes. `Object` wins over `Node`, as in WirePlumber.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum TargetKey {
+    /// `target.object`: an object serial, or (Mixyard) a node's name.
+    Object,
+    /// `target.node`: a node id.
+    Node,
+    /// Mixyard's own note on a stream whose target it changed: the name of the device WirePlumber
+    /// remembers for it and its like, or [`NOTHING_REMEMBERED`]. WirePlumber does not read it.
+    Memory,
+}
+
+pub(crate) const NOTHING_REMEMBERED: &str = "-";
+
+impl TargetKey {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            TargetKey::Object => "target.object",
+            TargetKey::Node => "target.node",
+            TargetKey::Memory => "mixyard.remembered-target",
+        }
+    }
 }
 
 pub(crate) struct ManagedNode {

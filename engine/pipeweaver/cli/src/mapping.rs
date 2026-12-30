@@ -224,8 +224,8 @@ pub fn desired(config: &Config) -> Result<Desired, MappingError> {
                     code: "application-routing-manual",
                     subject: source.id.clone(),
                     message: format!(
-                        "Mixyard does not move {application_id}: choose the output \
-                         \"Mixyard {}\" for it in the system's sound settings",
+                        "a profile does not move {application_id}: choose where it goes once, \
+                         in the UI or with `mixyard apps route APPLICATION '{}'`",
                         source.id
                     ),
                 });

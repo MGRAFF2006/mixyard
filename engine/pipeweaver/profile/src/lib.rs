@@ -43,8 +43,14 @@ pub struct Profile {
     #[serde(default)]
     pub audio_node_quantum: Option<Quantum>,
 
+    /// Assignments from before Mixyard let users make any; never used, and emptied at each start.
     #[serde(default)]
     pub application_mapping: EnumMap<DeviceType, HashMap<String, HashMap<String, Ulid>>>,
+
+    /// Mixyard: where the user wants applications: the virtual source an application plays into
+    /// (`Source`) or the virtual target it records from (`Target`), by process and name.
+    #[serde(default)]
+    pub application_routes: EnumMap<DeviceType, HashMap<String, HashMap<String, Ulid>>>,
 }
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
@@ -178,6 +184,11 @@ pub struct VirtualTargetDevice {
 
     #[serde(default)]
     pub attached_port_maps: Vec<Ulid>,
+
+    /// Mixyard: the level is the user's. A program that records from this output, such as a call
+    /// app that turns "its microphone" down, cannot keep another one.
+    #[serde(default = "yes")]
+    pub keep_level: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -245,6 +256,7 @@ impl Default for VirtualTargetDevice {
 
             attached_devices: Default::default(),
             attached_port_maps: Default::default(),
+            keep_level: true,
         }
     }
 }
@@ -316,6 +328,10 @@ pub enum PWVFilters {
 
 fn generate_uid() -> Ulid {
     Ulid::generate()
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn full_volume() -> u8 {

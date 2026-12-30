@@ -7,10 +7,10 @@
 #   --seconds N    length of each audio capture (default 3; the nightly run uses more)
 #   --rate HZ      graph rate (default 48000)
 #   --matrix-only  only the mix matrix and real-time cases (3-8, 17), e.g. at a second graph rate
-#   --effects-only only the live effects (23)
+#   --effects-only only the live effects and the applications (23, 24)
 #   --soak MIN     only case 20: steady use for MIN minutes with bounded memory and xruns
 #
-# Order: 1, 2, 3-8 (matrix.sh), 12-15 and 21 (consent.sh), 17 (rt.sh), 23 (effects.sh), 9, 10, 11, 16 (cli.sh), 19;
+# Order: 1, 2, 3-8 (matrix.sh), 12-15 and 21 (consent.sh), 17 (rt.sh), 23 (effects.sh), 9, 10, 11, 16 (cli.sh), 24 (apps.sh), 19;
 # 18 is checked at the daemon starts of cases 1 and 10.
 #
 # Runs in a private PipeWire session with fake hardware (session.sh), never in
@@ -58,6 +58,7 @@ source "$MIXYARD_HARNESS/consent.sh"
 source "$MIXYARD_HARNESS/rt.sh"
 source "$MIXYARD_HARNESS/cli.sh"
 source "$MIXYARD_HARNESS/effects.sh"
+source "$MIXYARD_HARNESS/apps.sh"
 source "$MIXYARD_HARNESS/soak.sh"
 
 PORT=6498
@@ -171,7 +172,9 @@ daemon_start() {
   rm -rf "$store"
   [ $ready = 1 ] || fail "mixyard status did not report the daemon running within 30 s"
   status_json > "$CASE_OUT/ready-$1.devices.json" || fail "the daemon's device list could not be read once it reported running"
-  for node in mixyard_system mixyard_browser mixyard_chat_mic; do
+  local nodes=(mixyard_system mixyard_browser mixyard_chat_mic)
+  [ "$1" != apps ] || nodes=(mixyard_matrix) # after `mixyard apply`, which replaced those
+  for node in "${nodes[@]}"; do
     wait_node "$node" > /dev/null || fail "$node did not appear"
   done
   sleep 1 # let the daemon finish linking its filters
@@ -289,9 +292,10 @@ fake_app() {
 }
 
 if [ "$EFFECTS_ONLY" = 1 ]; then
-  note "effects cases only, at $RATE Hz"
+  note "effects and applications cases only, at $RATE Hz"
   daemon_start effects
   effects_cases
+  apps_cases
   daemon_stop effects-only
   check "no Mixyard nodes or links after SIGTERM" pwh_ok no-owned-effects-only assert-no-owned --wait 5
   exit 0
@@ -349,9 +353,9 @@ for app in firefox:Firefox chromium:Chromium; do
 done
 BROWSER_ID=$(node_id Browser)
 curl -s -X POST -H 'Content-Type: application/json' \
-  --data "{\"Pipewire\":{\"SetApplicationRoute\":[{\"device_type\":\"Source\",\"process\":\"firefox\",\"name\":\"Firefox\"},\"$BROWSER_ID\"]}}" \
+  --data "{\"Pipewire\":{\"SetTransientApplicationRoute\":[1,\"$BROWSER_ID\"]}}" \
   "$API/api/command" > "$CASE_OUT/set-app-route.json"
-check "assigning an application is refused by the gate" grep -q 'Moving applications is disabled' "$CASE_OUT/set-app-route.json"
+check "moving a single stream is refused" grep -q 'not single streams' "$CASE_OUT/set-app-route.json"
 check "default metadata unchanged: no stream targets or defaults written" \
   pwh_ok metadata-first-start metadata --expect "$CASE_OUT/default-metadata-before.json"
 kill "$FIREFOX_PID" "$CHROMIUM_PID"; wait "$FIREFOX_PID" "$CHROMIUM_PID" 2> /dev/null || true
@@ -871,6 +875,13 @@ check "the daemon sent PipeWire no metadata write, also not while no other outpu
 check "no Mixyard nodes or links after mixyard stop" pwh_ok no-owned-final assert-no-owned --wait 5
 pwh node-names > "$CASE_OUT/final-nodes.txt" || fail "no final node list"
 check "graph nodes back to the baseline" diff "$CASE_OUT/baseline-nodes.txt" "$CASE_OUT/final-nodes.txt"
+
+# ------------------------------------------------------------------------------
+# With a daemon of its own: the ones above must write no stream target at all.
+daemon_start apps
+apps_cases
+daemon_stop apps
+check "no Mixyard nodes or links after SIGTERM" pwh_ok no-owned-apps assert-no-owned --wait 5
 
 # ------------------------------------------------------------------------------
 note "== 19. closing the daemon's terminal stops it as cleanly as SIGTERM (#196)"

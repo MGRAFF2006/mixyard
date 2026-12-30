@@ -119,8 +119,11 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       stays and is reported in the status (`foreign_links`) as into a real
       sink, from a real source, between Mixyard nodes, or other. Mixyard's own
       links, matrix links included, are told apart by their PipeWire client.
-- [ ] Moving applications into Mixyard devices from Mixyard's UI, without
-      leaving targets that WirePlumber restores after Mixyard restarts.
+- [x] Sending an application to a channel, now and every time it runs, from
+      the UI and with `mixyard apps`: only after the user chose it, visible, and
+      reversible also in what WirePlumber remembers (suite case 24).
+- [x] Outputs that programs record from keep their level when a program changes
+      it (suite case 24).
 - [ ] No Mixyard sink as the fallback default while no other output exists
       (accepted for 0.1; suite case 11 checks the fallback and that a real sink
       wins back, and the daemon's PipeWire protocol log shows that Mixyard

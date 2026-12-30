@@ -9,7 +9,7 @@ use anyhow::Result;
 use anyhow::{anyhow, bail};
 use log::{debug, error, info, warn};
 use pipewire::core::{CoreRc, Listener};
-use pipewire::keys::MEDIA_CATEGORY;
+use pipewire::keys::{MEDIA_CATEGORY, NODE_NAME};
 use pipewire::properties::properties;
 use pipewire::registry::RegistryRc;
 
@@ -23,9 +23,6 @@ use std::sync::mpsc;
 use std::time::Duration;
 use ulid::Ulid;
 
-/// Mixyard: writing `target.node` / `target.object` for a stream makes WirePlumber remember it
-/// across restarts, so the engine does not write them at all in this version.
-const ALLOW_STREAM_TARGET_WRITES: bool = false;
 /// Mixyard: the engine never changes the system's default devices (`default.configured.*`).
 /// The daemon gates its only caller too; this keeps a future caller from writing them.
 const ALLOW_DEFAULT_DEVICE_WRITES: bool = false;
@@ -299,60 +296,27 @@ impl PipewireManager {
     }
 
     fn set_application_target(&mut self, app_id: u32, target: Ulid) -> Result<()> {
-        // Mixyard: never write stream targets into the `default` metadata (see the daemon's
-        // ALLOW_APPLICATION_ROUTING). This also stops re-sends for remembered assignments.
-        if !ALLOW_STREAM_TARGET_WRITES {
-            bail!("Writing application targets is disabled in this Mixyard version");
-        }
-        let (pw_id, object_serial) = {
-            let store = self.store.borrow();
-            if let Some(target) = store.managed_node_get(target) {
-                (target.pw_id, target.object_serial)
-            } else {
-                bail!("Target Not Found");
-            }
-        };
-
+        // Mixyard: only for a route the user chose (the daemon's `set_application_target`).
+        // WirePlumber follows a name as well as a serial or an id, but remembers only those, and
+        // under the stream's media role: the next music player would go where this one was sent.
+        // (`unmanaged_client_node_send` keeps what it remembered before.)
         let mut store = self.store.borrow_mut();
-        if let Some(pw_id) = pw_id {
-            store.unmanaged_node_set_meta(
-                app_id,
-                String::from("target.node"),
-                Some(String::from("Spa:Id")),
-                Some(pw_id.to_string()),
-            );
-        }
-        if let Some(serial) = object_serial {
-            store.unmanaged_node_set_meta(
-                app_id,
-                String::from("target.object"),
-                Some(String::from("Spa:Id")),
-                Some(serial.to_string()),
-            );
-        }
-
+        let name = store
+            .managed_node_get(target)
+            .and_then(|node| node.props.get(*NODE_NAME))
+            .map(str::to_string);
+        let Some(name) = name else {
+            bail!("Target Not Found");
+        };
+        store.unmanaged_client_node_send(app_id, Some(name));
         Ok(())
     }
 
     fn clear_application_target(&mut self, app_id: u32) -> Result<()> {
-        if !ALLOW_STREAM_TARGET_WRITES {
-            bail!("Writing application targets is disabled in this Mixyard version");
-        }
-        let mut store = self.store.borrow_mut();
-
-        // This should (in theory) route a target to the default
-        store.unmanaged_node_set_meta(
-            app_id,
-            String::from("target.node"),
-            Some(String::from("Spa:Id")),
-            Some("-1".to_string()),
-        );
-        store.unmanaged_node_set_meta(
-            app_id,
-            String::from("target.object"),
-            Some(String::from("Spa:Id")),
-            Some("-1".to_string()),
-        );
+        // Mixyard: the stream goes where it would without Mixyard.
+        self.store
+            .borrow_mut()
+            .unmanaged_client_node_send(app_id, None);
         Ok(())
     }
 

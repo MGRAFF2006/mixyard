@@ -5,6 +5,7 @@
 //! Results are one JSON object on stdout; errors one JSON object on stderr.
 //! Help is plain text.
 
+mod apps;
 mod daemon;
 mod effects;
 mod engine;
@@ -41,6 +42,10 @@ Usage:
   mixyard effects preset CHANNEL PRESET
   mixyard effects set CHANNEL PARAMETER VALUE [PARAMETER VALUE ...]
   mixyard effects levels CHANNEL [SECONDS]
+  mixyard apps
+  mixyard apps route APPLICATION CHANNEL
+  mixyard apps release APPLICATION [plays|records]
+  mixyard keep-level OUTPUT on|off
   mixyard stop
 
 Start with `setup`: it asks for your microphone and headphones, sets up two
@@ -65,6 +70,11 @@ until the audio engine restarts.
 levels` what the effects measure while you speak or stay silent. Effects are
 the engine's own: `apply` and `status` leave them alone.
 
+`apps route` sends an application to a virtual source it plays into, or a
+virtual output it records from, now and every time it runs; `apps release`
+takes that back. An output keeps its level when a program such as a call app
+changes it, unless `keep-level` is off.
+
 Exit codes: 0 done (a status or plan may still report problems), 2 usage,
 3 invalid input or policy, 4 I/O or no daemon, 5 profile store conflict,
 6 the engine refused a change or differs from the desired draft.";
@@ -88,6 +98,12 @@ fn run(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
             return Err(CliError::new("usage", USAGE, 2));
         }
         return setup::run(&mut io::stdin().lock(), output);
+    }
+    if name == "apps" {
+        return apps::run(&args[1..], output);
+    }
+    if name == "keep-level" {
+        return apps::keep_level(&args[1..], output);
     }
     if name == "effects" {
         return effects::run(&args[1..], output);

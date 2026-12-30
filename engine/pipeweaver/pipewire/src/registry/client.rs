@@ -29,6 +29,14 @@ pub fn handle_client(
                         for change in info.change_mask().iter() {
                             if change == ClientChangeMask::PROPS
                                 && let Some(props) = info.props()
+                                && props.get(*APP_NAME) == Some("WirePlumber")
+                                && let Some(info_local) = info_local.upgrade()
+                            {
+                                info_local.borrow_mut().remembers_by_application =
+                                    remembers_by_application(props.get("application.version"));
+                            }
+                            if change == ClientChangeMask::PROPS
+                                && let Some(props) = info.props()
                                 && let Some(process) = props.get(*APP_PROCESS_BINARY)
                                 && let Some(info_local) = info_local.upgrade()
                             {
@@ -48,6 +56,17 @@ pub fn handle_client(
             debug!("Failed to create client: {:?}", props);
         }
     }
+}
+
+/// Mixyard: whether this WirePlumber remembers a stream's target for its application, not for all
+/// streams with its role: since 0.5.15. 0.4 does not say its version.
+fn remembers_by_application(version: Option<&str>) -> bool {
+    let mut numbers = version
+        .unwrap_or_default()
+        .split('.')
+        .map(|number| number.parse::<u32>().unwrap_or(0));
+    let mut next = || numbers.next().unwrap_or(0);
+    (next(), next(), next()) >= (0, 5, 15)
 }
 
 #[allow(unused)]
@@ -130,5 +149,19 @@ impl TryFrom<&DictRef> for RegistryClient {
 
             nodes: vec![],
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn what_wireplumber_remembers_depends_on_its_version() {
+        let by_application = |version| super::remembers_by_application(version);
+        for version in [Some("0.5.15"), Some("0.5.21"), Some("0.6.0"), Some("1.0")] {
+            assert!(by_application(version), "{version:?}");
+        }
+        for version in [None, Some("0.4.17"), Some("0.5.8"), Some("0.5.14")] {
+            assert!(!by_application(version), "{version:?}");
+        }
     }
 }

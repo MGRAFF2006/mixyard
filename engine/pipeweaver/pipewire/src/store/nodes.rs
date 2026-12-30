@@ -236,11 +236,15 @@ impl Store {
                                     .max_by(|a, b| a.partial_cmp(b).unwrap())
                                     .unwrap();
 
-                                let volume = (max.cbrt() * 100.0).round() as u8;
+                                let percent = |v: f32| (v.cbrt() * 100.0).round() as u8;
+                                let volume = percent(max);
+                                let even = value.iter().all(|v| percent(*v) == volume);
                                 if let Some(listener_param_store) = listener_param_store.upgrade() {
-                                    listener_param_store
-                                        .borrow_mut()
-                                        .on_volume_change(listener_id, volume);
+                                    listener_param_store.borrow_mut().on_volume_change(
+                                        listener_id,
+                                        volume,
+                                        even,
+                                    );
                                 }
                             }
 
@@ -331,6 +335,7 @@ impl Store {
                 self.send_default_source();
             }
         }
+        self.unmanaged_client_nodes_target_update();
         self.managed_node_check_ready(id);
     }
 
@@ -342,6 +347,7 @@ impl Store {
         {
             debug!("[{}] Pipewire Serial assigned: {}", owned.id, serial);
             owned.object_serial = Some(serial);
+            self.unmanaged_client_nodes_target_update();
         }
     }
 
@@ -412,10 +418,10 @@ impl Store {
         Ok(())
     }
 
-    pub fn on_volume_change(&mut self, id: Ulid, volume: u8) {
+    pub fn on_volume_change(&mut self, id: Ulid, volume: u8, even: bool) {
         let _ = self
             .callback_tx
-            .send(PipewireReceiver::NodeVolumeChanged(id, volume));
+            .send(PipewireReceiver::NodeVolumeChanged(id, volume, even));
     }
 
     pub fn set_mute(&mut self, id: Ulid, muted: bool) -> Result<()> {

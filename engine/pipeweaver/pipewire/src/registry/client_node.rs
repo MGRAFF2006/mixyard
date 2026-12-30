@@ -1,7 +1,7 @@
 use crate::registry::client::RegistryClient;
 use crate::registry::port::RegistryPort;
-use crate::store::Store;
 use crate::store::utils::get_media_class;
+use crate::store::{Store, TargetKey};
 use crate::{ApplicationNode, Direction, MediaClass, NodeTarget};
 use anyhow::anyhow;
 use enum_map::EnumMap;
@@ -100,6 +100,16 @@ pub fn handle_client_node(
                     for change in info.change_mask().iter() {
                         if change == NodeChangeMask::PROPS
                             && let Some(props) = info.props()
+                            && let Some(info_local) = info_local.upgrade()
+                        {
+                            info_local.borrow_mut().unmanaged_client_node_set_props(
+                                id,
+                                memory_keys(props),
+                                is_true(props.get("node.dont-move")),
+                            );
+                        }
+                        if change == NodeChangeMask::PROPS
+                            && let Some(props) = info.props()
                             && let Some(media) = props.get(*MEDIA_NAME)
                             && let Some(info_local) = info_local.upgrade()
                         {
@@ -148,6 +158,21 @@ pub(crate) struct RegistryClientNode {
     pub(crate) is_muted: bool,
 
     pub(crate) media_target: Option<Option<NodeTarget>>,
+    /// Mixyard: the metadata behind `media_target`.
+    pub(crate) target_object: Option<String>,
+    pub(crate) target_node: Option<String>,
+    pub(crate) target_memory: Option<String>,
+    /// Mixyard: what WirePlumber remembers this stream's target under ([`memory_keys`]), once all
+    /// its properties are known.
+    pub(crate) memory_keys: Option<[String; 2]>,
+    /// Mixyard: its program forbids to move it (`node.dont-move`).
+    pub(crate) dont_move: bool,
+    /// Mixyard: its own changes to the target that PipeWire has not reported yet, oldest first.
+    pub(crate) own_changes: Vec<(TargetKey, Option<String>)>,
+    /// Mixyard: `Source` plays, `Sink` records; other streams carry no audio.
+    pub(crate) stream_class: Option<MediaClass>,
+    /// Mixyard: the daemon knows this stream (`StreamAdded`).
+    pub(crate) announced: bool,
 
     pub(crate) proxy: Option<Node>,
     pub(crate) _listener: Option<NodeListener>,
@@ -175,6 +200,33 @@ impl Debug for RegistryClientNode {
     }
 }
 
+/// As WirePlumber reads it.
+fn is_true(value: Option<&str>) -> bool {
+    value.is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+}
+
+/// The names under which WirePlumber remembers a stream's target: before version 0.5.15, which goes
+/// by the media role first, so that all music players share one, and since.
+fn memory_keys(props: &DictRef) -> [String; 2] {
+    let class = props.get(*MEDIA_CLASS).unwrap_or_default();
+    let application = [
+        "application.id",
+        "application.name",
+        "media.name",
+        "node.name",
+    ]
+    .iter()
+    .find_map(|key| props.get(key).map(|value| format!("{class}:{key}:{value}")))
+    .unwrap_or_default();
+    let role = props.get("media.role");
+    let by_role = role.map(|role| format!("{class}:media.role:{role}"));
+    let own = match (&by_role, role) {
+        (Some(key), Some("Notification")) => key.clone(),
+        _ => application.clone(),
+    };
+    [by_role.unwrap_or(application), own]
+}
+
 impl TryFrom<&DictRef> for RegistryClientNode {
     type Error = anyhow::Error;
 
@@ -199,10 +251,15 @@ impl TryFrom<&DictRef> for RegistryClientNode {
             .ok_or_else(|| anyhow!("NODE_NAME"))?;
 
         // If we don't have a stream media class, we're not an audio stream.
-        value
+        let stream_class = match value
             .get(*MEDIA_CLASS)
             .filter(|c| c.starts_with("Stream/"))
-            .ok_or_else(|| anyhow!("Not a stream node"))?;
+            .ok_or_else(|| anyhow!("Not a stream node"))?
+        {
+            "Stream/Output/Audio" => Some(MediaClass::Source),
+            "Stream/Input/Audio" => Some(MediaClass::Sink),
+            _ => None,
+        };
 
         Ok(Self {
             object_serial,
@@ -214,6 +271,14 @@ impl TryFrom<&DictRef> for RegistryClientNode {
             volume: 0,
             media_title: None,
             media_target: None,
+            target_object: None,
+            target_node: None,
+            target_memory: None,
+            memory_keys: None,
+            dont_move: false,
+            own_changes: vec![],
+            stream_class,
+            announced: false,
 
             n_input_ports: 0,
             n_output_ports: 0,
@@ -289,6 +354,7 @@ impl RegistryClientNode {
             node_id: id,
             node_class: class,
             media_target: self.media_target,
+            dont_move: self.dont_move,
 
             volume: self.volume,
             muted: self.is_muted,

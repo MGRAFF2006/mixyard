@@ -267,7 +267,7 @@ export default {
     },
 
     menu_click: function (e) {
-      this.$refs.dev_selector.show(e);
+      this.$refs.device_popup.show(e);
     },
 
     is_physical() {
@@ -279,6 +279,16 @@ export default {
     }
   },
   computed: {
+    levelAttempts() {
+      return store.getAudio().level_attempts?.[this.id] ?? 0;
+    },
+
+    keptTitle() {
+      const times = this.levelAttempts === 1 ? "once" : `${this.levelAttempts} times`;
+      return `Another program tried to change this level ${times}, as call apps do. Mixyard kept yours.`
+        + " You can allow it in the channel's menu.";
+    },
+
     /** What the effects button says: the state one can hear. */
     effects() {
       const configs = this.getDevice().filters
@@ -340,7 +350,7 @@ export default {
       </div>
       <div class="name">{{ getChannelName() }}</div>
       <div class="end" :class="{ glowing: needsDevice() }">
-        <DevicePopup id="select_device" :colour_callback="colour_clicked" :device_id="id"
+        <DevicePopup id="select_device" ref="device_popup"  :colour_callback="colour_clicked" :device_id="id"
                      :order_group='order_group' :filter_callback="filter_clicked"
                      :type='type'/>
       </div>
@@ -370,6 +380,9 @@ export default {
       <div v-if="isOutput()">
         <MixSelector :target_id="id"/>
       </div>
+      <button v-if="levelAttempts > 0" class="kept" :title="keptTitle" @click="menu_click">
+        Level kept
+      </button>
 
       <div v-if="hasBasicMute()" :class="{active: isMuteA()}" class="buttons">
         <button @click="event => mute_click('A', event)">
@@ -609,6 +622,20 @@ export default {
 .mute .buttons.active div::after,
 .mute .buttons.active button::after {
   opacity: 1;
+}
+
+.kept {
+  all: unset;
+  padding: 5px 8px;
+  text-align: center;
+  color: var(--orange);
+  background: var(--mix-button-background);
+  cursor: pointer;
+}
+
+.kept:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: -2px;
 }
 
 .mute .effects button {

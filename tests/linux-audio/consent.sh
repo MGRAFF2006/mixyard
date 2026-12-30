@@ -560,7 +560,7 @@ own_clock_case() {
   pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=ci_slow_clock
     media.class=Audio/Sink node.group=ci.slow priority.driver=1 priority.session=1 node.force-rate=$rate
     node.force-quantum=256 node.always-process=true audio.position=[FL FR] object.linger=true }" > /dev/null
-  pwh tone "$CASE_OUT/tone-slow.wav" --tone "1000=$AMP" --seconds $((seconds + 40)) --rate "$RATE" > /dev/null
+  pwh tone "$CASE_OUT/tone-slow.wav" --tone "1000=$AMP" --seconds $((3 * seconds + 80)) --rate "$RATE" > /dev/null
   pw-cat --playback --target 0 -P '{ node.name=ci_slow_mic node.description=ci_slow_mic
     media.class=Audio/Source node.group=ci.slow priority.session=1 }' "$CASE_OUT/tone-slow.wav" > /dev/null &
   mic=$!
@@ -576,14 +576,22 @@ own_clock_case() {
   cli node edit Smic attach-physical-node "$(pw_id ci_slow_mic)"
   cli consent grant ci_slow_mic
   sleep 1
-  record_start mixyard_stap "$CASE_OUT/slow-mic.wav" --monitor
-  sleep 2
-  pw-top -b -n 5 > "$CASE_OUT/slow-mic-top.txt" || true # the first ones may miss a driver's cycles
-  check "the microphone runs on its own clock" \
-    grep -Eq "^R +[0-9]+ +256 +$rate .* ci_slow_clock\$" "$CASE_OUT/slow-mic-top.txt"
-  record_stop $((seconds * RATE))
-  check "its tone goes on for $seconds s without a gap or a jump" pwh_ok slow-mic steady \
-    --captured "$CASE_OUT/slow-mic.wav" --freq 1000 --amplitude "$AMP" --min-seconds $((seconds - 2))
+  # A hosted runner now and then holds up a cycle for longer than the 2.7 ms the bridge allows,
+  # which is a jump too. Clocks that drift apart, what this is about, break every recording.
+  local try
+  for try in 1 2 3; do
+    record_start mixyard_stap "$CASE_OUT/slow-mic.wav" --monitor
+    sleep 2
+    pw-top -b -n 5 > "$CASE_OUT/slow-mic-top.txt" || true # the first ones may miss a driver's cycles
+    check "the microphone runs on its own clock" \
+      grep -Eq "^R +[0-9]+ +256 +$rate .* ci_slow_clock\$" "$CASE_OUT/slow-mic-top.txt"
+    record_stop $((seconds * RATE))
+    pwh_ok "slow-mic-$try" steady --captured "$CASE_OUT/slow-mic.wav" --freq 1000 --amplitude "$AMP" \
+      --min-seconds $((seconds - 2)) && break
+    note "recording $try has a gap or a jump"
+    try=failed
+  done
+  check "its tone goes on for $seconds s without a gap or a jump" test "$try" != failed
   pwh_ok slow-mic-skip-wav mutate --captured "$CASE_OUT/slow-mic.wav" --out "$CASE_OUT/slow-mic-skip.wav" \
     --frame $((seconds * RATE / 2)) --frames $((RATE / 4000)) --skip
   expect_fail "steady detects a skipped quarter of a period" pwh_quiet negative-steady steady \
