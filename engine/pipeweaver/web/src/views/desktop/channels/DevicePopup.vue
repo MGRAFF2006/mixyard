@@ -383,7 +383,7 @@ export default {
     <div class="separator"/>
     <div class="entry" @click="onFilterClicked">
       <span class="selected"></span>
-      <span>Filters</span>
+      <span>Effects</span>
     </div>
     <div class="separator"/>
     <div class="entry" @click="onRenameClick">

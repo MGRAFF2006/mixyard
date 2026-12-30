@@ -1849,6 +1849,7 @@ dependencies = [
  "log",
  "log-panics",
  "mime_guess",
+ "mixyard",
  "mixyard-engine-ipc",
  "mixyard-engine-pipewire",
  "mixyard-engine-profile",

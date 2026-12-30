@@ -31,6 +31,8 @@ serde_json = { workspace = true }
 json-patch = { workspace = true }
 
 ### Internal Dependencies ###
+# Mixyard's own signal processing (the repository root crate): the live effects rack
+mixyard = { path = "../../..", default-features = false }
 pipeweaver-ipc = { package = "mixyard-engine-ipc", path = "../ipc" }
 pipeweaver-profile = { package = "mixyard-engine-profile", path = "../profile" }
 pipeweaver-pipewire = { package = "mixyard-engine-pipewire", path = "../pipewire" }

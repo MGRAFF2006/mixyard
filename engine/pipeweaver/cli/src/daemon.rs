@@ -10,6 +10,7 @@ use pipeweaver_ipc::commands::{
     PWCommandResponse,
 };
 use pipeweaver_ipc::socket_path::{DAEMON_LOCK, DAEMON_STOPPED, socket_path};
+use pipeweaver_shared::EffectLevels;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::MetadataExt;
@@ -196,6 +197,20 @@ impl Engine {
         match self.request(DaemonRequest::Pipewire(command))? {
             DaemonResponse::Pipewire(PWCommandResponse::Ok) => Ok(Ok(None)),
             DaemonResponse::Pipewire(PWCommandResponse::Id(id)) => Ok(Ok(Some(id))),
+            DaemonResponse::Pipewire(PWCommandResponse::Err(e)) | DaemonResponse::Err(e) => {
+                Ok(Err(e))
+            }
+            other => Err(anyhow!("unexpected answer to a command: {other:?}")),
+        }
+    }
+
+    /// The answer to [`APICommand::GetEffectLevels`].
+    pub fn effect_levels(
+        &mut self,
+        command: APICommand,
+    ) -> anyhow::Result<Result<EffectLevels, String>> {
+        match self.request(DaemonRequest::Pipewire(command))? {
+            DaemonResponse::Pipewire(PWCommandResponse::EffectLevels(levels)) => Ok(Ok(levels)),
             DaemonResponse::Pipewire(PWCommandResponse::Err(e)) | DaemonResponse::Err(e) => {
                 Ok(Err(e))
             }

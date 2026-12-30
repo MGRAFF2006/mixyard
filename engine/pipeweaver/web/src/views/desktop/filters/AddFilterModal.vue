@@ -30,21 +30,20 @@ export default {
           uri,
           type: filter.type,
           name: filter.display,
+          description: filter.description,
         }))
         .filter(filter =>
           filter.name.toLowerCase().includes(query)
-        )
-        .sort((a, b) =>
-          a.name.localeCompare(b.name)
         );
     },
   },
 
   methods: {
-    open() {
+    open(opener) {
       this.search = "";
-      this.$refs.modal.openModal(undefined, undefined);
+      this.$refs.modal.openModal(this.$refs.search, opener);
     },
+
 
     selectFilter(type, uri) {
       this.$emit("select", type, uri);
@@ -66,9 +65,11 @@ export default {
     <div class="add-filter-modal">
       <input
         v-model="search"
+        ref="search"
         class="filter-search"
+        aria-label="Search filters"
+        @keydown.enter.prevent="filteredFilters[0] && selectFilter(filteredFilters[0].type, filteredFilters[0].uri)"
         placeholder="Search filters..."
-        autofocus
       />
 
       <div class="filter-list">
@@ -78,7 +79,8 @@ export default {
           class="filter-entry"
           @click="selectFilter(filter.type, filter.uri)"
         >
-          {{ filter.name }}
+          <b>{{ filter.name }}</b>
+          <div class="description">{{ filter.description }}</div>
         </button>
 
         <div v-if="filteredFilters.length === 0" class="empty">
@@ -136,6 +138,11 @@ export default {
   border-radius: 4px;
 
   cursor: pointer;
+}
+
+.filter-entry .description {
+  margin-top: 4px;
+  color: #a9b6c4;
 }
 
 .filter-entry:hover {

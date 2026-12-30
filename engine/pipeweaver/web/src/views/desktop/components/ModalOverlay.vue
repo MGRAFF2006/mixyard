@@ -2,14 +2,14 @@
   <div v-show=is_visible class="modal-mask">
     <div class="modal-wrapper" @click.self="$emit('backdrop-click')">
       <div ref="dialog" class="modal-container" :style="dialogStyle" role="dialog"
-           @keyup.esc.prevent="closeModalEsc">
+           @keyup.esc.prevent.stop="closeModalEsc">
         <div class="modal-header" tabindex="0">
           <div :id="`${id}_label`" role="heading">
             <b>
               <slot name="title" ref="title"></slot>
             </b>
           </div>
-          <button v-show=show_close ref="close" @click="closeModal()">
+          <button v-show=show_close ref="close" aria-label="Close" @click="closeModal()">
             <font-awesome-icon title="Close" icon="fa-solid fa-xmark"/>
           </button>
         </div>
@@ -74,6 +74,9 @@ export default {
         // Create the focus trap, to prevent moving out..
         this.trap = focusTrap.createFocusTrap(this.$refs.dialog, {
           allowOutsideClick: true,
+          // Escape is this dialog's (closeModalEsc), and first that of a field in it. The trap
+          // would act on it before either.
+          escapeDeactivates: false,
         });
         this.trap.activate();
       })
@@ -105,6 +108,11 @@ export default {
       return this.is_visible;
     }
   },
+  beforeUnmount() {
+    // What it holds is gone, a removed channel's window for example.
+    this.trap?.deactivate({returnFocus: false});
+  },
+
   computed: {
     dialogStyle() {
       if (this.fullWindow) {

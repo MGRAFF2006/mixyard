@@ -42,7 +42,8 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       unused mixes are deleted, in the Mixes tab or with
       `mixyard-client mix delete`.
 - [ ] Switching the mix a target plays, and adding the first effect to a
-      source or target, with a fade, not a cut.
+      target, with a fade, not a cut. (A source gets and loses its effects
+      with a fade.)
 - [x] Real-time-safe audio callbacks: no allocation, lock, wait or channel
       send on PipeWire's data thread in any filter Mixyard creates (matrix,
       gain, volume, pass-through, meter, microphone bridge, RNNoise, bleep).
@@ -180,8 +181,10 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       ([#51](https://github.com/MGRAFF2006/mixyard/issues/51)).
 - [ ] macOS backend on the fork
       ([#51](https://github.com/MGRAFF2006/mixyard/issues/51)).
-- [ ] DSP chains on live audio
-      ([#33](https://github.com/MGRAFF2006/mixyard/issues/33)).
+- [x] Live effects on every source and output: input gain, low cut, gate,
+      equalizer, compressor, delay and limiter, with presets, meters and
+      `mixyard effects` ([effects](effects.md),
+      [#33](https://github.com/MGRAFF2006/mixyard/issues/33)).
 - [ ] Network audio between paired Mixyard devices, with authenticated pairing.
 - [ ] Desktop app with tray controls on each supported platform.
 - [ ] Signed packages and updates on each supported platform.

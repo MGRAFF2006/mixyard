@@ -46,6 +46,9 @@ only after you arm it, again after every restart.
 - **Virtual devices.** Applications play into Mixyard inputs, and call or
   recording apps pick a mix as their microphone. You choose the devices in your
   sound settings; Mixyard does not move applications by itself yet.
+- **Live effects.** Gate, equalizer, compressor, limiter, delay and more on any
+  microphone, application or output, with presets for calls, podcasts and
+  listening, and meters that help to set them ([effects](docs/effects.md)).
 - **Web UI and command line.** Use the UI, let `mixyard setup` ask you a few
   questions, or keep a setup as a JSON profile that you
   [check, preview and apply](docs/cli.md).
@@ -55,9 +58,7 @@ only after you arm it, again after every restart.
   devices if they close a loop in the PipeWire graph. It cannot see sound that an
   application passes on internally.
 
-Equalizer, compressor, expander and delay exist in the core library for offline
-rendering. They do not process live audio yet. The
-[known limitations](docs/install-linux.md#known-limitations) and the
+The [known limitations](docs/install-linux.md#known-limitations) and the
 [roadmap](docs/ROADMAP.md) have the rest.
 
 ## How it is built

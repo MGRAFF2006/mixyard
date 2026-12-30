@@ -6,6 +6,7 @@
 //! Help is plain text.
 
 mod daemon;
+mod effects;
 mod engine;
 mod mapping;
 mod offline;
@@ -35,6 +36,11 @@ Usage:
   mixyard mute|unmute [--store DIRECTORY] OUTPUT
   mixyard consent grant|revoke DEVICE
   mixyard arm|disarm DEVICE
+  mixyard effects [presets]
+  mixyard effects show|on|off|remove CHANNEL
+  mixyard effects preset CHANNEL PRESET
+  mixyard effects set CHANNEL PARAMETER VALUE [PARAMETER VALUE ...]
+  mixyard effects levels CHANNEL [SECONDS]
   mixyard stop
 
 Start with `setup`: it asks for your microphone and headphones, sets up two
@@ -53,6 +59,11 @@ the engine together; `status` compares the engine with the draft. `apply`
 needs --reviewed when the profile routes a microphone or feeds a recording
 input. DEVICE is a PipeWire node id or node.name. Consent and arming last
 until the audio engine restarts.
+
+`effects` changes what a source or output (CHANNEL) sounds like, at once:
+`effects presets` lists ready-made settings and every parameter, `effects
+levels` what the effects measure while you speak or stay silent. Effects are
+the engine's own: `apply` and `status` leave them alone.
 
 Exit codes: 0 done (a status or plan may still report problems), 2 usage,
 3 invalid input or policy, 4 I/O or no daemon, 5 profile store conflict,
@@ -77,6 +88,9 @@ fn run(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
             return Err(CliError::new("usage", USAGE, 2));
         }
         return setup::run(&mut io::stdin().lock(), output);
+    }
+    if name == "effects" {
+        return effects::run(&args[1..], output);
     }
     if engine::COMMANDS.contains(&name) {
         return engine::run(args, output);

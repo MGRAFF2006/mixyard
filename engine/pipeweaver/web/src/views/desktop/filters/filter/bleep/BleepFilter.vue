@@ -1,8 +1,5 @@
 <script>
-import {dbToLinear, getFilterConfig, linearToDb, setFilterValue} from "@/app/filters.js";
-import ActionBarItem from "@/views/desktop/filters/layout/ActionBarItem.vue";
-import ActionBar from "@/views/desktop/filters/layout/ActionBar.vue";
-import Toggle from "@/views/desktop/filters/layout/inputs/Toggle.vue";
+import {getFilterConfig, setFilterValue} from "@/app/filters.js";
 import NumberInput from "@/views/desktop/filters/layout/inputs/NumberInput.vue";
 import FlowLayout from "@/views/desktop/filters/layout/FlowLayout.vue";
 import Field from "@/views/desktop/filters/layout/Field.vue";
@@ -10,7 +7,7 @@ import FlowItem from "@/views/desktop/filters/layout/FlowItem.vue";
 
 export default {
   name: "BleepFilter",
-  components: {FlowItem, Field, FlowLayout, NumberInput, Toggle, ActionBar, ActionBarItem},
+  components: {FlowItem, Field, FlowLayout, NumberInput},
   props: {
     filterId: {type: String, required: true},
     filterType: {type: String, required: true}
@@ -22,16 +19,7 @@ export default {
     },
 
     setParam(symbol, value) {
-      console.log(symbol, value);
       setFilterValue(this.filterId, symbol, value);
-    },
-
-    setDbParam(symbol, value) {
-      this.setParam(symbol, dbToLinear(value));
-    },
-
-    getDb(symbol) {
-      return linearToDb(this.getParam(symbol).value.Float32);
     },
   }
 }
@@ -43,8 +31,8 @@ export default {
       <FlowItem width="100%" max-width="500px" min-width="250px" title="Controls">
         <Field label="Frequency">
           <NumberInput :min="getParam('frequency').min" :max="getParam('frequency').max" :step="1"
-                       :value="getDb('frequency')" suffix="Hz"
-                       @input="setDbParam('frequency', $event)" :allow-empty="false"/>
+                       :value="getParam('frequency').value.Float32" suffix="Hz"
+                       @input="setParam('frequency', $event)" :allow-empty="false"/>
         </Field>
 
         <Field label="Amplitude">

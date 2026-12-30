@@ -86,6 +86,9 @@ impl IPCHandlerLocal for PipewireManager {
             bail!("Target has no mix");
         };
         self.matrix_detach_target(target).await?;
+        // Nor is anything of the old mix heard in the new one from the output's effects, such as a
+        // delay's repeats. Again below, as the old mix may have played on for a cycle.
+        self.effects_flush(target);
         self.profile
             .set_target_mix(target, mix)
             .map_err(profile_err)?;
@@ -102,6 +105,7 @@ impl IPCHandlerLocal for PipewireManager {
             }
             return Err(e);
         }
+        self.effects_flush(target);
         Ok(())
     }
 
@@ -304,6 +308,12 @@ impl IPCHandlerLocal for PipewireManager {
                 .await
                 .map(|_| Resp::Ok),
             Cmd::RemoveFilter(id) => self.filter_custom_remove(id).await.map(|_| Resp::Ok),
+            Cmd::SetEffectPreset(id, preset) => {
+                self.effects_preset(id, &preset).await.map(|_| Resp::Ok)
+            }
+            Cmd::GetEffectLevels(id, millis) => {
+                self.effects_levels(id, millis).map(Resp::EffectLevels)
+            }
             Cmd::MoveFilter(id, position) => self
                 .filter_custom_move(id, position)
                 .await

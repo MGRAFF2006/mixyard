@@ -522,6 +522,61 @@ def cmd_sound_frames(args):
                and res["non_finite"] == 0)
 
 
+def cmd_smooth(args):
+    """A low tone whose level or colour changes has no corner sharper than --max: the largest second
+    difference on any channel over that of the tone at --amplitude, from a quarter of a second
+    after the onset on (the recorder may join in the middle of a cycle). A step of 1 % of the
+    amplitude at 200 Hz reads about 15."""
+    rate, ch, samp = read_wav(args.captured)
+    onset = first_sound(frames_of(samp, ch))
+    res = {"check": "smooth", "captured": args.captured, "frames": len(samp) // ch, "onset_frame": onset}
+    if onset is None:
+        return out({**res, "error": "captured is silent"}, False)
+    unit = args.amplitude * (2 * math.pi * args.freq / rate) ** 2
+    worst, at, start = 0.0, None, onset + rate // 4
+    for c in range(ch):
+        x = samp[start * ch + c::ch]
+        for i in range(1, len(x) - 1):
+            bend = abs(x[i + 1] - 2 * x[i] + x[i - 1]) / unit
+            if not bend <= worst:
+                worst, at = bend, round((start + i) / rate, 4)
+    seconds = (res["frames"] - onset) / rate
+    res.update(seconds=round(seconds, 2), worst=round(worst, 2), at_s=at)
+    return out(res, worst <= args.max and seconds >= args.min_seconds)
+
+
+def cmd_eq_gain(args):
+    """Prints AMPLITUDE through RBJ cookbook filters (SHAPE:FREQ:GAIN:Q) at a frequency: the
+    expectation for the equalizer, from the published formulas and not from Mixyard's code."""
+    total = args.amplitude
+    w = 2 * math.pi * args.at / args.rate
+    for spec in args.filter:
+        shape, f0, gain, q = spec.split(":")
+        a = 10 ** (float(gain) / 40)
+        w0 = 2 * math.pi * float(f0) / args.rate
+        c, alpha = math.cos(w0), math.sin(w0) / (2 * float(q))
+        s = 2 * math.sqrt(a) * alpha
+        if shape == "bell":
+            b = (1 + alpha * a, -2 * c, 1 - alpha * a)
+            d = (1 + alpha / a, -2 * c, 1 - alpha / a)
+        elif shape == "low":
+            b = (a * (a + 1 - (a - 1) * c + s), 2 * a * (a - 1 - (a + 1) * c), a * (a + 1 - (a - 1) * c - s))
+            d = (a + 1 + (a - 1) * c + s, -2 * (a - 1 + (a + 1) * c), a + 1 + (a - 1) * c - s)
+        elif shape == "high":
+            b = (a * (a + 1 + (a - 1) * c + s), -2 * a * (a - 1 + (a + 1) * c), a * (a + 1 + (a - 1) * c - s))
+            d = (a + 1 - (a - 1) * c + s, 2 * (a - 1 - (a + 1) * c), a + 1 - (a - 1) * c - s)
+        else:
+            b = ((1 + c) / 2, -(1 + c), (1 + c) / 2)
+            d = (1 + alpha, -2 * c, 1 - alpha)
+
+        def size(p):
+            return abs(p[0] + p[1] * complex(math.cos(w), -math.sin(w))
+                       + p[2] * complex(math.cos(2 * w), -math.sin(2 * w)))
+        total *= size(b) / size(d)
+    print(repr(total))
+    return 0
+
+
 def cmd_stats(args):
     rate, ch, samp = read_wav(args.captured)
     finite = [abs(v) for v in samp if math.isfinite(v)]
@@ -2072,6 +2127,21 @@ def main():
     p.add_argument("--amplitude", type=float, required=True)
     p.add_argument("--min-seconds", type=float, required=True)
     p.set_defaults(fn=cmd_steady)
+
+    p = sub.add_parser("smooth", help="a changing low tone has no sharp corner")
+    p.add_argument("--captured", required=True)
+    p.add_argument("--freq", type=float, required=True)
+    p.add_argument("--amplitude", type=float, required=True, help="the highest the tone gets")
+    p.add_argument("--max", type=float, required=True)
+    p.add_argument("--min-seconds", type=float, default=1.0)
+    p.set_defaults(fn=cmd_smooth)
+
+    p = sub.add_parser("eq-gain", help="a tone's amplitude through RBJ cookbook filters")
+    p.add_argument("--amplitude", type=float, required=True)
+    p.add_argument("--at", type=float, required=True)
+    p.add_argument("--rate", type=int, required=True)
+    p.add_argument("--filter", action="append", required=True, help="low|bell|high|cut:FREQ:GAIN:Q")
+    p.set_defaults(fn=cmd_eq_gain)
 
     p = sub.add_parser("mutate", help="copy a WAV with one sample replaced (negative controls)")
     p.add_argument("--captured", required=True)

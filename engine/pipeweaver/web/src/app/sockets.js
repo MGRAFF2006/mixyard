@@ -171,7 +171,8 @@ export class WebsocketMeter {
       for (const callback of self.#callbacks) {
         //console.log(callback);
         if (callback.node === json.id) {
-          callback.executor(json.percent);
+          // Mixyard: a strip or mix has one level, an effects rack several.
+          callback.executor(json.percent ?? json.effects);
         }
       }
     });
@@ -263,6 +264,10 @@ export function runWebsocket() {
       websocket.get_status()
         .then((data) => {
           store.socketConnected(data)
+          fetch(getBaseHTTPAddress() + 'api/effect-presets')
+            .then((response) => response.json())
+            .then((presets) => store.effectPresets = presets)
+            .catch((error) => console.error('No effect presets: ' + error))
           if (window_visible) {
             websocket_meter.connect();
           }

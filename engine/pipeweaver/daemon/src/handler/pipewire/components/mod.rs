@@ -1,5 +1,5 @@
 pub(crate) mod application;
-mod audio_filters;
+pub(crate) mod audio_filters;
 pub(crate) mod defaults;
 pub(crate) mod filters;
 pub(crate) mod links;

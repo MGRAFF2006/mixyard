@@ -81,6 +81,9 @@ async fn main() -> Result<()> {
                 PWCommandResponse::Id(e) => {
                     println!("Received: {}", e);
                 }
+                PWCommandResponse::EffectLevels(levels) => {
+                    println!("{}", serde_json::to_string_pretty(&levels)?);
+                }
                 PWCommandResponse::Err(e) => bail!("{}", e),
             },
             _ => bail!("Unexpected Response"),

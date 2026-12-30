@@ -1,6 +1,7 @@
 use crate::handler::pipewire::components::application::{
     ApplicationManagement, get_application_type,
 };
+use crate::handler::pipewire::components::audio_filters::pwv::effects::EffectHandle;
 use crate::handler::pipewire::components::defaults::DefaultHandlers;
 use crate::handler::pipewire::components::filters::FilterManagement;
 use crate::handler::pipewire::components::links::LinkManagement;
@@ -27,8 +28,9 @@ use pipeweaver_pipewire::{
 };
 use pipeweaver_profile::Profile;
 use pipeweaver_shared::{AppTarget, DeviceType, FilterConfig, ForeignLinkReport, PortDirection};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
+use std::sync::Weak;
 use std::thread;
 use std::time::{Duration, Instant};
 use strum::IntoEnumIterator;
@@ -127,10 +129,13 @@ pub(crate) struct PipewireManager {
     pub(crate) meter_callback: Sender<(Ulid, u8)>,
 
     meter_receiver: Option<mpsc::Receiver<(Ulid, u8)>>,
-    meter_broadcast: broadcast::Sender<MeterEvent>,
-
+    pub(crate) meter_broadcast: broadcast::Sender<MeterEvent>,
     // Custom filter configs
     pub(crate) filter_config: HashMap<Ulid, FilterConfig>,
+    /// The running effects' meters, which their filters own.
+    pub(crate) effect_handles: HashMap<Ulid, Weak<EffectHandle>>,
+    /// Strips whose filter chain has a gap PipeWire refused to close.
+    pub(crate) broken_chains: HashSet<Ulid>,
 
     // These two define which nodes should be considered the start / end points for
     // a route, this is so we can keep filter management isolated.
@@ -191,6 +196,8 @@ impl PipewireManager {
             meter_broadcast: config.meter_sender,
 
             filter_config: Default::default(),
+            effect_handles: Default::default(),
+            broken_chains: Default::default(),
             source_filter_end: Default::default(),
             target_filter_start: Default::default(),
 
@@ -895,6 +902,7 @@ impl PipewireManager {
                             // revoked consent for or disarmed meanwhile (#153).
                             if !self.matrix_link_wanted(&source, &target)
                                 || !self.device_link_wanted(&source, &target)
+                                || !self.chain_link_wanted(&source, &target)
                             {
                                 debug!("Dropped link is no longer wanted, not reestablishing");
                                 continue;
@@ -1075,13 +1083,13 @@ impl PipewireManager {
                 }
                 _ = mix_meter_tick.tick(), if self.meter_enabled && loaded_profile => {
                     for (id, percent) in self.matrix_meters() {
-                        let _ = self.meter_broadcast.send(MeterEvent { id, percent });
+                        let _ = self.meter_broadcast.send(MeterEvent::Level { id, percent });
                     }
                 }
                 result = meter_receiver.recv_many(&mut meter_buffer, 64) => {
                     if result > 0 {
                         for (id, percent) in meter_buffer.drain(..result) {
-                            let _ = self.meter_broadcast.send(MeterEvent {
+                            let _ = self.meter_broadcast.send(MeterEvent::Level {
                                 id,
                                 percent
                             });
