@@ -15,6 +15,7 @@ import {
 import {websocket} from "@/app/sockets.js";
 import {store} from "@/app/store.js";
 import {choices, notes} from "@/app/media_keys.js";
+import {atStart} from "@/app/known_devices.js";
 import ModalOverlay from "@/views/desktop/components/ModalOverlay.vue";
 
 export default {
@@ -172,7 +173,7 @@ export default {
     },
 
     // Mixyard: an attached device carries audio only with microphone consent (inputs) or
-    // while armed (outputs), for this audio-engine session.
+    // while armed (outputs).
     getGrantLabel: function (device) {
       if (is_source(this.type)) {
         return device.granted ? "Stop microphone" : "Allow microphone (not capturing)";
@@ -188,6 +189,14 @@ export default {
       websocket.send_command(command).catch(err => {
         alert("Error: " + err);
       });
+    },
+
+    getAtStart: function (device) {
+      return atStart(store.getAudio().known_devices, is_source(this.type) ? "Source" : "Target", device.name);
+    },
+
+    onAtStartClick: function (command) {
+      websocket.send_command(command).catch(error => alert(`${error}`));
     },
 
     menuClick: function (e) {
@@ -403,6 +412,17 @@ export default {
         <span class="selected"></span>
         <span class="title">{{ getGrantLabel(device) }}</span>
       </div>
+      <template v-if="isConfigDevice(device)">
+        <template v-for="choice of [getAtStart(device)]">
+          <div v-if="choice?.command" class="entry grant" @click="onAtStartClick(choice.command)">
+            <span class="selected">
+              <font-awesome-icon v-if="choice.on" :icon="['fas', 'check']"/>
+            </span>
+            <span class="title">{{ choice.text }}</span>
+          </div>
+          <div v-else-if="choice" class="note">{{ choice.text }}</div>
+        </template>
+      </template>
     </template>
     <template v-if="isTargetNode()">
       <div class="separator"/>
