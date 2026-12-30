@@ -9,7 +9,7 @@ use anyhow::Result;
 use anyhow::{anyhow, bail};
 use log::{debug, error, info, warn};
 use pipewire::core::{CoreRc, Listener};
-use pipewire::keys::MEDIA_CATEGORY;
+use pipewire::keys::{MEDIA_CATEGORY, NODE_NAME};
 use pipewire::properties::properties;
 use pipewire::registry::RegistryRc;
 
@@ -297,52 +297,31 @@ impl PipewireManager {
 
     fn set_application_target(&mut self, app_id: u32, target: Ulid) -> Result<()> {
         // Mixyard: only for a route the user chose (the daemon's `set_application_target`).
-        let (pw_id, object_serial) = {
-            let store = self.store.borrow();
-            if let Some(target) = store.managed_node_get(target) {
-                (target.pw_id, target.object_serial)
-            } else {
-                bail!("Target Not Found");
-            }
-        };
-
+        // WirePlumber follows a name as well as a serial or an id, but remembers only those, and
+        // under the stream's media role: the next music player would go where this one was sent.
         let mut store = self.store.borrow_mut();
-        if let Some(pw_id) = pw_id {
-            store.unmanaged_node_set_meta(
-                app_id,
-                String::from("target.node"),
-                Some(String::from("Spa:Id")),
-                Some(pw_id.to_string()),
-            );
-        }
-        if let Some(serial) = object_serial {
-            store.unmanaged_node_set_meta(
-                app_id,
-                String::from("target.object"),
-                Some(String::from("Spa:Id")),
-                Some(serial.to_string()),
-            );
-        }
-
+        let name = store
+            .managed_node_get(target)
+            .and_then(|node| node.props.get(*NODE_NAME))
+            .map(str::to_string);
+        let Some(name) = name else {
+            bail!("Target Not Found");
+        };
+        store.unmanaged_node_set_meta(
+            app_id,
+            String::from("target.object"),
+            Some(String::from("Spa:String")),
+            Some(name),
+        );
         Ok(())
     }
 
     fn clear_application_target(&mut self, app_id: u32) -> Result<()> {
+        // Mixyard: no target at all, so the stream goes where it would without Mixyard.
         let mut store = self.store.borrow_mut();
-
-        // This should (in theory) route a target to the default
-        store.unmanaged_node_set_meta(
-            app_id,
-            String::from("target.node"),
-            Some(String::from("Spa:Id")),
-            Some("-1".to_string()),
-        );
-        store.unmanaged_node_set_meta(
-            app_id,
-            String::from("target.object"),
-            Some(String::from("Spa:Id")),
-            Some("-1".to_string()),
-        );
+        for key in ["target.object", "target.node"] {
+            store.unmanaged_node_set_meta(app_id, String::from(key), None, None);
+        }
         Ok(())
     }
 

@@ -148,6 +148,13 @@ pub(crate) struct RegistryClientNode {
     pub(crate) is_muted: bool,
 
     pub(crate) media_target: Option<Option<NodeTarget>>,
+    /// Mixyard: the metadata behind `media_target`.
+    pub(crate) target_object: Option<String>,
+    pub(crate) target_node: Option<String>,
+    /// Mixyard: `Source` plays, `Sink` records; other streams carry no audio.
+    pub(crate) stream_class: Option<MediaClass>,
+    /// Mixyard: the daemon knows this stream (`StreamAdded`).
+    pub(crate) announced: bool,
 
     pub(crate) proxy: Option<Node>,
     pub(crate) _listener: Option<NodeListener>,
@@ -199,10 +206,15 @@ impl TryFrom<&DictRef> for RegistryClientNode {
             .ok_or_else(|| anyhow!("NODE_NAME"))?;
 
         // If we don't have a stream media class, we're not an audio stream.
-        value
+        let stream_class = match value
             .get(*MEDIA_CLASS)
             .filter(|c| c.starts_with("Stream/"))
-            .ok_or_else(|| anyhow!("Not a stream node"))?;
+            .ok_or_else(|| anyhow!("Not a stream node"))?
+        {
+            "Stream/Output/Audio" => Some(MediaClass::Source),
+            "Stream/Input/Audio" => Some(MediaClass::Sink),
+            _ => None,
+        };
 
         Ok(Self {
             object_serial,
@@ -214,6 +226,10 @@ impl TryFrom<&DictRef> for RegistryClientNode {
             volume: 0,
             media_title: None,
             media_target: None,
+            target_object: None,
+            target_node: None,
+            stream_class,
+            announced: false,
 
             n_input_ports: 0,
             n_output_ports: 0,

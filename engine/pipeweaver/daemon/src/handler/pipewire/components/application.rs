@@ -1,19 +1,18 @@
 use crate::handler::pipewire::components::node::NodeManagement;
 use crate::handler::pipewire::manager::PipewireManager;
 use anyhow::{Result, bail};
-use log::{debug, warn};
+use log::debug;
 use pipeweaver_pipewire::PipewireMessage::{
     ClearApplicationTarget, SetApplicationMute, SetApplicationTarget, SetApplicationVolume,
 };
-use pipeweaver_pipewire::{ApplicationNode, MediaClass, NodeTarget};
+use pipeweaver_pipewire::{ApplicationNode, ApplicationStream, MediaClass, NodeTarget};
 use pipeweaver_shared::{AppDefinition, DeviceType, NodeType};
 use std::collections::HashMap;
 use ulid::Ulid;
 
 type Target = Option<Option<NodeTarget>>;
 
-/// Mixyard: moving one stream for now is off. WirePlumber would remember it for the application's
-/// next stream, and nothing would show that. A route ([`ApplicationManagement::set_application_target`])
+/// Mixyard: moving one stream for now is off: nothing would show it. A route ([`ApplicationManagement::set_application_target`])
 /// is the user's choice for the application, is shown, and can be taken back.
 const TRANSIENT_ROUTING_DISABLED: &str =
     "Mixyard moves applications, not single streams: choose a channel for the application";
@@ -25,8 +24,13 @@ pub(crate) trait ApplicationManagement {
     async fn set_application_volume(&mut self, id: u32, volume: u8) -> Result<()>;
     async fn set_application_mute(&mut self, id: u32, mute: bool) -> Result<()>;
 
-    async fn refresh_applications(&mut self, target: Ulid) -> Result<()>;
+    /// Send the applications routed to `target` there again: its node is new.
+    fn refresh_applications(&mut self, target: Ulid) -> Result<()>;
+    /// `target` is gone: forget its routes and let their applications go.
+    fn forget_application_routes(&mut self, target: Ulid) -> Result<()>;
 
+    fn stream_added(&mut self, stream: ApplicationStream) -> Result<()>;
+    fn stream_removed(&mut self, id: u32);
     fn application_appeared(&mut self, node: ApplicationNode) -> Result<()>;
     fn application_target_changed(&mut self, id: u32, target: Target) -> Result<()>;
     fn application_volume_changed(&mut self, id: u32, volume: u8) -> Result<()>;
@@ -48,8 +52,6 @@ impl ApplicationManagement for PipewireManager {
             ),
             None => bail!("Target not found: {target}"),
         }
-        self.profile.application_releases[def.device_type]
-            .remove(&(def.process.clone(), def.name.clone()));
 
         // Ok, first, does this binary exist in the profile?
         let map = &mut self.profile.application_routes[def.device_type];
@@ -89,11 +91,7 @@ impl ApplicationManagement for PipewireManager {
             }
         }
 
-        let matching_nodes = self.find_matching_nodes(&def);
-        if matching_nodes.is_empty() {
-            self.profile.application_releases[def.device_type].insert((def.process, def.name));
-        }
-        for node in matching_nodes {
+        for node in self.find_matching_nodes(&def) {
             self.application_target_ignore.remove(&node);
             let message = ClearApplicationTarget(node);
             self.pipewire().send_message(message)?;
@@ -131,156 +129,81 @@ impl ApplicationManagement for PipewireManager {
         Ok(())
     }
 
-    async fn refresh_applications(&mut self, target: Ulid) -> Result<()> {
-        // We need to find all nodes which match this target, and re-send them
-        let keys: Vec<u32> = self.application_nodes.keys().copied().collect();
-        for id in keys {
-            if let Some(target_id) = self.get_application_assignment(id)
-                && !self.application_target_ignore.contains_key(&id)
-                && target_id == target
-            {
+    fn refresh_applications(&mut self, target: Ulid) -> Result<()> {
+        for &id in self.streams.keys() {
+            let wanted = match self.application_target_ignore.get(&id) {
+                // Moved by hand, perhaps to this very target
+                Some(moved) => *moved == Some(NodeTarget::Node(target)),
+                None => self.get_application_assignment(id) == Some(target),
+            };
+            if wanted {
                 let message = SetApplicationTarget(id, target);
                 self.pipewire().send_message(message)?;
             }
         }
+        Ok(())
+    }
 
-        // Look for anything that's been manually routed to this target
-        for (id, route) in &self.application_target_ignore {
-            if let Some(target_id) = route
-                && let NodeTarget::Node(target_id) = target_id
-                && target == *target_id
-            {
-                let message = SetApplicationTarget(*id, target);
-                self.pipewire().send_message(message)?;
+    fn forget_application_routes(&mut self, target: Ulid) -> Result<()> {
+        let routed: Vec<u32> = (self.streams.keys().copied())
+            .filter(|id| self.get_application_assignment(*id) == Some(target))
+            .collect();
+        for processes in self.profile.application_routes.values_mut() {
+            for routes in processes.values_mut() {
+                routes.retain(|_, to| *to != target);
+            }
+            processes.retain(|_, routes| !routes.is_empty());
+        }
+        for id in routed {
+            // One moved elsewhere by hand stays there.
+            if self.application_target_ignore.remove(&id).is_none() {
+                self.pipewire().send_message(ClearApplicationTarget(id))?;
             }
         }
-
         Ok(())
+    }
+
+    fn stream_added(&mut self, stream: ApplicationStream) -> Result<()> {
+        let id = stream.node_id;
+        let definition = AppDefinition {
+            device_type: get_application_type(stream.node_class),
+            process: stream.process_name,
+            name: stream.name,
+        };
+        self.streams.insert(id, definition);
+        if let Some(target) = self.get_application_assignment(id) {
+            debug!("Sending new stream {id} to {target}");
+            self.pipewire()
+                .send_message(SetApplicationTarget(id, target))?;
+        }
+        Ok(())
+    }
+
+    fn stream_removed(&mut self, id: u32) {
+        // PipeWire gives the id to another stream later.
+        self.streams.remove(&id);
+        self.application_target_ignore.remove(&id);
     }
 
     fn application_appeared(&mut self, node: ApplicationNode) -> Result<()> {
         debug!("Node Appeared: {:?}", node);
-
-        // Get the current node id, and it's reported target
-        let node_id = node.node_id;
-        let node_target = node.media_target;
-
-        // Add this to our node list
-        self.application_nodes.insert(node_id, node);
-
-        if self.application_target_ignore.contains_key(&node_id) {
-            debug!("Application node is ignored, we're done here.");
-            return Ok(());
-        }
-
-        if let Some(target) = self.get_application_assignment(node_id) {
-            let message = SetApplicationTarget(node_id, target);
-
-            // Compare against the nodes arrival target
-            match node_target {
-                None => {
-                    // We've not received a RouteTarget for this app, so redirect it.
-                    debug!("Moving Undefined {} to {}", node_id, target);
-                    self.pipewire().send_message(message)?;
-                }
-                Some(route) => {
-                    match route {
-                        Some(NodeTarget::Node(ulid)) => {
-                            if ulid != target {
-                                // Set to the wrong target, fix it.
-                                debug!("Fixing {} from {} to {}", node_id, ulid, target);
-                                self.pipewire().send_message(message)?;
-                            } else {
-                                debug!("Node Arrived and correctly configured: {}", node_id);
-                            }
-                        }
-                        Some(NodeTarget::UnmanagedNode(node_id)) => {
-                            // Pointing to an unmanaged node, send it to the correct node
-                            debug!("Sending from Unmanaged {} to {}", node_id, target);
-                            self.pipewire().send_message(message)?;
-                        }
-                        None => {
-                            // If we get here, this app has been configured to the Default device
-                            debug!("Sending 'Default' {} to {}", node_id, target);
-                            self.pipewire().send_message(message)?;
-                        }
-                    }
-                }
-            }
-        } else if self.application_released(node_id)
-            && matches!(node_target, Some(Some(NodeTarget::Node(_))))
-        {
-            debug!("{node_id} was sent where its former route went; back to the default");
-            self.pipewire()
-                .send_message(ClearApplicationTarget(node_id))?;
-        }
+        self.application_nodes.insert(node.node_id, node);
         Ok(())
     }
 
     fn application_target_changed(&mut self, id: u32, target: Target) -> Result<()> {
-        // Firstly, grab the node this relates to.
         if let Some(node) = self.application_nodes.get_mut(&id) {
-            // Get the Original value for this node
-            let original = node.media_target;
-
-            // Update the Media target with then new value
             node.media_target = target;
-
-            // Find whether this should be going somewhere
-            if let Some(desired) = self.get_application_assignment(id) {
-                match target {
-                    None => {
-                        // This shouldn't theoretically occur, a target change should only be triggered
-                        // when there is Some(X) attached to the Target. a media_target of None means
-                        // that Pipewire has, at no point, offered up a routing location, so by
-                        // extension, this shouldn't trigger.
-                        warn!("None on Target Update: {} - {:?}", id, target);
-                    }
-                    Some(route) => {
-                        match route {
-                            Some(NodeTarget::Node(target)) => {
-                                if target != desired {
-                                    debug!("Target is not the desired output, adding to ignore..");
-                                    // This node has been manually routed somewhere else, ignore it.
-                                    self.application_target_ignore.entry(id).or_insert_with(|| {
-                                        debug!("Ignoring Application Node {}", id);
-                                        route
-                                    });
-                                } else {
-                                    // This is pointing to our desired location, manage it.
-                                    debug!("Node moved to Managed Location, monitoring: {}", id);
-                                    self.application_target_ignore.remove(&id);
-                                }
-                            }
-                            Some(NodeTarget::UnmanagedNode(id)) => {
-                                self.application_target_ignore.entry(id).or_insert_with(|| {
-                                    debug!("Ignoring Application Node {}", id);
-                                    route
-                                });
-                            }
-                            None => {
-                                if original.is_none() {
-                                    debug!("Setting Initial Target for {}", id);
-                                    // This is the first Pipewire message for this node.
-                                    let message = SetApplicationTarget(id, desired);
-                                    self.pipewire().send_message(message)?;
-                                } else {
-                                    // We've had a previous target, so ignore this change.
-                                    self.application_target_ignore.entry(id).or_insert_with(|| {
-                                        debug!("Ignoring Application Node {} - To Default", id);
-                                        route
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            warn!("Received Route for Unknown Node");
         }
-
-        // If we fall through here, this isn't a managed node, so just go on normally.
+        if let (Some(desired), Some(target)) = (self.get_application_assignment(id), target) {
+            if target == Some(NodeTarget::Node(desired)) {
+                self.application_target_ignore.remove(&id);
+            } else {
+                // Moved by hand, or a report from before Mixyard's own move, whose report follows.
+                debug!("Stream {id} goes to {target:?}, not {desired}: left there");
+                self.application_target_ignore.insert(id, target);
+            }
+        }
         Ok(())
     }
 
@@ -311,55 +234,28 @@ impl ApplicationManagement for PipewireManager {
 }
 
 trait ApplicationManagementLocal {
-    /// Whether the user took this application's route back while it did not run; asked once.
-    fn application_released(&mut self, id: u32) -> bool;
-    fn get_application_assignment(&mut self, id: u32) -> Option<Ulid>;
+    fn get_application_assignment(&self, id: u32) -> Option<Ulid>;
     fn find_matching_nodes(&self, def: &AppDefinition) -> Vec<u32>;
 }
 
 impl ApplicationManagementLocal for PipewireManager {
-    fn application_released(&mut self, id: u32) -> bool {
-        let Some(node) = self.application_nodes.get(&id) else {
-            return false;
-        };
-        let device_type = get_application_type(node.node_class);
-        let application = (node.process_name.clone(), node.name.clone());
-        self.profile.application_releases[device_type].remove(&application)
-    }
-
-    fn get_application_assignment(&mut self, id: u32) -> Option<Ulid> {
-        if let Some(node) = self.application_nodes.get(&id) {
-            let node_type = get_application_type(node.node_class);
-
-            let mapping = &self.profile.application_routes[node_type];
-            if let Some(app) = mapping.get(&node.process_name) {
-                if let Some(id) = app.get(&node.name) {
-                    return Some(*id);
-                } else {
-                    debug!("App {} - {} has no entry", node.process_name, node.name);
-                }
-            } else {
-                debug!("Process {} has No entry", node.process_name);
-            }
-        } else {
-            warn!("Node Not Present Application Node List: {}", id);
-        }
-        None
+    fn get_application_assignment(&self, id: u32) -> Option<Ulid> {
+        let AppDefinition {
+            device_type,
+            process,
+            name,
+        } = self.streams.get(&id)?;
+        self.profile.application_routes[*device_type]
+            .get(process)?
+            .get(name)
+            .copied()
     }
 
     fn find_matching_nodes(&self, def: &AppDefinition) -> Vec<u32> {
-        let mut list = vec![];
-        for (node_id, node) in &self.application_nodes {
-            let node_type = get_application_type(node.node_class);
-
-            if node.name == def.name
-                && node.process_name == def.process
-                && node_type == def.device_type
-            {
-                list.push(*node_id);
-            }
-        }
-        list
+        (self.streams.iter())
+            .filter(|(_, stream)| *stream == def)
+            .map(|(id, _)| *id)
+            .collect()
     }
 }
 

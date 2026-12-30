@@ -1,5 +1,5 @@
 use crate::default_device::DefaultDefinition;
-use crate::store::{Store, TargetType};
+use crate::store::{Store, TargetKey};
 use pipewire::metadata::{Metadata, MetadataListener};
 use pipewire::registry::{GlobalObject, RegistryRc};
 use pipewire::spa::utils::dict::DictRef;
@@ -22,23 +22,17 @@ pub fn handle_metadata(
                 let listener = metadata
                     .add_listener_local()
                     .property(move |subject, key, _type, value| {
-                        if key == Some("target.object") {
-                            let target = value.and_then(|s| s.parse::<u32>().ok());
-                            if let Some(listen_store) = listen_store.upgrade() {
-                                listen_store.borrow_mut().unmanaged_client_node_set_target(
-                                    subject,
-                                    TargetType::Serial(target),
-                                );
-                            }
-                        }
-                        if key == Some("target.node") {
-                            let target = value.and_then(|s| s.parse::<u32>().ok());
-                            if let Some(listen_store) = listen_store.upgrade() {
-                                listen_store.borrow_mut().unmanaged_client_node_set_target(
-                                    subject,
-                                    TargetType::Node(target),
-                                );
-                            }
+                        let target = match key {
+                            Some("target.object") => Some(TargetKey::Object),
+                            Some("target.node") => Some(TargetKey::Node),
+                            _ => None,
+                        };
+                        if let Some(target) = target
+                            && let Some(listen_store) = listen_store.upgrade()
+                        {
+                            listen_store
+                                .borrow_mut()
+                                .unmanaged_client_node_set_target(subject, target, value);
                         }
                         if key == Some("default.audio.sink")
                             && _type == Some("Spa:String:JSON")

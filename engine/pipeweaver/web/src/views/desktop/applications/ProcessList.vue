@@ -22,13 +22,24 @@ export default {
       return this.isSource ? "Source" : "Target";
     },
 
+    /** The channels the user chose, by process and application; also of those not running. */
+    get_routes() {
+      return store.getProfile()?.application_routes?.[this.get_source_key()] || {};
+    },
+
+    get_apps(process) {
+      const routed = Object.keys(this.get_routes()[process] || {});
+      return [...new Set([...(this.cached_apps[process] || []), ...routed])];
+    },
+
     get_process_list() {
       const store_list = store.getApplications()[this.get_source_key()] || {};
       const store_keys = Object.keys(store_list);
       const cached_keys = Object.keys(this.cached_apps);
+      const routed_keys = Object.keys(this.get_routes());
 
-      // Merge the 'Store' and the 'Cached' keys (Use a Set for deduplication)
-      const union = new Set([...store_keys, ...cached_keys]);
+      // Merge them all (Use a Set for deduplication)
+      const union = new Set([...store_keys, ...cached_keys, ...routed_keys]);
 
       // Create an array from them, and sort.
       return Array.from(union).sort();
@@ -101,7 +112,7 @@ export default {
   <div v-for="process in get_process_list()" :key="process" class="process">
     <div class="title">{{ process }}</div>
     <Application
-      :apps="cached_apps[process] || []"
+      :apps="get_apps(process)"
       :is-source="this.isSource"
       :process-name="process"
       @request-remove="app => onRequestRemove(process, app)"

@@ -256,7 +256,7 @@ impl NodeManagement for PipewireManager {
         self.sync_pipewire_volume(id).await;
 
         // node_create wired the node back into the matrix.
-        self.refresh_applications(id).await?;
+        self.refresh_applications(id)?;
         // Mixyard: a virtual target's real outputs come back too (upstream left them unlinked).
         if matches!(
             node_type,
@@ -284,12 +284,9 @@ impl NodeManagement for PipewireManager {
             self.matrix.faded_out = None;
             removed?;
             // Applications sent there go back to the default device.
-            for processes in self.profile.application_routes.values_mut() {
-                for routes in processes.values_mut() {
-                    routes.retain(|_, target| *target != id);
-                }
-                processes.retain(|_, routes| !routes.is_empty());
-            }
+            self.forget_application_routes(id)?;
+            self.own_levels.remove(&id);
+            self.level_attempts.remove(&id);
         }
         Ok(())
     }

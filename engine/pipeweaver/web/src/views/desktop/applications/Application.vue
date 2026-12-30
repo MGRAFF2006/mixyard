@@ -103,7 +103,7 @@ export default {
     routeTitle(app) {
       return this.isSource
         ? `Where ${app} plays. Mixyard remembers your choice and sends it there every time.`
-        : `What ${app} records. Mixyard remembers your choice and gives it that mix every time.`;
+        : `What ${app} records. Mixyard remembers your choice and gives it that mix every time. The first moment of a recording can still come from the default microphone.`;
     },
 
     on_app_click(e, index) {
@@ -248,7 +248,8 @@ export default {
       for (const app of this.get_application_list()) {
         const nodes = this.get_application_nodes(app);
         const hasNodes = Array.isArray(nodes) && nodes.length > 0;
-        if (!hasNodes) {
+        // One with a chosen channel stays listed, so the choice can be seen and taken back.
+        if (!hasNodes && this.get_application_target(app) === "-1") {
           this.start_pending_removal(app);
         } else {
           this.stop_pending_removal(app);

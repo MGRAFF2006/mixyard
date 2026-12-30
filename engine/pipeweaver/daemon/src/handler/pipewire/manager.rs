@@ -11,7 +11,7 @@ use crate::handler::pipewire::components::mute::MuteManager;
 pub(crate) use crate::handler::pipewire::components::mute::OwnedDeviceMutes;
 use crate::handler::pipewire::components::physical::PhysicalDevices;
 use crate::handler::pipewire::components::session::{Grants, SessionGrants, device_cuts_through};
-use crate::handler::pipewire::components::volume::VolumeManager;
+use crate::handler::pipewire::components::volume::{OwnLevels, VolumeManager};
 use crate::handler::pipewire::ipc::IPCHandler;
 use crate::handler::pipewire::revision::Revision;
 use crate::handler::primary_worker::WorkerMessage::{ManagerStopped, TransientChange};
@@ -27,7 +27,9 @@ use pipeweaver_pipewire::{
     PipewireReceiver, PipewireRunner, PipewireStop,
 };
 use pipeweaver_profile::Profile;
-use pipeweaver_shared::{AppTarget, DeviceType, FilterConfig, ForeignLinkReport, PortDirection};
+use pipeweaver_shared::{
+    AppDefinition, AppTarget, DeviceType, FilterConfig, ForeignLinkReport, PortDirection,
+};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::Weak;
@@ -152,6 +154,9 @@ pub(crate) struct PipewireManager {
 
     // A list of application nodes
     pub(crate) application_nodes: HashMap<u32, ApplicationNode>,
+    /// Mixyard: every program's stream, also one that does not run (`application_nodes` run).
+    pub(crate) streams: HashMap<u32, AppDefinition>,
+    /// Streams with a route that were moved elsewhere by hand, and where to.
     pub(crate) application_target_ignore: HashMap<u32, Option<NodeTarget>>,
 
     /// Mixyard: microphone consent and output arming for this engine session (session.rs).
@@ -160,8 +165,8 @@ pub(crate) struct PipewireManager {
     pub(crate) foreign_links: ForeignLinkReport,
     /// How often another program changed the level of a target that keeps its own.
     pub(crate) level_attempts: HashMap<Ulid, u32>,
-    /// When Mixyard last set a virtual target's level, whose echoes may come after the next one.
-    pub(crate) level_set: HashMap<Ulid, Instant>,
+    /// The levels Mixyard set on a virtual target that PipeWire has not reported back yet.
+    pub(crate) own_levels: HashMap<Ulid, OwnLevels>,
     /// Mixyard: counts the changes of `profile` and `node_list` (#184).
     revision: Revision,
 }
@@ -210,12 +215,13 @@ impl PipewireManager {
             bridged_filters: Default::default(),
 
             application_nodes: Default::default(),
+            streams: Default::default(),
             application_target_ignore: Default::default(),
 
             grants: Grants::default(),
             foreign_links: ForeignLinkReport::default(),
             level_attempts: Default::default(),
-            level_set: Default::default(),
+            own_levels: Default::default(),
             revision: Revision::default(),
         }
     }
@@ -948,6 +954,12 @@ impl PipewireManager {
                                 }
                             }
                         }
+                        PipewireReceiver::StreamAdded(stream) => {
+                            if let Err(e) = self.stream_added(stream) {
+                                warn!("Unable to send a new stream to its channel: {e}");
+                            }
+                        }
+                        PipewireReceiver::StreamRemoved(id) => self.stream_removed(id),
                         PipewireReceiver::ApplicationAdded(node) => {
                             if node.media_target.is_some() {
                                 // We already have a target defined, no point waiting for it.
@@ -981,9 +993,8 @@ impl PipewireManager {
                                     let _ = self.application_appeared(node);
                                 }
                                 handle.abort();
-                            } else {
-                                let _ = self.application_target_changed(id, Some(target));
                             }
+                            let _ = self.application_target_changed(id, Some(target));
 
                             if self.worker_sender.capacity() > 0 {
                                 let _ = self.worker_sender.send(TransientChange).await;

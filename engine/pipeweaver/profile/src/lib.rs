@@ -51,11 +51,6 @@ pub struct Profile {
     /// (`Source`) or the virtual target it records from (`Target`), by process and name.
     #[serde(default)]
     pub application_routes: EnumMap<DeviceType, HashMap<String, HashMap<String, Ulid>>>,
-
-    /// Mixyard: applications whose route the user took back while they did not run. WirePlumber
-    /// still sends their next stream where the route went; Mixyard then clears that, once.
-    #[serde(default)]
-    pub application_releases: EnumMap<DeviceType, HashSet<(String, String)>>,
 }
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]

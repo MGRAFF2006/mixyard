@@ -39,6 +39,17 @@ app_linked() {
   return 1
 }
 
+# move_stream STREAM DEVICE: as a system mixer moves it, by the device's serial.
+move_stream() {
+  local serial
+  serial=$(pw-dump | python3 -c '
+import json, sys
+for o in json.load(sys.stdin):
+    props = (o.get("info") or {}).get("props") or {}
+    if props.get("node.name") == sys.argv[1]: print(props["object.serial"])' "$2")
+  pw-metadata "$(pw_id "$1")" target.object "$serial" Spa:Id > /dev/null
+}
+
 # set_level NODE LEVEL: as another program does it (a volume in PipeWire's cubic scale).
 set_level() { wpctl set-volume "$(pw_id "$1")" "$2"; }
 level_of() {
@@ -65,7 +76,7 @@ apps_cases() {
   cli node create virtual-target Taped
   for n in mixyard_tunes mixyard_taped; do wait_node "$n" > /dev/null || fail "$n did not appear"; done
   cli mix add-send Tunes Taped 0
-  pwh tone "$CASE_OUT/tone-apps.wav" --tone "$APP_FREQ=$AMP" --seconds 90 --rate "$RATE" > /dev/null
+  pwh tone "$CASE_OUT/tone-apps.wav" --tone "$APP_FREQ=$AMP" --seconds 150 --rate "$RATE" > /dev/null
 
   app_start tunebox Tunebox play; player=$APP_PID
   app_start chatter Chatter play; other=$APP_PID
@@ -73,9 +84,25 @@ apps_cases() {
   check "mixyard apps route moves it" mixyard_json apps route Tunebox Tunes
   check "its stream goes to the channel" app_linked harness.tunebox mixyard_tunes
   check "another application stays where it was" app_linked harness.chatter ci_hw_sink
+  # Both play with the role "Music", under which WirePlumber keeps one target for all of them.
+  app_stop "$other"
+  app_start chatter Chatter play; other=$APP_PID
+  sleep 1
+  check "and also the next time it runs" app_linked harness.chatter ci_hw_sink
   app_stop "$player"
   app_start tunebox Tunebox play; player=$APP_PID
   check "it goes there again the next time it runs" app_linked harness.tunebox mixyard_tunes
+  move_stream harness.tunebox ci_hw_sink
+  check "a stream moved by hand goes there" app_linked harness.tunebox ci_hw_sink
+  cli node edit Tunes rename Melodies
+  wait_node mixyard_melodies > /dev/null || fail "the renamed channel did not appear"
+  sleep 1
+  check "and stays there when its channel is renamed" app_linked harness.tunebox ci_hw_sink
+  app_stop "$player"
+  app_start tunebox Tunebox play; player=$APP_PID
+  check "its next stream goes to the renamed channel" app_linked harness.tunebox mixyard_melodies
+  cli node edit Melodies rename Tunes
+  check "and follows it when it gets another name" app_linked harness.tunebox mixyard_tunes
 
   # A recorder that never picked a device gets the recording mix.
   app_start tapedeck Tapedeck record; recorder=$APP_PID
@@ -94,8 +121,21 @@ apps_cases() {
   # Taking it back, while the application runs and while it does not.
   check "mixyard apps release while it runs" mixyard_json apps release Tunebox
   check "it plays into the default device again" app_linked harness.tunebox ci_hw_sink
+
+  # A channel that is removed takes its applications' choice with it.
+  mixyard_json apps route Tunebox Tunes || fail "the second route was refused"
+  check "routed again" app_linked harness.tunebox mixyard_tunes
+  cli node edit Tunes remove
+  check "without its channel it plays into the default device" app_linked harness.tunebox ci_hw_sink
+  cli node create virtual-source Tunes
+  wait_node mixyard_tunes > /dev/null || fail "Tunes did not come back"
+  app_stop "$player"
+  app_start tunebox Tunebox play; player=$APP_PID
+  sleep 1
+  check "a new channel of the same name does not get it" app_linked harness.tunebox ci_hw_sink
   check "mixyard apps release while it does not run" mixyard_json apps release Tapedeck
   app_start tapedeck Tapedeck record; recorder=$APP_PID
+  sleep 1
   check "the recorder is back on the default microphone" app_linked ci_hw_source harness.tapedeck
   app_stop "$recorder"
   check "a channel that does not exist is refused by name" \
@@ -104,8 +144,14 @@ apps_cases() {
   # The level of an output that programs record from.
   cli node edit Taped set-volume 80
   sleep 1
-  for n in 0.2 1.0 0.35; do set_level mixyard_taped "$n"; sleep 0.3; done
-  check "a level set by another program goes back to the user's" level_is Taped "80 Unmuted"
+  for n in 0.2 1.0 1.5 0.35; do
+    set_level mixyard_taped "$n"
+    sleep 0.3
+    # 80 % is 0.8³ in PipeWire's own scale
+    check "a level of $n set by another program goes back to the user's" \
+      pwh_ok "kept-$n" controls mixyard_taped --expect-volume 0.512
+  done
+  check "and the user's level is unchanged" level_is Taped "80 Unmuted"
   mixyard_json status
   check "mixyard status says so" grep -q '"level-kept"' "$CASE_OUT/mixyard.json"
   wpctl set-mute "$(pw_id mixyard_taped)" 1
@@ -115,6 +161,7 @@ apps_cases() {
   check "keep-level off" mixyard_json keep-level Taped off
   set_level mixyard_taped 0.5
   check "lets the program's level stand" level_is Taped "50 Unmuted"
+  check "in PipeWire too" pwh_ok allowed controls mixyard_taped --expect-volume 0.125
   check "keep-level on" mixyard_json keep-level Taped on
   # Mixyard's own changes, as fast as a dragged fader, are not taken for another program's.
   for n in $(seq 0 5 100); do cli node edit Taped set-volume "$n"; done
@@ -122,6 +169,19 @@ apps_cases() {
   check "the last of many quick changes stands" level_is Taped "100 Unmuted"
   mixyard_json status
   check "and none counts as another program's" sh -c '! grep -q "\"level-kept\"" "$1"' - "$CASE_OUT/mixyard.json"
+  cli node edit Taped set-volume 60
+  set_level mixyard_taped 0.3
+  sleep 1
+  check "another program right after the user is held back" pwh_ok kept-soon controls mixyard_taped --expect-volume 0.216
+  set_level mixyard_taped 1.5
+  sleep 0.5
+  mixyard_json status
+  check "and counted" grep -q '"level-kept"' "$CASE_OUT/mixyard.json"
+  cli node edit Taped set-volume 100
+  sleep 0.5
+  set_level mixyard_taped 1.5
+  sleep 0.5
+  check "a boost over full level is taken back" pwh_ok kept-boost controls mixyard_taped --expect-volume 1.0
 
   app_stop "$player"; app_stop "$other"
   cli node edit Taped remove

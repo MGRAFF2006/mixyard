@@ -1,15 +1,18 @@
 use crate::registry::client_node::RegistryClientNode;
+use crate::registry::device_node::RegistryDeviceNode;
 use crate::registry::port::RegistryPort;
-use crate::store::{Store, TargetType};
-use crate::{Direction, NodeTarget, PipewireReceiver};
+use crate::store::{ManagedNode, Store, TargetKey};
+use crate::{ApplicationStream, Direction, NodeTarget, PipewireReceiver};
 use anyhow::{Result, bail};
-use log::{debug, error, warn};
+use log::{debug, error};
+use pipewire::keys::NODE_NAME;
 use pipewire::node::NodeState;
 use std::mem::discriminant;
 
 impl Store {
     pub fn unmanaged_client_node_add(&mut self, id: u32, node: RegistryClientNode) {
         self.unmanaged_client_nodes.insert(id, node);
+        self.unmanaged_client_node_announce(id);
     }
 
     pub fn unmanaged_client_node_get(&mut self, id: u32) -> Option<&mut RegistryClientNode> {
@@ -83,68 +86,82 @@ impl Store {
         }
     }
 
-    pub fn unmanaged_client_node_set_target(&mut self, id: u32, target: TargetType) {
-        // So we need to locate the target, which might be tricky as the target is passed as an
-        // object serial, and not a node id, meaning we need to do some digging.
-        let mut result: Option<NodeTarget> = None;
-
-        match target {
-            TargetType::Node(Some(id)) => {
-                for node in self.managed_nodes.values() {
-                    if let Some(object_id) = node.pw_id
-                        && object_id == id
-                    {
-                        result = Some(NodeTarget::Node(node.id));
-                        break;
-                    }
-                }
-
-                // If we get here, it's not a managed node, so check and send as unmanaged
-                if self.unmanaged_device_nodes.contains_key(&id) {
-                    result = Some(NodeTarget::UnmanagedNode(id));
-                }
-
-                if result.is_none() {
-                    debug!("Node not found: {}", id);
-                }
-            }
-            TargetType::Serial(Some(id)) => {
-                for node in self.managed_nodes.values() {
-                    if let Some(object_serial) = node.object_serial
-                        && object_serial == id
-                    {
-                        result = Some(NodeTarget::Node(node.id));
-                        break;
-                    }
-                }
-
-                // Can't find it, we need to look for object serials in the unmanaged list
-                for (node_id, node) in &self.unmanaged_device_nodes {
-                    if node.object_serial == id {
-                        result = Some(NodeTarget::UnmanagedNode(*node_id));
-                        break;
-                    }
-                }
-            }
-            _ => {
-                warn!("Blank TargetType Received!");
-            }
+    pub fn unmanaged_client_node_set_target(
+        &mut self,
+        id: u32,
+        key: TargetKey,
+        value: Option<&str>,
+    ) {
+        let Some(client) = self.unmanaged_client_node_get(id) else {
+            debug!("Route for {} is not Managed", id);
+            return;
+        };
+        let value = value.map(str::to_string);
+        match key {
+            TargetKey::Object => client.target_object = value,
+            TargetKey::Node => client.target_node = value,
         }
+        let (object, node) = (client.target_object.clone(), client.target_node.clone());
+        let result = self.find_target(object.as_deref(), node.as_deref());
 
         if let Some(client) = self.unmanaged_client_node_get(id) {
+            if client.media_target == Some(result) {
+                return;
+            }
             client.media_target = Some(result);
 
-            if self.usable_client_nodes.contains(&id) {
-                // We're already defined, send the node update
+            if client.announced {
                 let _ = self
                     .callback_tx
                     .send(PipewireReceiver::ApplicationTargetChanged(id, result));
-            } else {
-                // Check whether we're ready to send
-                self.unmanaged_client_node_check(id);
             }
-        } else {
-            debug!("Route for {} is not Managed", id);
+            self.unmanaged_client_node_check(id);
+        }
+    }
+
+    /// Mixyard: the node a stream's metadata names, found the way WirePlumber finds it.
+    fn find_target(&self, object: Option<&str>, node: Option<&str>) -> Option<NodeTarget> {
+        let managed = |found: &dyn Fn(&ManagedNode) -> bool| {
+            (self.managed_nodes.values().find(|node| found(node)))
+                .map(|node| NodeTarget::Node(node.id))
+        };
+        let device = |found: &dyn Fn(u32, &RegistryDeviceNode) -> bool| {
+            (self
+                .unmanaged_device_nodes
+                .iter()
+                .find(|(id, node)| found(**id, node)))
+            .map(|(id, _)| NodeTarget::UnmanagedNode(*id))
+        };
+        let Some(object) = object else {
+            let id = node?.parse::<u32>().ok()?;
+            return managed(&|node| node.pw_id == Some(id))
+                .or_else(|| device(&|node, _| node == id));
+        };
+        match object.parse::<u32>() {
+            Ok(serial) => managed(&|node| node.object_serial == Some(serial))
+                .or_else(|| device(&|_, node| node.object_serial == serial)),
+            Err(_) => managed(&|node| node.props.get(*NODE_NAME) == Some(object))
+                .or_else(|| device(&|_, node| node.name.as_deref() == Some(object))),
+        }
+    }
+
+    /// Mixyard: tell the daemon about a stream as soon as its program is known, before it runs, so
+    /// a chosen route is in place about when WirePlumber first links it.
+    fn unmanaged_client_node_announce(&mut self, id: u32) {
+        if let Some(node) = self.unmanaged_client_nodes.get_mut(&id)
+            && !node.announced
+            && let Some(class) = node.stream_class
+            && let Some(parent) = self.unmanaged_clients.get(&node.parent_id)
+            && let Some(process) = &parent.application_binary
+        {
+            node.announced = true;
+            let stream = ApplicationStream {
+                node_id: id,
+                node_class: class,
+                process_name: process.clone(),
+                name: node.application_name.clone(),
+            };
+            let _ = self.callback_tx.send(PipewireReceiver::StreamAdded(stream));
         }
     }
 
@@ -183,7 +200,9 @@ impl Store {
             self.usable_client_nodes.retain(|v| v != &id);
         }
 
-        self.unmanaged_client_nodes.remove(&id);
+        if (self.unmanaged_client_nodes.remove(&id)).is_some_and(|node| node.announced) {
+            let _ = self.callback_tx.send(PipewireReceiver::StreamRemoved(id));
+        }
         for client in self.unmanaged_clients.values_mut() {
             client.nodes.retain(|n| n != &id);
         }
@@ -202,6 +221,7 @@ impl Store {
             // We already know this is usable, so don't trigger again
             return;
         }
+        self.unmanaged_client_node_announce(id);
 
         if let Some(node) = self.unmanaged_client_nodes.get(&id)
             && let Some(parent) = self.unmanaged_clients.get(&node.parent_id)

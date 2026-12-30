@@ -229,6 +229,9 @@ pub enum PipewireReceiver {
     /// (sent once per connection).
     InitialDevicesReported,
 
+    /// Mixyard: a program's stream exists, running or not, until `StreamRemoved`.
+    StreamAdded(ApplicationStream),
+    StreamRemoved(u32),
     ApplicationAdded(ApplicationNode),
     ApplicationTargetChanged(u32, Option<NodeTarget>),
     ApplicationTitleChanged(u32, String),
@@ -830,6 +833,16 @@ pub struct ApplicationNode {
 
     pub title: Option<String>,
 
+    pub process_name: String,
+    pub name: String,
+}
+
+/// Mixyard: a program's audio stream, known before it runs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApplicationStream {
+    pub node_id: u32,
+    /// `Source` plays, `Sink` records.
+    pub node_class: MediaClass,
     pub process_name: String,
     pub name: String,
 }

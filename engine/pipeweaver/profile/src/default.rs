@@ -115,7 +115,6 @@ impl Profile {
             // appear. Mixyard starts with no assignments: the user makes them
             // (`application_routes`).
             application_routes: Default::default(),
-            application_releases: Default::default(),
             application_mapping: enum_map! {
                 DeviceType::Source => Default::default(),
                 DeviceType::Target => Default::default(),
