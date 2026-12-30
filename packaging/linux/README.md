@@ -70,10 +70,12 @@ your devices' names in it (`wpctl status`, then
 `mixyard apply --reviewed starter.json`, then `mixyard consent grant` and
 `mixyard arm` with those names.
 
-Consent and arming last until the audio engine restarts, and the attached
-devices until the daemon restarts. After a daemon restart run
-`mixyard apply --reviewed`, then grant and arm again. `mixyard consent revoke`
-and `mixyard disarm` take a device back at once.
+After a restart, headphones that Mixyard recognises play again by themselves. For
+the microphone the page asks once; one click, or `mixyard resume`, uses it again
+and changes nothing else (`mixyard apply` would undo your changes from the UI).
+"Allow at every start" in the channel's menu decides for each device whether
+Mixyard asks. `mixyard consent revoke` and `mixyard disarm` take a device back at
+once and for good.
 
 ## Remove
 

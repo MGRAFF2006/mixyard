@@ -30,8 +30,8 @@ the removed stack is in Git history before its removal.
 
 | Part | Where | State |
 | --- | --- | --- |
-| Audio engine | `engine/pipeweaver`: `mixyard-daemon` | PipeWire graph, mix matrix, consent and arming, foreign-link policing, loopback web UI and API, private local socket |
-| Product command | `engine/pipeweaver/cli`: `mixyard` | Offline validate/plan/explain and profiles; `apply`, `status`, `set`, `mute`, `consent`, `arm`, `stop` against the daemon ([CLI guide](cli.md)) |
+| Audio engine | `engine/pipeweaver`: `mixyard-daemon` | PipeWire graph, mix matrix, consent and arming, devices that come back after a start, foreign-link policing, loopback web UI and API, private local socket |
+| Product command | `engine/pipeweaver/cli`: `mixyard` | Offline validate/plan/explain and profiles; `apply`, `status`, `set`, `mute`, `consent`, `arm`, `resume`, `stop` against the daemon ([CLI guide](cli.md)) |
 | Engine tool | `engine/pipeweaver/client`: `mixyard-client` | Every daemon command, outside any profile |
 | Routing policy, planner, diagnostics | `src/lib.rs`, `src/diagnostics.rs` | Pure JSON computations; no device access |
 | Profiles and drafts | `src/profiles.rs` | Revisioned local store with undo and conflict detection; its draft is the desired state `mixyard apply` brings the engine to |

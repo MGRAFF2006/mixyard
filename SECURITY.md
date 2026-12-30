@@ -45,7 +45,26 @@ otherwise.
 - The engine's local socket (`$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket`)
   is restricted to the current user; `mixyard stop` works only there.
 - Real microphones are captured only after consent and real outputs play only
-  while armed, per device and per engine session.
+  while armed, per device and per engine session. A start of the audio engine
+  begins without any. Mixyard then allows a device by itself only if all of
+  this holds:
+  - You allowed that device before, and "Allow at every start" is on for it.
+    For outputs it is on from the first time you arm one. For microphones it is
+    off until you switch it on; Mixyard then listens from every start on.
+  - It is for certain the same device: its node name and direction, and its
+    Bluetooth address or its USB port with vendor, product and serial number
+    (built-in cards: their place in the computer, and their ids if they have
+    any). Two devices of one name, other hardware under the name, a USB
+    device at another port and a device that tells nothing about itself are not
+    used until you say so.
+  - It is the same computer. A profile copied to another one brings no device.
+
+  Revoking, disarming or detaching a device ends this for it, and is on disk
+  before the command answers; if saving fails, the answer says so. `mixyard
+  status` and the web UI name the devices in use without a question.
+  This protects from mix-ups, not from your own programs: PipeWire reports the
+  identity, any program of yours can make a node with the same one, and can
+  use the control API as you do.
 - Mixyard opens an input device only while you let it handle the buttons of an
   output (`mixyard media-keys`, off at first), only the one that belongs to the
   attached headset or speaker, and never one with letter keys. It logs which

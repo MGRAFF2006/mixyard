@@ -68,6 +68,10 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       unplugged microphone's strip is exactly silent and its capture bridge
       goes (suite case 13); removing a source leaves the other sources in
       every mix untouched (case 7).
+- [x] The user's devices come back after a start: with one click or `mixyard
+      resume`, or by themselves where the user wants that and the device is for
+      certain the same one ([rules](cli.md#your-devices-after-a-restart), suite
+      case 27). Not yet seen with real hardware.
 - [x] Microphone consent and output arming. An attached real input is
       captured only after `consent grant`, an attached real output plays only
       after `arm`; both are per device, held in memory and forgotten when the

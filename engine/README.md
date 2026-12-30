@@ -14,7 +14,7 @@ separate commit on top. Why we forked and what we accepted:
 | Crate (path) | Package | Notes |
 | --- | --- | --- |
 | `daemon/` | `mixyard-daemon` | PipeWire graph, filters, control API and the embedded web UI (`web/`, built by `build.rs` with `npm ci`) |
-| `cli/` | `mixyard-cli` | The product command `mixyard` ([guide](../docs/cli.md)): the root crate's offline commands, plus `apply`, `status`, `set`, `mute`, `consent`, `arm` and `stop` against the daemon. Not from upstream |
+| `cli/` | `mixyard-cli` | The product command `mixyard` ([guide](../docs/cli.md)): the root crate's offline commands, plus `apply`, `status`, `set`, `mute`, `consent`, `arm`, `resume` and `stop` against the daemon. Not from upstream |
 | `client/` | `mixyard-client` | Low-level engine tool over the local socket, or `--use-http`: every daemon command, outside any profile |
 | `ipc/`, `pipewire/`, `profile/`, `shared/` | `mixyard-engine-*` | Libraries. Dependents alias them to the upstream crate names, so the source keeps `use pipeweaver_*` |
 | `matrix/` | `mixyard-engine-matrix` | Mixyard's mix matrix: the real-time renderer and its lock-free control, wrapping the root crate's audio core (path dependency). Not from upstream |
@@ -79,13 +79,15 @@ What differs from upstream at runtime:
   below a directory other users can change.
 - **Real devices:** the first-start layout has none; attachments to real
   devices last for one daemon session (an engine reset keeps them, a daemon
-  restart drops them); the daemon never changes the default sink or source.
+  restart drops them, and known devices get theirs back, below); the daemon
+  never changes the default sink or source.
 - **Consent and arming:** an attached microphone is captured only after
   `mixyard consent grant <device>`, and an attached output plays only
   after `mixyard arm <device>` (`<device>` is a node id or `node.name`;
   the web UI's channel menu has the same switches). Grants are per device and
   per audio-engine session: an engine start of any kind forgets them, and so
-  does the device's node going away. `consent revoke` and `disarm` unlink as
+  does the device's node going away. A known device can get a new one without a
+  click, see the next item. `consent revoke` and `disarm` unlink as
   soon as the daemon handles them (one command at a time: a grant or arm
   that PipeWire leaves hanging delays them by up to 5 s for a new capture
   bridge plus 5 s per link). A link to the device that fails withdraws its
@@ -97,6 +99,21 @@ What differs from upstream at runtime:
   `NeedsConsent`, `Disarmed`, `Missing`, `Unusable`). Links that other
   programs make to a real device stay theirs, unless such a link also
   touches a Mixyard node and closes a feedback loop (below).
+- **Known devices:** the profile keeps in `known_devices` each real device the
+  user allowed: direction, node name, identity, strips, and whether it is allowed
+  at every start (`profile/src/known.rs` has the rules). The identity is the
+  Bluetooth address, or the card's sysfs path without its card and USB bus
+  numbers, with vendor id, product id and serial number. At each engine start
+  and whenever a device appears, `components/known.rs` attaches and allows those
+  with `at_start` whose identity is equal and whose name no other device has.
+  The rest wait for `ResumeDevices` (`mixyard resume`, or the web UI's question),
+  which names each device by the listing the user saw. Both take the way of a
+  user's arm: the matrix's fades end first, the output's effects are emptied, and
+  the strip's volume and mute are set. The status lists `known_devices` with
+  their state and `by_itself`. A grant the engine withdraws, or an unplugged
+  device, changes nothing here; only the user's revoke, disarm, detach or removal
+  of a strip does, and the profile is saved before the answer. The list belongs to one
+  computer (a hash of its machine id) and is emptied on another.
 - **Foreign links:** a link another program made to a Mixyard node is removed
   when it closes a feedback loop (rules in the
   [roadmap](../docs/ROADMAP.md)); other such links stay, and the status

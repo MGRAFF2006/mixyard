@@ -16,9 +16,10 @@ use ulid::Ulid;
 
 /// Mixyard: an attachment names the node the user attached. Upstream also re-attaches any node
 /// with the same description when the name does not match, so a second device of the same model
-/// (two identical USB microphones) would be linked under the first one's attachment. Attachments
-/// last one daemon session, and a device that comes back keeps its node name, so only the name
-/// matches.
+/// (two identical USB microphones) would be linked under the first one's attachment. A device that
+/// comes back keeps its node name, so only the name matches. The name alone allows nothing: that
+/// takes a grant (`session.rs`), and a device that is to come back by itself has to be the same
+/// hardware (`known.rs`).
 const MATCH_BY_DESCRIPTION: bool = false;
 
 /// Mixyard: an attachment matches a node only when both have a node name and the names are

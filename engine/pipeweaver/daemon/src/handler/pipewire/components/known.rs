@@ -277,3 +277,148 @@ impl KnownManagementLocal for PipewireManager {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::handler::pipewire::manager::PipewireManagerConfig;
+    use enum_map::EnumMap;
+    use pipeweaver_ipc::commands::PhysicalDevice;
+    use pipeweaver_pipewire::MediaClass;
+    use pipeweaver_profile::{PhysicalDeviceDescriptor, PhysicalTargetDevice, Profile};
+    use pipeweaver_shared::DeviceHardware;
+    use tokio::sync::{broadcast, mpsc};
+
+    const NAME: &str = "bluez_output.phones";
+
+    fn phones(node_id: u32, address: Option<&str>) -> DeviceNode {
+        DeviceNode {
+            node_id,
+            serial: node_id + 1000,
+            node_class: MediaClass::Sink,
+            is_usable: true,
+            name: Some(NAME.into()),
+            nickname: None,
+            description: Some("Phones".into()),
+            hardware: DeviceHardware {
+                bluetooth_address: address.map(Into::into),
+                ..DeviceHardware::default()
+            },
+            volume: 100,
+            muted: false,
+            ports: EnumMap::default(),
+        }
+    }
+
+    /// An engine without PipeWire, with an output that the headphones belong to.
+    fn manager() -> PipewireManager {
+        let mut profile = Profile::default();
+        profile.known_devices.machine = Some("here".into());
+        let mut output = PhysicalTargetDevice::default();
+        output.description.id = Ulid::generate();
+        output.attached_devices.push(PhysicalDeviceDescriptor {
+            name: Some(NAME.into()),
+            description: None,
+        });
+        profile.devices.targets.physical_devices.push(output);
+        PipewireManager::new(PipewireManagerConfig {
+            profile,
+            command_receiver: mpsc::channel(1).1,
+            worker_sender: mpsc::channel(1).0,
+            meter_sender: broadcast::channel(1).0,
+            ready_sender: None,
+            owned_device_mutes: Default::default(),
+        })
+    }
+
+    fn plug(manager: &mut PipewireManager, node: DeviceNode) {
+        manager.node_list[DeviceType::Target].push(PhysicalDevice {
+            id: Ulid::generate(),
+            node_id: node.node_id,
+            name: node.name.clone(),
+            ..PhysicalDevice::default()
+        });
+        manager.device_nodes.insert(node.node_id, node);
+    }
+
+    fn unplug(manager: &mut PipewireManager, node_id: u32) {
+        let node = manager.device_nodes.remove(&node_id).unwrap();
+        manager.grants.forget(node.serial);
+        manager.node_list[DeviceType::Target].retain(|device| device.node_id != node_id);
+    }
+
+    fn state(manager: &PipewireManager) -> KnownDeviceState {
+        manager.known_status()[0].state
+    }
+
+    #[test]
+    fn only_the_device_itself_waits_and_every_other_one_is_named_as_such() {
+        let mut manager = manager();
+        let own = phones(40, Some("80:C3:BA:00:00:01"));
+        plug(&mut manager, own.clone());
+        manager.known_used(DeviceType::Target, 40);
+        assert!(manager.known_status().is_empty(), "nobody allowed it");
+        manager.grants.give(Grant::Playback, &own).unwrap();
+        manager.known_used(DeviceType::Target, 40);
+        let status = &manager.known_status()[0];
+        assert_eq!(status.state, KnownDeviceState::InUse);
+        assert!(status.at_start && status.recognisable && !status.by_itself);
+
+        unplug(&mut manager, 40);
+        assert_eq!(state(&manager), KnownDeviceState::Missing);
+        plug(&mut manager, phones(41, Some("80:C3:BA:00:00:01")));
+        let status = &manager.known_status()[0];
+        assert_eq!(status.state, KnownDeviceState::Waiting);
+        assert_eq!(
+            status.listing,
+            Some(manager.node_list[DeviceType::Target][0].id)
+        );
+        // A second one of its name: neither.
+        plug(&mut manager, phones(42, Some("80:C3:BA:00:00:02")));
+        assert_eq!(state(&manager), KnownDeviceState::Ambiguous);
+        assert_eq!(manager.known_status()[0].listing, None);
+        unplug(&mut manager, 41);
+        assert_eq!(state(&manager), KnownDeviceState::Different);
+        unplug(&mut manager, 42);
+        plug(&mut manager, phones(43, None));
+        assert_eq!(state(&manager), KnownDeviceState::Unsure);
+
+        // Where the computer cannot be told, it is never certain.
+        unplug(&mut manager, 43);
+        plug(&mut manager, phones(44, Some("80:C3:BA:00:00:01")));
+        manager.profile.known_devices.machine = None;
+        assert_eq!(state(&manager), KnownDeviceState::Unsure);
+        assert!(!manager.known_status()[0].at_start);
+    }
+
+    #[test]
+    fn every_start_can_be_allowed_only_for_a_device_that_is_allowed_and_can_be_recognised() {
+        let target = DeviceType::Target;
+        let mut manager = manager();
+        assert!(manager.known_set_at_start(target, NAME, true).is_err());
+        let own = phones(40, Some("80:C3:BA:00:00:01"));
+        plug(&mut manager, own.clone());
+        manager.grants.give(Grant::Playback, &own).unwrap();
+        manager.known_used(target, 40);
+        manager.known_set_at_start(target, NAME, false).unwrap();
+        manager.known_set_at_start(target, NAME, true).unwrap();
+        assert!(manager.known_forget(target, NAME, None).is_err(), "in use");
+
+        // After a start: not before it is allowed again.
+        manager.grants = Default::default();
+        assert_eq!(state(&manager), KnownDeviceState::Waiting);
+        assert!(manager.known_set_at_start(target, NAME, true).is_err());
+        manager.known_set_at_start(target, NAME, false).unwrap();
+        manager.known_forget(target, NAME, None).unwrap();
+        assert!(manager.known_status().is_empty());
+
+        let mut nameless = phones(45, None);
+        nameless.hardware = DeviceHardware::default();
+        unplug(&mut manager, 40);
+        plug(&mut manager, nameless.clone());
+        manager.grants.give(Grant::Playback, &nameless).unwrap();
+        manager.known_used(target, 45);
+        assert!(!manager.known_status()[0].at_start);
+        assert!(manager.known_set_at_start(target, NAME, true).is_err());
+    }
+}
