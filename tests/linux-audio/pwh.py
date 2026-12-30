@@ -594,7 +594,8 @@ def cmd_steady(args):
     than 2 % of the amplitude is a jump. A pitch off by a part in a thousand, as while a clock is
     corrected, stays far below that.
     With --stalls, what rt-late printed, and --clock, a frame and when it was recorded: `stalled` is
-    true if the jumps are all that is wrong and the machine was late just before each of them."""
+    true if the jumps are all that is wrong, the machine was late just before each of them, and the
+    tone is back within a fifth of a second."""
     rate, ch, samp = read_wav(args.captured)
     frames = len(samp) // ch
     onset = first_sound(frames_of(samp, ch))
@@ -603,10 +604,12 @@ def cmd_steady(args):
         return out({**res, "error": "captured is silent"}, False)
     start = onset + rate // 2
     k = 2 * math.cos(2 * math.pi * args.freq / rate)
-    jumps, worst = [], 0.0
+    jumps, worst, longest = [], 0.0, 0
+    block = rate // 100
     for c in range(ch):
         x = samp[start * ch + c::ch]
         last = -rate
+        wrong = set()
         for i in range(1, len(x) - 1):
             off = abs(x[i + 1] + x[i - 1] - k * x[i]) / args.amplitude
             worst = max(worst, off)
@@ -614,6 +617,13 @@ def cmd_steady(args):
                 if i - last > rate // 50:
                     jumps.append({"channel": c, "s": round((start + i) / rate, 3)})
                 last = i
+                wrong.add(i // block)
+        # How long it is not the tone at a stretch, in blocks of 10 ms: silence has no jumps inside.
+        stretch = 0
+        for b in range(len(x) // block):
+            low = max(abs(v) for v in x[b * block:(b + 1) * block]) < 0.9 * args.amplitude
+            stretch = stretch + 1 if low or b in wrong else 0
+            longest = max(longest, stretch)
     # The quietest channel's: silence has no jumps either.
     peak = min(max((abs(v) for v in samp[start * ch + c::ch]), default=0.0) for c in range(ch))
     seconds = (frames - start) / rate
@@ -628,7 +638,8 @@ def cmd_steady(args):
         times = [now - (frame - jump["s"] * rate) / rate for jump in jumps]
         alone = [round(jump["s"], 3) for jump, t in zip(jumps, times)
                  if not any(begin - 0.1 <= t <= end + 0.25 for begin, end in stalls)]
-        res.update(stalls=len(stalls), without_stall=alone[:10], stalled=bool(jumps) and sound and not alone)
+        res.update(stalls=len(stalls), without_stall=alone[:10], longest_ms=10 * longest,
+                   stalled=bool(jumps) and sound and not alone and longest <= 20)
     return out(res, not jumps and sound)
 
 
