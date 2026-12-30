@@ -172,7 +172,9 @@ daemon_start() {
   rm -rf "$store"
   [ $ready = 1 ] || fail "mixyard status did not report the daemon running within 30 s"
   status_json > "$CASE_OUT/ready-$1.devices.json" || fail "the daemon's device list could not be read once it reported running"
-  for node in mixyard_system mixyard_browser mixyard_chat_mic; do
+  local nodes=(mixyard_system mixyard_browser mixyard_chat_mic)
+  [ "$1" != apps ] || nodes=(mixyard_matrix) # after `mixyard apply`, which replaced those
+  for node in "${nodes[@]}"; do
     wait_node "$node" > /dev/null || fail "$node did not appear"
   done
   sleep 1 # let the daemon finish linking its filters

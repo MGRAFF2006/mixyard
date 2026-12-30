@@ -35,7 +35,7 @@ control API.
 | `consent grant\|revoke DEVICE` | Lets the engine capture a microphone, or stops it |
 | `arm`/`disarm DEVICE` | Lets an output device play, or stops it |
 | `effects ...` | Changes and measures the live effects of a source or output at once: `preset`, `set`, `on`, `off`, `show`, `levels`, `remove`, `presets` ([effects](effects.md)). They are the engine's own: `apply` and `status` leave them alone |
-| `apps` | Lists the applications that play or record, where they are, and their routes |
+| `apps` | Lists the applications that play or record, where they are, and their routes. The commands below take an application's name, its process, or both as `PROCESS/NAME` where several share one |
 | `apps route APPLICATION CHANNEL` | Sends an application to a virtual source (it plays into it) or gives it a virtual output (it records it), now and every time it runs |
 | `apps release APPLICATION [plays\|records]` | Takes that back: it uses the system's default device again |
 | `keep-level OUTPUT on\|off` | Whether a virtual output keeps its level when a program that records it changes it (on by default) |
