@@ -387,8 +387,8 @@ check "client refuses a runtime directory other users can write (rc $rc)" \
   bash -c '[ "$1" != 0 ] && grep -q "accessible to other users" "$2"' _ "$rc" "$CASE_OUT/shared-run.log"
 ss -Hltnup > "$CASE_OUT/listeners.txt"
 grep "pid=$DAEMON_PID," "$CASE_OUT/listeners.txt" > "$CASE_OUT/daemon-listeners.txt" || true
-check "daemon listens on 127.0.0.1:$PORT only" \
-  test "$(awk '{print $1, $5}' "$CASE_OUT/daemon-listeners.txt" | sort -u)" = "tcp 127.0.0.1:$PORT"
+check "daemon listens on this machine's own addresses only, port $PORT" \
+  test "$(awk '{print $1, $5}' "$CASE_OUT/daemon-listeners.txt" | sort -u | tr '\n' ' ')" = "tcp 127.0.0.1:$PORT tcp [::1]:$PORT "
 OTHER_ADDR=$(ip -o addr show scope global | awk '{print $4}' | cut -d/ -f1 | head -1)
 [ -n "$OTHER_ADDR" ] || fail "no non-loopback address to test against"
 case $OTHER_ADDR in *:*) OTHER_URL="http://[$OTHER_ADDR]:$PORT" ;; *) OTHER_URL="http://$OTHER_ADDR:$PORT" ;; esac
@@ -411,7 +411,13 @@ check "another user's request is rejected" test "$code" = 403
 code=$(as_nobody curl -s -o /dev/null -w '%{http_code}' --max-time 3 "$API/") || true
 check "also for the UI page" test "$code" = 403
 check "DNS-rebinding Host is rejected" test "$(http_code -H 'Host: rebind.example:6498' "$API/api/get-devices")" = 403
-check "Host localhost is rejected (it can name another program on ::1)" \
+check "a page opened at localhost leads to 127.0.0.1" \
+  test "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "http://localhost:$PORT/")" = "307 $API/"
+check "a page opened at [::1] leads to 127.0.0.1" \
+  test "$(curl -s -g -o /dev/null -w '%{http_code} %{redirect_url}' "http://[::1]:$PORT/")" = "307 $API/"
+check "the API does not answer on [::1], whatever Host says" \
+  test "$(curl -s -g -o /dev/null -w '%{http_code}' -H "Host: 127.0.0.1:$PORT" "http://[::1]:$PORT/api/get-devices")" = 403
+check "the API rejects Host localhost (it can name another program on ::1)" \
   test "$(http_code -H "Host: localhost:$PORT" -H "Origin: http://localhost:$PORT" "$API/api/get-devices")" = 403
 check "cross-origin command is rejected" \
   test "$(http_code -X POST -H 'Origin: http://evil.example' -H 'Content-Type: application/json' --data '"Ping"' "$API/api/command")" = 403

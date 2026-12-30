@@ -21,6 +21,10 @@ branch provides today.
 - **Local profiles and drafts.** `mixyard profiles` stores named routing
   profiles and a revisioned draft with undo, conflict detection and preview
   ([profiles](docs/profiles.md)).
+- **The UI opens at `localhost` too**, with a readable page instead of a bare
+  "Forbidden" at any other address. `MIXYARD_PORT` or `mixyard-daemon --port`
+  chooses another port, and `scripts/preview.sh` says which program holds a
+  port that is taken.
 - **Live effects** on every source and output: input gain, low cut, gate,
   five-band equalizer, compressor, delay and look-ahead limiter, with six
   presets, meters, "set gain from my voice" and "measure my room", and

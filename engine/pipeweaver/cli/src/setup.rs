@@ -286,12 +286,16 @@ pub fn run(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), CliE
         ui.say(&format!("Not used. Later: mixyard arm {phones}"))?;
     }
 
-    ui.say(
+    let port = match status.config.http_settings.port {
+        0 => 6498, // a daemon from before it said so
+        port => port,
+    };
+    ui.say(&format!(
         "\nDone. In a call or recording app, choose \"Mixyard stream-mic\" as the microphone.\n\
-         Levels, mutes and more: http://127.0.0.1:6498\n\n\
+         Levels, mutes and more: http://127.0.0.1:{port}/\n\n\
          After a restart Mixyard waits until you allow your devices again:\n  \
-         mixyard apply --reviewed",
-    )?;
+         mixyard apply --reviewed"
+    ))?;
     if let Some(device) = microphone {
         let name = quoted(node_name(device));
         ui.say(&format!("  mixyard consent grant {name}"))?;
