@@ -44,6 +44,8 @@ const OWN_HOST: &str = "127.0.0.1";
 pub(crate) enum Rejection {
     OtherUser,
     UnknownUser,
+    /// At `[::1]`, where only pages are sent on.
+    OtherAddress,
     MissingHost,
     RepeatedHeader,
     ForeignHost,
@@ -59,7 +61,9 @@ impl Rejection {
             }
             Rejection::MissingHost => "Forbidden: missing Host header",
             Rejection::RepeatedHeader => "Forbidden: repeated Host or Origin header",
-            Rejection::ForeignHost => "Forbidden: this API only answers to Host 127.0.0.1",
+            Rejection::OtherAddress | Rejection::ForeignHost => {
+                "Forbidden: this API only answers at 127.0.0.1"
+            }
             Rejection::ForeignOrigin => "Forbidden: cross-origin requests are not accepted",
         }
     }
@@ -92,7 +96,7 @@ fn refusal(rejection: Rejection, headers: &HeaderMap, port: u16) -> HttpResponse
         return HttpResponse::Forbidden().body(rejection.message());
     }
     let (title, text) = match rejection {
-        Rejection::ForeignHost => (
+        Rejection::ForeignHost | Rejection::OtherAddress => (
             "Mixyard is at another address",
             format!(
                 "For your safety Mixyard answers only at its own address: \
@@ -191,6 +195,9 @@ fn check_user(
 ) -> Result<(), Rejection> {
     let peer = |stream: &TcpStream| stream.peer_addr().map_err(|_| Rejection::UnknownUser);
     let client = peer(stream)?;
+    if client.is_ipv6() {
+        return Err(Rejection::OtherAddress);
+    }
     // SAFETY: geteuid has no preconditions and cannot fail.
     let uid = unsafe { libc::geteuid() };
     if !is_unique(
@@ -289,17 +296,22 @@ pub(crate) async fn loopback_guard(
             rejection
         );
         let response = refusal(rejection, req.headers(), crate::http_port());
-        return Ok(req.into_response(response).map_into_right_body());
+        let mut response = req.into_response(response).map_into_right_body();
+        forbid_framing(response.headers_mut());
+        return Ok(response);
     }
     next.call(req).await.map(|mut response| {
-        let headers = response.headers_mut();
-        headers.insert(
-            CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static("frame-ancestors 'none'"),
-        );
-        headers.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+        forbid_framing(response.headers_mut());
         response.map_into_left_body()
     })
+}
+
+fn forbid_framing(headers: &mut HeaderMap) {
+    headers.insert(
+        CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("frame-ancestors 'none'"),
+    );
+    headers.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
 }
 
 #[cfg(test)]

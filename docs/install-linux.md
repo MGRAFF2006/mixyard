@@ -384,7 +384,7 @@ your defaults instead.
 
 **`scripts/preview.sh` says the port is taken.** It names the program, if it is
 one of yours. Give Mixyard another port: `MIXYARD_PORT=6598 scripts/preview.sh
-run` (or `install`; the service keeps it until you install again). If it is another
+run` (or `install`; the service then keeps it, also through updates). If it is another
 `mixyard-daemon`, stop it with `mixyard stop`. (Started directly, the
 daemon fails with `Error: channel closed` in this case; its log names the
 port.)

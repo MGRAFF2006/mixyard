@@ -63,8 +63,14 @@ fi
 BINARIES=(mixyard-daemon mixyard mixyard-client)
 # The UI's port. Another: MIXYARD_PORT=6598 scripts/preview.sh run (or install)
 DEFAULT_PORT=6498
-UI_PORT=${MIXYARD_PORT:-$DEFAULT_PORT}
-UI_URL=http://127.0.0.1:$UI_PORT
+# use_port PORT: refuse, before anything changes, what is not a port Mixyard can use.
+use_port() {
+  UI_PORT=$1
+  UI_URL=http://127.0.0.1:$UI_PORT
+  { [[ $UI_PORT =~ ^[1-9][0-9]{3,4}$ ]] && [ "$UI_PORT" -ge 1024 ] && [ "$UI_PORT" -le 65535 ]; } ||
+    die "MIXYARD_PORT=$UI_PORT is not a port from 1024 to 65535"
+}
+use_port "${MIXYARD_PORT:-$DEFAULT_PORT}"
 
 UNIT_NAME="mixyard-daemon.service"
 UNIT_MARK="# Installed by Mixyard's scripts/preview.sh"
@@ -140,9 +146,6 @@ pkg_hint() {
     *) echo "install $1 (Debian/Ubuntu names) with your package manager" ;;
   esac
 }
-
-{ [[ $UI_PORT =~ ^[1-9][0-9]{3,4}$ ]] && [ "$UI_PORT" -ge 1024 ] && [ "$UI_PORT" -le 65535 ]; } ||
-  die "MIXYARD_PORT=$UI_PORT is not a port from 1024 to 65535"
 
 PROBLEMS=()
 problem() { PROBLEMS+=("$*"); }
@@ -301,19 +304,22 @@ port_in_use() {
 # program or `ss` is missing.
 port_owner() {
   command -v ss > /dev/null || return 0
-  ss -Hltnp "sport = :$UI_PORT" 2> /dev/null |
+  ss -Hltnp "src 127.0.0.1:$UI_PORT or src 0.0.0.0:$UI_PORT or src [::]:$UI_PORT" 2> /dev/null |
     sed -n 's/.*users:(("\([^"]*\)",pid=\([0-9]*\).*/\1 (process \2)/p' | sort -u | head -n 1
 }
 
-refuse_if_running() {
+refuse_taken_port() {
   local owner
+  port_in_use || return 0
+  owner=$(port_owner) || owner=""
+  die "port $UI_PORT is taken by ${owner:-another program}. Stop that, or give Mixyard another port: MIXYARD_PORT=$((UI_PORT < 65435 ? UI_PORT + 100 : 6498)) $SELF $command"
+}
+
+refuse_if_running() {
   if daemon_alive; then
     die "a Mixyard daemon is already running ($(pgrep -u "$(id -u)" -x mixyard-daemon | tr '\n' ' ')). Stop it first: 'mixyard stop', or 'systemctl --user stop $UNIT_NAME' if you installed the service"
   fi
-  if port_in_use; then
-    owner=$(port_owner) || owner=""
-    die "port $UI_PORT is taken by ${owner:-another program}. Stop that, or give Mixyard another port: MIXYARD_PORT=$((UI_PORT < 65435 ? UI_PORT + 100 : 6498)) $SELF $command"
-  fi
+  refuse_taken_port
 }
 
 # The service unit goes to $CONFIG_HOME/systemd/user. Install checks that systemd's
@@ -425,7 +431,8 @@ cmd_run() {
   say "Commands: $BUILD_DIR/mixyard --help    Stop: Ctrl-C here, or 'mixyard stop'"
   say ""
   # Below the daemon's first messages, once it answers. The daemon keeps this script's process id.
-  (
+  # In a subshell of its own, so that the daemon is not left with a child to wait for.
+  ( (
     for _ in $(seq 60); do
       sleep 0.5
       kill -0 $$ 2> /dev/null || exit 0
@@ -436,7 +443,7 @@ cmd_run() {
         exit 0
       fi
     done
-  ) &
+  ) & )
   exec "$BUILD_DIR/mixyard-daemon" --background --port "$UI_PORT"
 }
 
@@ -478,10 +485,15 @@ activate() {
 # a daemon that answers is undone.
 STAGE=""
 ACTIVATING=0
+INSTALLED=0
 end_install() {
   # Nothing may stop this: not a second Ctrl-C, and not a terminal that is gone, for which each
   # message has its `|| true`.
   trap '' HUP INT PIPE
+  # The old programs may not know an option in the new unit.
+  if [ $INSTALLED = 0 ] && [ -e "$STAGE/old/$UNIT_NAME" ]; then
+    mv -f -- "$STAGE/old/$UNIT_NAME" "$UNIT_FILE" && systemctl --user daemon-reload || true
+  fi
   if [ $ACTIVATING = 1 ] && [ -e "$STAGE/old/mixyard-daemon" ]; then
     say "Going back to the programs before the update..." >&2 || true
     if activate "$STAGE/old"; then
@@ -500,8 +512,17 @@ cmd_install() {
   cmd_build
   check_session
   report "PipeWire session"
+  # An update keeps the port of the service, unless MIXYARD_PORT says otherwise.
+  local old_port=""
+  if [ -f "$UNIT_FILE" ]; then
+    old_port=$(sed -n 's/^ExecStart=.* --port \([0-9]*\)$/\1/p' "$UNIT_FILE")
+    old_port=${old_port:-6498} # one from before there was a choice
+    [ -n "${MIXYARD_PORT:-}" ] || use_port "$old_port"
+  fi
   if ! systemctl --user is-active --quiet "$UNIT_NAME"; then
     refuse_if_running
+  elif [ "$UI_PORT" != "$old_port" ]; then
+    refuse_taken_port
   fi
   local unit=$UNIT_FILE loaded
   loaded=$(loaded_unit)
@@ -535,6 +556,7 @@ cmd_install() {
     install -m 0755 "$BUILD_DIR/$bin" "$STAGE/$bin"
     [ ! -e "$INSTALL_DIR/$bin" ] || cp -p -- "$INSTALL_DIR/$bin" "$STAGE/old/$bin"
   done
+  [ ! -f "$unit" ] || cp -p -- "$unit" "$STAGE/old/$UNIT_NAME"
   cat > "$STAGE/$UNIT_NAME" << EOF
 $UNIT_MARK; '$SELF uninstall' removes it.
 [Unit]
@@ -569,6 +591,7 @@ EOF
   ACTIVATING=1
   activate "$STAGE" || die "the service did not come up. See: journalctl --user -u $UNIT_NAME -n 100"
   ACTIVATING=0
+  INSTALLED=1
   say ""
   say "Installed ${BINARIES[*]} in $INSTALL_DIR and started $UNIT_NAME."
   [ $enable = 0 ] || say "It starts with your session."
@@ -678,6 +701,8 @@ Run or install the Mixyard Linux preview from this directory.
   ./install.sh uninstall          stop Mixyard; remove the service, the programs in
                                   ~/.local/bin and the login autostart entry
   ./install.sh uninstall --purge  also delete Mixyard's settings, profiles and logs
+
+Another port for the UI: MIXYARD_PORT=6598 ./install.sh run (or install, which keeps it)
 EOF
 }
 
