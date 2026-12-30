@@ -60,8 +60,9 @@ use ulid::Ulid;
 pub(crate) struct Store {
     // The main Session Proxy Metadata
     session_proxy: Option<MetadataStore>,
-    /// Mixyard: the device WirePlumber remembers for streams, by their `memory_key`.
-    remembered_targets: HashMap<String, String>,
+    /// Mixyard: the device WirePlumber remembers for streams, by either of their `memory_keys`.
+    remembered_targets: [HashMap<String, String>; 2],
+    pub(crate) remembers_by_application: bool,
     settings_proxy: Option<MetadataStore>,
 
     // Pipewire Factories, helps us track types
@@ -128,6 +129,7 @@ impl Store {
         Self {
             session_proxy: None,
             remembered_targets: Default::default(),
+            remembers_by_application: false,
             settings_proxy: None,
 
             factories: HashMap::new(),
@@ -177,6 +179,24 @@ impl Store {
         }
         info!("Session Proxy Found");
         self.session_proxy = Some(session);
+        let _ = self.callback_tx.send(PipewireReceiver::SessionStarted);
+    }
+
+    /// Mixyard: WirePlumber ended, and what it kept about the streams with it. The next one's
+    /// takes this one's place.
+    pub fn session_removed(&mut self, id: u32) -> bool {
+        if (self.session_proxy.as_ref()).is_none_or(|session| session.id != id) {
+            return false;
+        }
+        warn!("The session manager is gone");
+        self.session_proxy = None;
+        for node in self.unmanaged_client_nodes.values_mut() {
+            node.target_object = None;
+            node.target_node = None;
+            node.own_changes.clear();
+        }
+        self.unmanaged_client_nodes_target_update();
+        true
     }
 
     pub fn set_settings_proxy(&mut self, settings: MetadataStore) {

@@ -101,8 +101,8 @@ What differs from upstream at runtime:
   channel for it (`application_routes` in the profile), never by itself. Like a
   system mixer it writes the stream's target into PipeWire's `default` metadata,
   but as the node's name in `target.object`: WirePlumber follows that and
-  remembers nothing. It remembers serials and ids, under the stream's media
-  role, so other programs would follow. The device it had remembered is written
+  remembers nothing. It remembers serials and ids, before 0.5.15 under the
+  stream's media role, so other programs would follow. The device it had remembered is written
   again as `target.node`, which it stores and does not follow while
   `target.object` is there. Taking a route back removes the name. Two channels
   whose names PipeWire cannot tell apart are refused. Assignments from upstream profiles are dropped,

@@ -1,7 +1,7 @@
 use crate::registry::client::RegistryClient;
 use crate::registry::port::RegistryPort;
-use crate::store::Store;
 use crate::store::utils::get_media_class;
+use crate::store::{Store, TargetKey};
 use crate::{ApplicationNode, Direction, MediaClass, NodeTarget};
 use anyhow::anyhow;
 use enum_map::EnumMap;
@@ -101,10 +101,10 @@ pub fn handle_client_node(
                         if change == NodeChangeMask::PROPS
                             && let Some(props) = info.props()
                             && let Some(info_local) = info_local.upgrade()
-                            && let Some(node) =
-                                info_local.borrow_mut().unmanaged_client_node_get(id)
                         {
-                            node.memory_key = memory_key(props);
+                            info_local
+                                .borrow_mut()
+                                .unmanaged_client_node_set_keys(id, memory_keys(props));
                         }
                         if change == NodeChangeMask::PROPS
                             && let Some(props) = info.props()
@@ -159,8 +159,11 @@ pub(crate) struct RegistryClientNode {
     /// Mixyard: the metadata behind `media_target`.
     pub(crate) target_object: Option<String>,
     pub(crate) target_node: Option<String>,
-    /// Mixyard: what WirePlumber remembers this stream's target under ([`memory_key`]).
-    pub(crate) memory_key: String,
+    /// Mixyard: what WirePlumber remembers this stream's target under ([`memory_keys`]), once all
+    /// its properties are known.
+    pub(crate) memory_keys: Option<[String; 2]>,
+    /// Mixyard: its own changes to the target that PipeWire has not reported yet, oldest first.
+    pub(crate) own_changes: Vec<(TargetKey, Option<String>)>,
     /// Mixyard: `Source` plays, `Sink` records; other streams carry no audio.
     pub(crate) stream_class: Option<MediaClass>,
     /// Mixyard: the daemon knows this stream (`StreamAdded`).
@@ -192,20 +195,26 @@ impl Debug for RegistryClientNode {
     }
 }
 
-/// The name under which WirePlumber remembers a stream's target: its direction and the first of
-/// these properties it has. All music players that say so share one.
-fn memory_key(props: &DictRef) -> String {
-    let named = [
-        "media.role",
+/// The names under which WirePlumber remembers a stream's target: before version 0.5.15, which goes
+/// by the media role first, so that all music players share one, and since.
+fn memory_keys(props: &DictRef) -> [String; 2] {
+    let class = props.get(*MEDIA_CLASS).unwrap_or_default();
+    let application = [
         "application.id",
         "application.name",
         "media.name",
         "node.name",
     ]
     .iter()
-    .find_map(|key| props.get(key).map(|value| format!("{key}:{value}")));
-    let class = props.get(*MEDIA_CLASS).unwrap_or_default();
-    format!("{class}:{}", named.unwrap_or_default())
+    .find_map(|key| props.get(key).map(|value| format!("{class}:{key}:{value}")))
+    .unwrap_or_default();
+    let role = props.get("media.role");
+    let by_role = role.map(|role| format!("{class}:media.role:{role}"));
+    let own = match (&by_role, role) {
+        (Some(key), Some("Notification")) => key.clone(),
+        _ => application.clone(),
+    };
+    [by_role.unwrap_or(application), own]
 }
 
 impl TryFrom<&DictRef> for RegistryClientNode {
@@ -254,7 +263,8 @@ impl TryFrom<&DictRef> for RegistryClientNode {
             media_target: None,
             target_object: None,
             target_node: None,
-            memory_key: memory_key(value),
+            memory_keys: None,
+            own_changes: vec![],
             stream_class,
             announced: false,
 

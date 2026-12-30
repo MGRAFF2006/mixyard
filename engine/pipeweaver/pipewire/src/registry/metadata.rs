@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::rc::Weak;
 
 pub fn handle_metadata(
+    id: u32,
     global: &GlobalObject<&DictRef>,
     registry: RegistryRc,
     store: &mut Store,
@@ -86,6 +87,7 @@ pub fn handle_metadata(
                     .register();
 
                 let session = MetadataStore {
+                    id,
                     metadata,
                     _listener: listener,
                 };
@@ -109,6 +111,7 @@ pub fn handle_metadata(
                     .register();
 
                 let settings = MetadataStore {
+                    id,
                     metadata,
                     _listener: listener,
                 };
@@ -119,6 +122,7 @@ pub fn handle_metadata(
 }
 
 pub(crate) struct MetadataStore {
+    pub(crate) id: u32,
     pub(crate) metadata: Metadata,
     pub(crate) _listener: MetadataListener,
 }

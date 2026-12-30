@@ -43,6 +43,8 @@ pub(crate) trait ApplicationManagement {
 
     fn stream_added(&mut self, stream: ApplicationStream) -> Result<()>;
     fn stream_removed(&mut self, id: u32);
+    /// WirePlumber was started, perhaps again: it knows of no route.
+    fn session_started(&mut self) -> Result<()>;
     fn application_appeared(&mut self, node: ApplicationNode) -> Result<()>;
     fn application_target_changed(&mut self, id: u32, target: Target) -> Result<()>;
     fn application_volume_changed(&mut self, id: u32, volume: u8) -> Result<()>;
@@ -204,6 +206,21 @@ impl ApplicationManagement for PipewireManager {
         // PipeWire gives the id to another stream later.
         self.streams.remove(&id);
         self.application_target_ignore.remove(&id);
+    }
+
+    fn session_started(&mut self) -> Result<()> {
+        self.application_target_ignore.clear();
+        let ids: Vec<u32> = self.streams.keys().copied().collect();
+        for id in ids {
+            if let Some(stream) = self.streams.get_mut(&id) {
+                stream.since = Instant::now();
+            }
+            if let Some(target) = self.get_application_assignment(id) {
+                self.pipewire()
+                    .send_message(SetApplicationTarget(id, target))?;
+            }
+        }
+        Ok(())
     }
 
     fn application_appeared(&mut self, node: ApplicationNode) -> Result<()> {

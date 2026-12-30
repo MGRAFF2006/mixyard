@@ -76,7 +76,7 @@ apps_cases() {
   cli node create virtual-target Taped
   for n in mixyard_tunes mixyard_taped; do wait_node "$n" > /dev/null || fail "$n did not appear"; done
   cli mix add-send Tunes Taped 0
-  pwh tone "$CASE_OUT/tone-apps.wav" --tone "$APP_FREQ=$AMP" --seconds 240 --rate "$RATE" > /dev/null
+  pwh tone "$CASE_OUT/tone-apps.wav" --tone "$APP_FREQ=$AMP" --seconds 300 --rate "$RATE" > /dev/null
 
   app_start tunebox Tunebox play; player=$APP_PID
   app_start chatter Chatter play; other=$APP_PID
@@ -178,7 +178,34 @@ sys.exit([a["streams"] for a in apps if a["application"] == "Tunebox"] != [[{"ch
   check "a name PipeWire cannot tell from it is refused" \
     sh -c '! "$1" node create virtual-source melodies > "$2" 2>&1' - "$BIN/mixyard-client" "$CASE_OUT/apps-name.err"
   mixyard_json apps release Tunebox
-  check "released, it goes where the desktop sends it" app_linked harness.tunebox ci_other_sink
+  # Before 0.5.15 WirePlumber remembers the speakers for all music players, since then for each.
+  local own=ci_other_sink
+  case "$(wireplumber --version 2>&1)" in *"libwireplumber 0.5."1[5-9]* | *"libwireplumber 0.5."[2-9][0-9]*) own=ci_hw_sink ;; esac
+  check "released, it goes where the desktop sends it ($own)" app_linked harness.tunebox "$own"
+
+  # The user takes the speakers back in the desktop: nothing brings them again.
+  pw-metadata -d "$(pw_id harness.chatter)" target.object > /dev/null
+  pw-metadata -d "$(pw_id harness.chatter)" target.node > /dev/null
+  check "the other player is back on the default device" app_linked harness.chatter ci_hw_sink
+  mixyard_json apps route Tunebox Melodies || fail "the fourth route was refused"
+  app_stop "$other"
+  app_start chatter Chatter play; other=$APP_PID
+  sleep 1
+  check "and starts there after another one was routed" app_linked harness.chatter ci_hw_sink
+
+  # WirePlumber starts again, as after an update. (0.4 links nothing at all after that, also
+  # without Mixyard.)
+  check "routed again before WirePlumber restarts" app_linked harness.tunebox mixyard_melodies
+  if ! wireplumber --version 2>&1 | grep -q "libwireplumber 0\.4"; then
+    kill "$MIXYARD_WIREPLUMBER_PID"; wait "$MIXYARD_WIREPLUMBER_PID" 2> /dev/null || true
+    sleep 1
+    wireplumber_start
+    sleep 2
+    check "after WirePlumber restarted the route still holds" app_linked harness.tunebox mixyard_melodies
+    check "and the other player is on the default device" app_linked harness.chatter ci_hw_sink
+  fi
+  mixyard_json apps release Tunebox
+  check "the route is taken back" app_linked harness.tunebox ci_hw_sink
   cli node edit Melodies rename Tunes
 
   # The level of an output that programs record from.
@@ -191,6 +218,9 @@ sys.exit([a["streams"] for a in apps if a["application"] == "Tunebox"] != [[{"ch
     check "a level of $n set by another program goes back to the user's" \
       pwh_ok "kept-$n" controls mixyard_taped --expect-volume 0.512
   done
+  pw-cli set-param "$(pw_id mixyard_taped)" Props '{ channelVolumes: [ 0.0, 0.512 ] }' > /dev/null
+  sleep 0.3
+  check "so does one side alone" pwh_ok kept-side controls mixyard_taped --expect-volume 0.512
   check "and the user's level is unchanged" level_is Taped "80 Unmuted"
   mixyard_json status
   check "mixyard status says so" grep -q '"level-kept"' "$CASE_OUT/mixyard.json"

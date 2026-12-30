@@ -11,6 +11,9 @@ impl Store {
     pub fn remove_by_id(&mut self, id: u32) {
         // Mixyard: the foreign-link rules see the graph without this object.
         self.graph_object_remove(id);
+        if self.session_removed(id) {
+            return;
+        }
 
         if self.unmanaged_devices.contains_key(&id) {
             trace!("Removing Unmanaged Device: {}", id);

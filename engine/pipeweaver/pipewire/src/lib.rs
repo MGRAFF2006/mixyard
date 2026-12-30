@@ -232,6 +232,9 @@ pub enum PipewireReceiver {
     /// Mixyard: a program's stream exists, running or not, until `StreamRemoved`.
     StreamAdded(ApplicationStream),
     StreamRemoved(u32),
+    /// Mixyard: there is a session manager, also a new one after it was started again. It knows no
+    /// stream's target.
+    SessionStarted,
     ApplicationAdded(ApplicationNode),
     ApplicationTargetChanged(u32, Option<NodeTarget>),
     ApplicationTitleChanged(u32, String),
@@ -239,7 +242,8 @@ pub enum PipewireReceiver {
     ApplicationMuteChanged(u32, bool),
     ApplicationRemoved(u32),
 
-    NodeVolumeChanged(Ulid, u8),
+    /// The louder side's volume, and whether both sides have it.
+    NodeVolumeChanged(Ulid, u8, bool),
     NodeMuteChanged(Ulid, bool),
 
     ManagedLinkDropped(LinkType, LinkType),

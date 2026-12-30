@@ -131,7 +131,7 @@ impl PipewireRegistry {
 
                     ObjectType::Metadata => {
                         let reg = registry.clone();
-                        handle_metadata(global, reg, &mut store, listener_store.clone());
+                        handle_metadata(id, global, reg, &mut store, listener_store.clone());
                     }
 
                     _ => {}

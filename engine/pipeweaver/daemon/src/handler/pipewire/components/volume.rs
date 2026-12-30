@@ -23,7 +23,8 @@ pub(crate) trait VolumeManager {
     async fn sync_all_pipewire_volumes(&mut self);
     async fn sync_all_pipewire_mutes(&mut self);
 
-    async fn sync_node_volume(&mut self, id: Ulid, volume: u8) -> Result<()>;
+    /// `even`: both sides have this volume.
+    async fn sync_node_volume(&mut self, id: Ulid, volume: u8, even: bool) -> Result<()>;
     async fn sync_node_mute(&mut self, id: Ulid, muted: bool) -> Result<()>;
 
     async fn device_sync_volume(&mut self, id: u32, volume: u8) -> Result<()>;
@@ -164,11 +165,11 @@ impl VolumeManager for PipewireManager {
         }
     }
 
-    async fn sync_node_volume(&mut self, id: Ulid, volume: u8) -> Result<()> {
+    async fn sync_node_volume(&mut self, id: Ulid, volume: u8, even: bool) -> Result<()> {
         let node_type = self.get_node_type(id).ok_or(anyhow!("Node Not Found"))?;
-        let own = (self.own_levels.get_mut(&id)).is_some_and(|own| own.reported(volume));
+        let own = even && (self.own_levels.get_mut(&id)).is_some_and(|own| own.reported(volume));
         // A target that keeps its level is not boosted from outside either, so not limited yet.
-        let keeps_level = self.keeps_level(id, volume);
+        let keeps_level = self.keeps_level(id, volume, even);
         let volume = volume.clamp(0, 100);
         match node_type {
             NodeType::VirtualSource => {
@@ -494,15 +495,15 @@ impl OwnLevels {
 }
 
 trait VolumeManagerLocal {
-    /// The target keeps its own level, and `volume` is another.
-    fn keeps_level(&self, id: Ulid, volume: u8) -> bool;
+    /// The target keeps its own level, on both sides, and `volume` is another.
+    fn keeps_level(&self, id: Ulid, volume: u8, even: bool) -> bool;
     async fn volume_target_load_with_mute(&self, id: Ulid, volume: u8) -> Result<()>;
 }
 
 impl VolumeManagerLocal for PipewireManager {
-    fn keeps_level(&self, id: Ulid, volume: u8) -> bool {
+    fn keeps_level(&self, id: Ulid, volume: u8, even: bool) -> bool {
         (self.get_virtual_target(id))
-            .is_some_and(|target| target.keep_level && target.volume != volume)
+            .is_some_and(|target| target.keep_level && (target.volume != volume || !even))
     }
 
     async fn volume_target_load_with_mute(&self, id: Ulid, volume: u8) -> Result<()> {

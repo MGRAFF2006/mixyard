@@ -958,6 +958,11 @@ impl PipewireManager {
                             }
                         }
                         PipewireReceiver::StreamRemoved(id) => self.stream_removed(id),
+                        PipewireReceiver::SessionStarted => {
+                            if let Err(e) = self.session_started() {
+                                warn!("Unable to send the streams to their channels: {e}");
+                            }
+                        }
                         PipewireReceiver::ApplicationAdded(node) => {
                             if node.media_target.is_some() {
                                 // We already have a target defined, no point waiting for it.
@@ -1045,9 +1050,9 @@ impl PipewireManager {
                                 }
                             }
                         }
-                        PipewireReceiver::NodeVolumeChanged(id, volume) => {
+                        PipewireReceiver::NodeVolumeChanged(id, volume, even) => {
                             if initial_ready {
-                                if let Err(e) = guard!(&mut exit_rx, self.sync_node_volume(id, volume), pipewire_exited) {
+                                if let Err(e) = guard!(&mut exit_rx, self.sync_node_volume(id, volume, even), pipewire_exited) {
                                     warn!("Error Setting Volume: {}", e);
                                 }
                                 if self.worker_sender.capacity() > 0 {
