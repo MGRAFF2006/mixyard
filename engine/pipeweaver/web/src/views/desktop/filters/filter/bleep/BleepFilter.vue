@@ -1,8 +1,5 @@
 <script>
 import {dbToLinear, getFilterConfig, linearToDb, setFilterValue} from "@/app/filters.js";
-import ActionBarItem from "@/views/desktop/filters/layout/ActionBarItem.vue";
-import ActionBar from "@/views/desktop/filters/layout/ActionBar.vue";
-import Toggle from "@/views/desktop/filters/layout/inputs/Toggle.vue";
 import NumberInput from "@/views/desktop/filters/layout/inputs/NumberInput.vue";
 import FlowLayout from "@/views/desktop/filters/layout/FlowLayout.vue";
 import Field from "@/views/desktop/filters/layout/Field.vue";
@@ -10,7 +7,7 @@ import FlowItem from "@/views/desktop/filters/layout/FlowItem.vue";
 
 export default {
   name: "BleepFilter",
-  components: {FlowItem, Field, FlowLayout, NumberInput, Toggle, ActionBar, ActionBarItem},
+  components: {FlowItem, Field, FlowLayout, NumberInput},
   props: {
     filterId: {type: String, required: true},
     filterType: {type: String, required: true}
@@ -22,7 +19,6 @@ export default {
     },
 
     setParam(symbol, value) {
-      console.log(symbol, value);
       setFilterValue(this.filterId, symbol, value);
     },
 

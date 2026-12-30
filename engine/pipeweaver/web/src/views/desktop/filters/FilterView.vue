@@ -1,33 +1,13 @@
 <script>
 import ModalOverlay from "@/views/desktop/components/ModalOverlay.vue";
-import DelayFilter from "@/views/desktop/filters/filter/delay/DelayFilter.vue";
-import CompressorFilter from "@/views/desktop/filters/filter/compressor/CompressorFilter.vue";
-import GateFilter from "@/views/desktop/filters/filter/gate/GateFilter.vue";
-import ExpanderFilter from "@/views/desktop/filters/filter/expander/ExpanderFilter.vue";
-import LimiterFilter from "@/views/desktop/filters/filter/limiter/LimiterFilter.vue";
-import EqualiserFilter from "@/views/desktop/filters/filter/equaliser/EqualiserFilter.vue";
 import GenericLV2 from "@/views/desktop/filters/filter/GenericLV2.vue";
-import {get_device_by_id} from "@/app/util.js";
+import {DeviceType, get_device_by_id, get_device_type} from "@/app/util.js";
 import {websocket} from "@/app/sockets.js";
 import {store} from "@/app/store.js";
 import FilterListItem from "@/views/desktop/filters/FilterListItem.vue";
 import {Sortable} from "@shopify/draggable";
 import AddFilterModal from "@/views/desktop/filters/AddFilterModal.vue";
-import MultibandCompressorFilter
-  from "@/views/desktop/filters/filter/multiband_compressor/MultibandCompressorFilter.vue";
-import MultibandGateFilter
-  from "@/views/desktop/filters/filter/multiband_gate/MultibandGateFilter.vue";
-import BassEnhancerFilter
-  from "@/views/desktop/filters/filter/bass_enhancer/BassEnhancerFilter.vue";
-import CrusherFilter from "@/views/desktop/filters/filter/crusher/CrusherFilter.vue";
-import DeesserFilter from "@/views/desktop/filters/filter/deesser/DeesserFilter.vue";
-import ExciterFilter from "@/views/desktop/filters/filter/exciter/ExciterFilter.vue";
-import StereoToolsFilter from "@/views/desktop/filters/filter/stereo_tools/StereoToolsFilter.vue";
-import FilterFilter from "@/views/desktop/filters/filter/filter/FilterFilter.vue";
-import LoudnessFilter from "@/views/desktop/filters/filter/loudness/LoudnessFilter.vue";
-import MaximizerFilter from "@/views/desktop/filters/filter/maximizer/MaximizerFilter.vue";
-import ReverberationFilter
-  from "@/views/desktop/filters/filter/reverberation/ReverberationFilter.vue";
+import EffectsFilter from "@/views/desktop/filters/filter/effects/EffectsFilter.vue";
 import GainFilter from "@/views/desktop/filters/filter/gain/GainFilter.vue";
 import BleepFilter from "@/views/desktop/filters/filter/bleep/BleepFilter.vue";
 import NoiseReductionFilter from "@/views/desktop/filters/filter/noise_reduction/RNNoise.vue";
@@ -42,25 +22,9 @@ export default {
     FilterListItem,
     ModalOverlay,
     BleepFilter,
-    DelayFilter,
-    NoiseReductionFilter,
-    CompressorFilter,
+    EffectsFilter,
     GainFilter,
-    GateFilter,
-    ExpanderFilter,
-    LimiterFilter,
-    EqualiserFilter,
-    MultibandCompressorFilter,
-    MultibandGateFilter,
-    BassEnhancerFilter,
-    CrusherFilter,
-    DeesserFilter,
-    ExciterFilter,
-    StereoToolsFilter,
-    FilterFilter,
-    LoudnessFilter,
-    MaximizerFilter,
-    ReverberationFilter,
+    NoiseReductionFilter,
     GenericLV2
   },
   props: {
@@ -70,125 +34,34 @@ export default {
   data() {
     return {
       activeFilter: undefined,
-      // Map specific plugin URIs to components
+      shown: false,
+      problem: undefined,
+      // Mixyard: what the daemon can run. LV2 plugins are not offered: their host is not built
+      // (#177). One from an older profile still shows, with the reason it does not run.
       pluginComponents: {
-        // Internal Plugins
+        "Effects": {
+          type: "PWV",
+          display: "Effects",
+          description: "Gain, low cut, gate, equalizer, compressor, delay and limiter",
+          component: "EffectsFilter",
+        },
+        "RNNoise": {
+          type: "PWV",
+          display: "Noise Reduction",
+          description: "Takes keyboard, fan and street noise out of a voice",
+          component: "NoiseReductionFilter",
+        },
         "Gain": {
           type: "PWV",
           display: "Gain",
+          description: "Louder or quieter, before or after other filters",
           component: "GainFilter",
         },
         "Bleep": {
           type: "PWV",
           display: "Bleep",
+          description: "Replaces the sound with a tone",
           component: "BleepFilter",
-        },
-        "RNNoise": {
-          type: "PWV",
-          display: "Noise Reduction",
-          component: "NoiseReductionFilter",
-        },
-
-        // LSP Provided Plugins
-        "http://lsp-plug.in/plugins/lv2/comp_delay_x2_stereo": {
-          type: "LV2",
-          display: "Delay",
-          component: "DelayFilter",
-        },
-        "http://lsp-plug.in/plugins/lv2/compressor_stereo": {
-          type: "LV2",
-          display: "Compressor",
-          component: "CompressorFilter",
-        },
-        "http://lsp-plug.in/plugins/lv2/gate_stereo": {
-          type: "LV2",
-          display: "Gate",
-          component: "GateFilter",
-        },
-        "http://lsp-plug.in/plugins/lv2/expander_stereo": {
-          type: "LV2",
-          display: "Expander",
-          component: "ExpanderFilter",
-        },
-        "http://lsp-plug.in/plugins/lv2/limiter_stereo": {
-          type: "LV2",
-          display: "Limiter",
-          component: "LimiterFilter",
-        },
-        "http://lsp-plug.in/plugins/lv2/para_equalizer_x32_lr": {
-          type: "LV2",
-          display: "Equaliser",
-          component: "EqualiserFilter",
-        },
-        "http://lsp-plug.in/plugins/lv2/mb_compressor_stereo": {
-          type: "LV2",
-          display: "Multiband Compressor",
-          component: "MultibandCompressorFilter",
-        },
-        "http://lsp-plug.in/plugins/lv2/mb_gate_stereo": {
-          type: "LV2",
-          display: "Multiband Gate",
-          component: "MultibandGateFilter",
-        },
-        "http://lsp-plug.in/plugins/lv2/filter_stereo": {
-          type: "LV2",
-          display: "Filter",
-          component: "FilterFilter",
-        },
-        "http://lsp-plug.in/plugins/lv2/loud_comp_stereo": {
-          type: "LV2",
-          display: "Loudness",
-          component: "LoudnessFilter",
-        },
-
-        // Calf Provided Plugins
-        "http://calf.sourceforge.net/plugins/BassEnhancer": {
-          type: "LV2",
-          display: "Bass Enhancer",
-          component: "BassEnhancerFilter",
-          enable_symbol: "bypass",
-          enable_invert: true,
-        },
-        "http://calf.sourceforge.net/plugins/Crusher": {
-          type: "LV2",
-          display: "Crusher",
-          component: "CrusherFilter",
-          enable_symbol: "bypass",
-          enable_invert: true,
-        },
-        "http://calf.sourceforge.net/plugins/Deesser": {
-          type: "LV2",
-          display: "Deesser",
-          component: "DeesserFilter",
-          enable_symbol: "bypass",
-          enable_invert: true,
-        },
-        "http://calf.sourceforge.net/plugins/Exciter": {
-          type: "LV2",
-          display: "Exciter",
-          component: "ExciterFilter",
-          enable_symbol: "bypass",
-          enable_invert: true,
-        },
-        "http://calf.sourceforge.net/plugins/StereoTools": {
-          type: "LV2",
-          display: "Stereo Tools",
-          component: "StereoToolsFilter",
-          enable_symbol: "bypass",
-          enable_invert: true,
-        },
-        "http://calf.sourceforge.net/plugins/Reverb": {
-          type: "LV2",
-          display: "Reverberation",
-          component: "ReverberationFilter",
-          enable_symbol: "on",
-        },
-
-        // ZamAudio Provided Plugins
-        "urn:zamaudio:ZaMaximX2": {
-          type: "LV2",
-          display: "Maximizer",
-          component: "MaximizerFilter",
         },
       },
       // Fallback component for each filter type
@@ -340,7 +213,12 @@ export default {
       return {state: state, message: null};
     },
 
-    show(e) {
+    show() {
+      // Mixyard: straight to the effects, or to what else the channel has.
+      const effects = this.filters.find(f => this.getFilterInfo(f).identifier === "Effects");
+      const first = effects ?? this.filters[0];
+      if (this.activeFilter === undefined && first) this.setActiveFilter(first);
+      this.shown = true;
       this.$refs.filterModal.openModal(undefined, undefined);
     },
 
@@ -365,7 +243,14 @@ export default {
           }
         }]
       };
-      websocket.send_command(command);
+      this.problem = undefined;
+      websocket.send_command(command).catch(error => this.problem = `${error}`);
+    },
+
+    startWith(preset) {
+      this.problem = undefined;
+      websocket.send_command({"SetEffectPreset": [this.id, preset.id]})
+        .catch(error => this.problem = `${error}`);
     },
 
     removeFilter(filter) {
@@ -457,6 +342,21 @@ export default {
   },
 
   computed: {
+    hasEffects() {
+      return this.filters.some(f => this.getFilterInfo(f).identifier === "Effects");
+    },
+
+    // One effects rack per channel.
+    offered() {
+      return Object.fromEntries(Object.entries(this.pluginComponents)
+        .filter(([name]) => name !== "Effects" || !this.hasEffects));
+    },
+
+    starters() {
+      const microphone = get_device_type(this.id) === DeviceType.PhysicalSource;
+      return (store.getAudio().effect_presets ?? []).filter(p => p.microphone === microphone);
+    },
+
     filters() {
       const device = get_device_by_id(this.id);
       return device?.filters || [];
@@ -481,10 +381,7 @@ export default {
     // Label for the action dock's left side, e.g. "Using Calf" / "Using LSP Plugins" -
     // mirrors EasyEffects' own footer text naming which plugin package provides the effect.
     pluginPackageLabel() {
-      const type = this.activeFilter?.type || '';
       const uri = this.activeFilter?.identifier || '';
-
-      if (type === "PWV") return "Mixyard Internal";
 
       if (uri.startsWith('http://calf.sourceforge.net')) return 'Calf';
       if (uri.startsWith('http://lsp-plug.in')) return 'LSP Plugins';
@@ -544,24 +441,19 @@ export default {
     }
   },
 
-  provide() {
-    return {
-      actionBarTarget: `#action-dock-${this.id}`
-    };
-  },
 }
 </script>
 
 <template>
   <ModalOverlay body-padding="0" :show_footer="false" ref="filterModal" id="filterViewModal"
-                fullWindow window-padding="32px">
-    <template v-slot:title>Filters - {{ getName() }}</template>
+                fullWindow window-padding="32px" @modal-close="shown = false">
+    <template v-slot:title>Effects: {{ getName() }}</template>
     <template v-slot:default>
-      <AddFilterModal ref="addFilterModal" :filters="pluginComponents" @select="addFilter"/>
+      <AddFilterModal ref="addFilterModal" :filters="offered" @select="addFilter"/>
 
       <div class="filter-wrapper">
         <div class="filter-list">
-          <div class="add-filter" @click="$refs.addFilterModal.open()">Add Filter</div>
+          <div class="add-filter" @click="$refs.addFilterModal.open()">Add another filter</div>
 
           <div ref="filters">
             <FilterListItem
@@ -583,20 +475,39 @@ export default {
         <div class="filter-content-pane">
           <div class="filter-scroll-area">
             <div v-if="activeFilter === undefined" class="filter-page empty-state">
-              <h3>No Filter Selected</h3>
-              <p>Select a filter from the list or add a new one.</p>
+              <template v-if="hasEffects">
+                <h3>No filter selected</h3>
+                <p>Select one from the list or add another.</p>
+              </template>
+              <template v-else>
+                <h3>Choose a sound for {{ getName() }}</h3>
+                <p>You can change every detail afterwards, and compare with and without.</p>
+                <div class="starters">
+                  <button v-for="preset of starters" :key="preset.id" @click="startWith(preset)">
+                    <b>{{ preset.name }}</b>
+                    <span>{{ preset.description }}</span>
+                  </button>
+                  <button @click="addFilter('PWV', 'Effects')">
+                    <b>From scratch</b>
+                    <span>Everything off, to set up yourself.</span>
+                  </button>
+                </div>
+              </template>
+              <p v-if="problem" role="alert" class="problem">{{ problem }}</p>
             </div>
 
             <div v-else class="filter-running-wrap">
-              <div v-if="filterState.state === 'Running'" class="filter-running-wrap">
+              <div v-if="filterState.state === 'Running' && shown" class="filter-running-wrap">
                 <component
                   :is="currentFilterPageComponent"
                   :filter-id="activeFilter.id"
                   :filter-type="activeFilter.identifier"
+                  :device-id="id"
                 />
               </div>
 
               <!-- Error states -->
+              <div v-else-if="!shown"/>
               <div v-else-if="filterState.state === 'NotFound'" class="error-state">
                 This plugin was not found on your system.
               </div>
@@ -604,7 +515,8 @@ export default {
                 This plugin is not compatible with Mixyard
               </div>
               <div v-else-if="filterState.state === 'FeatureMissing'" class="error-state">
-                Feature not enabled: {{ filterState.message }}
+                This version of Mixyard does not run {{ filterState.message.toUpperCase() }} plugins.
+                The filter is skipped. You can remove it.
               </div>
               <div v-else-if="filterState.state === 'Error'" class="error-state">
                 Error: {{ filterState.message }}
@@ -616,12 +528,11 @@ export default {
           </div>
 
           <!-- Display the Plugin Source, and any helper actions -->
-          <div class="filter-action-dock">
+          <div v-if="activeFilter?.type === 'LV2'" class="filter-action-dock">
             <div class="dock-source">
               <template v-if="activeFilter">Using <strong>{{ pluginPackageLabel }}</strong>
               </template>
             </div>
-            <div class="dock-actions" :id="`action-dock-${id}`"></div>
           </div>
         </div>
       </div>
@@ -638,7 +549,7 @@ export default {
 }
 
 .filter-list {
-  flex: 0 0 280px;
+  flex: 0 0 190px;
   display: flex;
   flex-direction: column;
   background: #1e2221;
@@ -727,14 +638,6 @@ export default {
   color: #ddd;
 }
 
-.dock-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
 /* Empty/error screens */
 .empty-state,
 .error-state {
@@ -750,6 +653,43 @@ export default {
 .empty-state h3 {
   color: #ddd;
   margin-bottom: 8px;
+}
+
+.starters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+  width: 100%;
+  max-width: 900px;
+  margin-top: 16px;
+}
+
+.starters button {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 16px;
+  text-align: left;
+  font: inherit;
+  line-height: 1.4;
+  color: #97a3b1;
+  background: var(--mix-button-background);
+  border: var(--border);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.starters button:hover, .starters button:focus-visible {
+  border-color: var(--cyan);
+}
+
+.starters b {
+  color: #ddd;
+  font-size: 1.15em;
+}
+
+.problem {
+  color: var(--orange);
 }
 
 /* Drag handler, DO NOT CHANGE ANYTHING BELOW THIS LINE! */

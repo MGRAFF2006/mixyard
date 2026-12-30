@@ -171,7 +171,8 @@ export class WebsocketMeter {
       for (const callback of self.#callbacks) {
         //console.log(callback);
         if (callback.node === json.id) {
-          callback.executor(json.percent);
+          // Mixyard: a strip or mix has one level, an effects rack several.
+          callback.executor(json.percent ?? json.effects);
         }
       }
     });

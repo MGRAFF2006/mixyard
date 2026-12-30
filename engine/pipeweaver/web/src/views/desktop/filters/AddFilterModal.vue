@@ -30,12 +30,10 @@ export default {
           uri,
           type: filter.type,
           name: filter.display,
+          description: filter.description,
         }))
         .filter(filter =>
           filter.name.toLowerCase().includes(query)
-        )
-        .sort((a, b) =>
-          a.name.localeCompare(b.name)
         );
     },
   },
@@ -78,7 +76,8 @@ export default {
           class="filter-entry"
           @click="selectFilter(filter.type, filter.uri)"
         >
-          {{ filter.name }}
+          <b>{{ filter.name }}</b>
+          <div class="description">{{ filter.description }}</div>
         </button>
 
         <div v-if="filteredFilters.length === 0" class="empty">
@@ -136,6 +135,11 @@ export default {
   border-radius: 4px;
 
   cursor: pointer;
+}
+
+.filter-entry .description {
+  margin-top: 4px;
+  color: #a9b6c4;
 }
 
 .filter-entry:hover {

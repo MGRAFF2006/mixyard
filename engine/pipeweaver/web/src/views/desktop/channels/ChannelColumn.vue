@@ -11,6 +11,7 @@ import PhysicalDeviceSelector from "@/views/desktop/channels/DevicePopup.vue";
 import DevicePopup from "@/views/desktop/channels/DevicePopup.vue";
 import ColourPicker from "@/views/desktop/components/ColourPicker.vue";
 import FilterView from "@/views/desktop/filters/FilterView.vue";
+import {store} from "@/app/store.js";
 import {Theme} from "@/app/theme.js";
 
 export default {
@@ -278,6 +279,18 @@ export default {
     }
   },
   computed: {
+    /** What the effects button says: the state one can hear. */
+    effects() {
+      const configs = this.getDevice().filters
+        .map(filter => store.getAudio().filter_config[filter.id])
+        .filter(config => config !== undefined);
+      if (configs.length === 0) return {on: false, text: "Effects", title: "Add effects"};
+      const on = configs.filter(config => config.state === "Running"
+        && config.parameters.find(p => p.symbol === "enabled")?.value.Bool !== false);
+      if (on.length === 0) return {on: false, text: "Effects off", title: "Effects are switched off"};
+      return {on: true, text: "Effects on", title: "Change the effects"};
+    },
+
     Theme() {
       return Theme
     },
@@ -349,6 +362,11 @@ export default {
     </div>
     <div class="bottom"></div>
     <div v-if="hasMute()" class="mute">
+      <div class="buttons effects" :class="{on: effects.on}">
+        <button :title="effects.title" @click="filter_clicked">
+          <span class="label">{{ effects.text }}</span>
+        </button>
+      </div>
       <div v-if="isOutput()">
         <MixSelector :target_id="id"/>
       </div>
@@ -591,6 +609,23 @@ export default {
 .mute .buttons.active div::after,
 .mute .buttons.active button::after {
   opacity: 1;
+}
+
+.mute .effects button {
+  justify-content: center;
+}
+
+.mute .effects button .label {
+  width: auto;
+}
+
+.mute .effects.on .label {
+  color: var(--cyan);
+}
+
+.mute .effects button:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: -2px;
 }
 
 .mute .buttons svg {
