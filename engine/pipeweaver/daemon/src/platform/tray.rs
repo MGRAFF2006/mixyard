@@ -253,23 +253,24 @@ struct TrayIcon {
 }
 
 impl TrayIcon {
-    /// A line of the menu that is on or off.
-    fn switch(label: String, on: bool, commands: Vec<APICommand>) -> MenuItem<Self> {
+    /// A line of the menu that is on or off. It keeps its engine with its commands: a click may
+    /// come when the tray has another already and this line is still shown.
+    fn switch(&self, label: String, on: bool, commands: Vec<APICommand>) -> MenuItem<Self> {
+        let engine = self.menu.engine.clone();
         CheckmarkItem {
             label,
             checked: on,
             activate: Box::new(move |this: &mut TrayIcon| {
-                let _ = this.tx.try_send(TrayMessages::Run(
-                    commands.clone(),
-                    this.menu.engine.clone(),
-                ));
+                let _ = this
+                    .tx
+                    .try_send(TrayMessages::Run(commands.clone(), engine.clone()));
             }),
             ..Default::default()
         }
         .into()
     }
 
-    fn mute(channel: &Channel) -> MenuItem<Self> {
+    fn mute(&self, channel: &Channel) -> MenuItem<Self> {
         let name = label(&channel.name);
         let releases = |c: &APICommand| matches!(c, APICommand::DelSourceMuteTarget(..));
         let text = match channel.partly {
@@ -279,7 +280,7 @@ impl TrayIcon {
             }
             true => format!("Mute {name} (muted in some mixes)"),
         };
-        Self::switch(text, channel.muted, channel.switch.clone())
+        self.switch(text, channel.muted, channel.switch.clone())
     }
 }
 
@@ -346,7 +347,7 @@ impl Tray for TrayIcon {
         for output in [false, true] {
             let side = self.menu.channels.iter().filter(|c| c.output == output);
             let before = menu.len();
-            menu.extend(side.map(Self::mute));
+            menu.extend(side.map(|channel| self.mute(channel)));
             if menu.len() > before {
                 menu.push(MenuItem::Separator);
             }
@@ -355,7 +356,7 @@ impl Tray for TrayIcon {
         for channel in &self.menu.channels {
             if let Some((filter, on)) = channel.effects {
                 let enabled = rack::id::ENABLED as u32;
-                menu.push(Self::switch(
+                menu.push(self.switch(
                     format!("Effects on {}", label(&channel.name)),
                     on,
                     vec![APICommand::SetFilterValue(
@@ -456,11 +457,12 @@ mod tests {
         assert!(found.iter().any(|c| c.output && c.muted));
 
         let (tx, mut rx) = mpsc::channel(4);
+        let (running, engine) = watch::channel(true);
         let mut tray = TrayIcon {
             tx,
             menu: Menu {
                 channels: found,
-                engine: watch::channel(true).1,
+                engine,
             },
         };
         let menu = tray.menu();
@@ -476,6 +478,15 @@ mod tests {
             Ok(TrayMessages::Run(commands, _))
                 if matches!(commands[..], [APICommand::SetTargetMuteState(id, MuteState::Unmuted)] if id == output)
         ));
+        // The next engine is there, and the tray knows it, before the old line is clicked.
+        running.send(false).unwrap();
+        running.send(true).unwrap();
+        tray.menu.engine.mark_unchanged();
+        (item.activate)(&mut tray);
+        let Ok(TrayMessages::Run(_, engine)) = rx.try_recv() else {
+            panic!("no change");
+        };
+        assert!(engine.has_changed().unwrap(), "it is for the old engine");
         assert_eq!(label("my_mic"), "my__mic");
     }
 }
