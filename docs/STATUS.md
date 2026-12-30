@@ -35,6 +35,7 @@ the removed stack is in Git history before its removal.
 | Engine tool | `engine/pipeweaver/client`: `mixyard-client` | Every daemon command, outside any profile |
 | Routing policy, planner, diagnostics | `src/lib.rs`, `src/diagnostics.rs` | Pure JSON computations; no device access |
 | Profiles and drafts | `src/profiles.rs` | Revisioned local store with undo and conflict detection; its draft is the desired state `mixyard apply` brings the engine to |
+| Live effects | `src/dsp/rack.rs`, in the engine as one filter per channel | Gate, equalizer, compressor, delay, limiter on any source or output, with presets and meters ([effects](effects.md)); measured headlessly, not yet judged by ear |
 | PCM, clock adaptation, Float64 DSP, latency | `src/audio*`, `src/dsp`, `src/latency.rs` | Offline and callback-safe processing, tested with synthetic signals; the engine's mix matrix uses the audio core |
 
 ## Where the record lives

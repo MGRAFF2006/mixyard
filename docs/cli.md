@@ -34,6 +34,7 @@ control API.
 | `mute`/`unmute OUTPUT` | Mutes one output |
 | `consent grant\|revoke DEVICE` | Lets the engine capture a microphone, or stops it |
 | `arm`/`disarm DEVICE` | Lets an output device play, or stops it |
+| `effects ...` | Changes and measures the live effects of a source or output at once: `preset`, `set`, `on`, `off`, `show`, `levels`, `remove`, `presets` ([effects](effects.md)). They are the engine's own: `apply` and `status` leave them alone |
 | `stop` | Stops the daemon as SIGTERM does and waits until its process has ended: its devices are gone and a new daemon can start. (A daemon from before 2026-12-25 does not tell when it has ended: `stopped` is `null` then.) A daemon that ended without a clean stop gives `stop-failed` |
 
 `apply`, `status`, `set`, `mute` and `unmute` take `--store DIRECTORY` for the

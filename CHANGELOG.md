@@ -21,6 +21,12 @@ branch provides today.
 - **Local profiles and drafts.** `mixyard profiles` stores named routing
   profiles and a revisioned draft with undo, conflict detection and preview
   ([profiles](docs/profiles.md)).
+- **Live effects** on every source and output: input gain, low cut, gate,
+  five-band equalizer, compressor, delay and look-ahead limiter, with six
+  presets, meters, "set gain from my voice" and "measure my room", and
+  `mixyard effects` on the command line. Every value can change while audio
+  plays without a click ([effects](docs/effects.md)). The dialog for adding
+  filters no longer offers the 17 LV2 plugins this version cannot run.
 - **Offline DSP core.** Float64 processing chains with gain/polarity,
   eight biquad types, delay, compressor, expander, FIR and channel matrices;
   offline rendering with real meters, block-budget measurements,
