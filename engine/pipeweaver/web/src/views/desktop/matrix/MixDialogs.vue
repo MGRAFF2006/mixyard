@@ -1,5 +1,7 @@
 <script>
 import {markRaw} from "vue";
+import {goesInto} from "@/app/nesting.js";
+import {store} from "@/app/store.js";
 import {websocket} from "@/app/sockets.js";
 import ModalOverlay from "@/views/desktop/components/ModalOverlay.vue";
 
@@ -26,6 +28,10 @@ export default {
   },
 
   methods: {
+    goesInto(mix) {
+      return goesInto(store.getProfile(), mix.id);
+    },
+
     create(e) {
       this.open(this.$refs.nameModal, null, "", this.$refs.nameInput, e);
     },
@@ -111,6 +117,7 @@ export default {
 
     <div class="content">
       Delete this mix with its send levels? Mute buttons set to mute only this mix are released.
+      <p v-if="mix && goesInto(mix)">It also goes into {{ goesInto(mix) }}: what it brings is gone from there too.</p>
       <div v-if="error" class="error" role="alert">{{ error }}</div>
     </div>
 

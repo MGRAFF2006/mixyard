@@ -2,7 +2,7 @@
 //! state in the profile store, with a typed reason for everything that keeps
 //! the desired audio from playing. Pure: it reads a daemon status.
 
-use crate::mapping::{Desired, Note, db_to_gain};
+use crate::mapping::{Desired, Note};
 use crate::reconcile::{self, Blocked, Step, Waiting, strips};
 use pipeweaver_ipc::commands::{AttachmentState, ButtonState, DaemonStatus, MediaPlayer};
 use pipeweaver_profile::MediaKeys;
@@ -302,7 +302,10 @@ pub fn report(desired: Option<&Desired>, status: &DaemonStatus) -> Report {
         blocked,
         devices,
         media_keys: media_keys(status),
-        warnings: warnings(status),
+        warnings: excluded_calls(desired, status)
+            .into_iter()
+            .chain(warnings(status))
+            .collect(),
         notes: desired.map(|d| d.notes.clone()).unwrap_or_default(),
         foreign_links: Some(ForeignLinks {
             present: audio.foreign_links.links.len(),
@@ -419,19 +422,56 @@ fn button_warnings(status: &DaemonStatus) -> Vec<Warning> {
     out
 }
 
+/// Calls that hear themselves: the draft keeps their sound out of a mix, and the engine has it there,
+/// also muted, as it can be unmuted at any time.
+fn excluded_calls(desired: Option<&Desired>, status: &DaemonStatus) -> Vec<Warning> {
+    let profile = &status.audio.profile;
+    let gains = profile.effective_gains();
+    let strips = strips(status);
+    let mut out = vec![];
+    for (source, mix) in desired.into_iter().flat_map(|d| &d.excluded) {
+        let ids = (strips.iter().filter(|s| s.name == *source))
+            .flat_map(|s| profile.mixes.iter().map(move |m| (s.id, m)))
+            .filter(|(_, m)| m.name == *mix);
+        for (id, m) in ids {
+            let Some(gain) = gains.get(&(id, m.id)) else {
+                continue;
+            };
+            let nested = profile.submix_sends.iter().filter(|s| s.into == m.id);
+            let through: Vec<&str> = nested
+                .filter(|s| gains.contains_key(&(id, s.from)))
+                .filter_map(|s| Some(profile.mix(s.from)?.name.as_str()))
+                .collect();
+            let through = match through.as_slice() {
+                [] => String::new(),
+                names => format!(" through {}", names.join(", ")),
+            };
+            let muted = if *gain == 0.0 { ", muted for now" } else { "" };
+            out.push(Warning {
+                code: "call-in-its-own-mix",
+                subject: mix.clone(),
+                message: format!(
+                    "{source} gets into it{through}{muted}, and the profile keeps it out: people in \
+                     the call would hear themselves. `mixyard apply` takes it out"
+                ),
+            });
+        }
+    }
+    out
+}
+
 /// What silences or distorts the applied audio although no send says so.
 fn warnings(status: &DaemonStatus) -> Vec<Warning> {
     let profile = &status.audio.profile;
     let mut out = Vec::new();
-    // The conservative peak of each mix: every unmuted send at full scale, summed.
+    // The conservative peak of each mix: every unmuted send at full scale, summed. Of one that is
+    // only heard within others, those count.
+    let peaks = profile.mix_peaks();
     for mix in &profile.mixes {
-        let peak: f64 = profile
-            .sends
-            .iter()
-            .filter(|s| s.mix == mix.id && !s.muted)
-            .map(|s| db_to_gain(s.gain_db))
-            .sum();
-        if peak > 1.0 + 1e-9 {
+        let peak = peaks.get(&mix.id).copied().unwrap_or(0.0);
+        let only_nested = profile.submix_sends.iter().any(|s| s.from == mix.id)
+            && profile.targets_of_mix(mix.id).is_empty();
+        if peak > 1.0 + 1e-9 && !only_nested {
             out.push(Warning {
                 code: "peak-above-full-scale",
                 subject: mix.name.clone(),
@@ -496,7 +536,13 @@ fn warnings(status: &DaemonStatus) -> Vec<Warning> {
             } else {
                 let mut names: Vec<_> = mixes.iter().map(|&m| name(m)).collect();
                 names.sort();
-                names.join(", ")
+                let nested = profile.submix_sends.iter().any(|s| mixes.contains(&s.from));
+                let on = if nested {
+                    ", and so in what goes on from there"
+                } else {
+                    ""
+                };
+                format!("{}{on}", names.join(", "))
             };
             out.push(Warning {
                 code: "mute-button-pressed",
@@ -543,6 +589,7 @@ mod tests {
                 gain_db: 0.0,
                 muted: false,
             }],
+            excluded: vec![],
             targets: vec![DesiredTarget {
                 name: "stream-in".into(),
                 device: None,
@@ -701,6 +748,59 @@ mod tests {
         // Muted, the second send does not count.
         status.audio.profile.sends[1].muted = true;
         assert!(super::report(None, &status).warnings.is_empty());
+    }
+
+    #[test]
+    fn a_nested_mix_counts_in_the_peak_and_in_what_a_mute_button_silences() {
+        let mut status = engine(AttachmentState::Active);
+        let profile = &mut status.audio.profile;
+        let (voice, stream) = (profile.source_ids()[0], profile.mixes[0].id);
+        let music = profile.create_mix("music").unwrap();
+        profile.add_send(voice, music, 6.0).unwrap();
+        profile.add_submix_send(music, stream, -6.0).unwrap();
+        let warnings = super::report(None, &status).warnings;
+        assert_eq!(warnings.len(), 1, "nobody hears music alone: {warnings:?}");
+        assert_eq!(warnings[0].subject, "stream");
+        assert!(warnings[0].message.contains("+6.0 dB"));
+
+        let profile = &mut status.audio.profile;
+        profile.set_submix_send_mute(music, stream, true).unwrap();
+        let states = &mut profile.devices.sources.physical_devices[0].mute_states;
+        states.mute_state.insert(MuteTarget::TargetA);
+        states.mute_targets[MuteTarget::TargetA].insert(music);
+        let warnings = super::report(None, &status).warnings;
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0]
+                .message
+                .contains("in music, and so in what goes on")
+        );
+    }
+
+    #[test]
+    fn a_call_that_gets_into_its_own_mix_through_another_is_reported() {
+        let mut status = engine(AttachmentState::Active);
+        let mut want = desired();
+        want.excluded = vec![("voice".into(), "stream".into())];
+        let profile = &mut status.audio.profile;
+        let (voice, stream) = (profile.source_ids()[0], profile.mixes[0].id);
+        profile.remove_send(voice, stream).unwrap();
+        let music = profile.create_mix("music").unwrap();
+        profile.add_send(voice, music, 0.0).unwrap();
+        assert!(super::report(Some(&want), &status).warnings.is_empty());
+        let profile = &mut status.audio.profile;
+        profile.add_submix_send(music, stream, 0.0).unwrap();
+        let warnings = super::report(Some(&want), &status).warnings;
+        assert_eq!(warnings[0].code, "call-in-its-own-mix");
+        assert!(
+            warnings[0]
+                .message
+                .starts_with("voice gets into it through music, and")
+        );
+        let profile = &mut status.audio.profile;
+        profile.set_submix_send_mute(music, stream, true).unwrap();
+        let warnings = super::report(Some(&want), &status).warnings;
+        assert!(warnings[0].message.contains("through music, muted for now"));
     }
 
     #[test]

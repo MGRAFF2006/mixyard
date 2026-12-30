@@ -2,18 +2,24 @@
 import {websocket} from "@/app/sockets.js";
 import {dbToPosition, formatDb, MAX_SEND_DB, MIN_SEND_DB, positionToDb} from "@/app/fader_law.js";
 
-// One cell of the matrix: the send of one source into one mix. Without a send the
-// mix does not contain the source at all (mix-minus); the cell offers to add one.
+// One cell of the matrix: the send of one source, or of a whole mix, into one mix. Without a send
+// the mix does not contain the source (mix-minus), or only through another mix, which `note` says;
+// the cell offers to add one.
 const TRAVEL = 1000;
 
 export default {
   name: "SendCell",
 
   props: {
+    // A source, or with `nested` a mix.
     source: {type: Object, required: true},
+    nested: {type: Boolean, default: false},
     mix: {type: Object, required: true},
     // The profile's send, or undefined when the mix does not contain the source.
     send: {type: Object, required: false, default: undefined},
+    // What else to know about this pair, such as another way the source takes.
+    note: {type: String, default: ""},
+    addTitle: {type: String, default: ""},
   },
 
   data() {
@@ -64,6 +70,13 @@ export default {
   },
 
   methods: {
+    // The commands for a source's send, such as AddSend, have the same arguments as those for a
+    // mix, such as AddSubmixSend.
+    sendCommand(before, after, ...values) {
+      const name = before + (this.nested ? "SubmixSend" : "Send") + after;
+      return this.command({[name]: [this.source.id, this.mix.id, ...values]});
+    },
+
     // Send a command; a refusal is shown on the cell. Resolves to whether the
     // daemon accepted it.
     command(cmd) {
@@ -78,18 +91,18 @@ export default {
 
     addSend() {
       // AddSend(source, mix, gain_db)
-      this.command({"AddSend": [this.source.id, this.mix.id, 0]});
+      this.sendCommand("Add", "", 0);
       this.localDb = 0;
     },
 
     removeSend() {
       // RemoveSend(source, mix)
-      this.command({"RemoveSend": [this.source.id, this.mix.id]});
+      this.sendCommand("Remove", "");
     },
 
     toggleMute() {
       // SetSendMute(source, mix, muted)
-      this.command({"SetSendMute": [this.source.id, this.mix.id, !this.send.muted]});
+      this.sendCommand("Set", "Mute", !this.send.muted);
     },
 
     // Send at most one gain change at a time; the latest value wins.
@@ -101,7 +114,7 @@ export default {
       }
       this.sending = true;
       // SetSendGain(source, mix, gain_db)
-      this.command({"SetSendGain": [this.source.id, this.mix.id, db]}).then((accepted) => {
+      this.sendCommand("Set", "Gain", db).then((accepted) => {
         this.sending = false;
         if (this.pendingDb !== null) {
           const next = this.pendingDb;
@@ -141,14 +154,15 @@ export default {
 </script>
 
 <template>
-  <td v-if="!send" class="absent">
-    <button :aria-label="`Add ${description}`" :title="`Add ${source.name} to ${mix.name}`"
+  <td v-if="!send" :class="{nested}" class="absent">
+    <button :aria-label="`Add ${description}`" :title="addTitle || `Add ${source.name} to ${mix.name}`"
             class="add" @click="addSend">
       <font-awesome-icon :icon="['fas', 'plus']"/>
     </button>
+    <div v-if="note" class="note">{{ note }}</div>
     <div v-if="error" class="error" role="alert">{{ error }}</div>
   </td>
-  <td v-else :class="{muted: send.muted}" class="present">
+  <td v-else :class="{muted: send.muted, nested}" class="present">
     <input :aria-label="`${description}, ${label} dB`" :max="travel" :value="position"
            class="fader" min="0" step="1" title="Double-click for 0 dB" type="range"
            @change="faderChange" @dblclick="resetToUnity" @input="faderInput"/>
@@ -160,11 +174,12 @@ export default {
               title="Mute this send" @click="toggleMute">M
       </button>
       <button :aria-label="`Remove ${description}`" class="remove"
-              title="Remove this send (the mix no longer contains the source)"
+              :title="`Take ${source.name} out of ${mix.name}`"
               @click="removeSend">
         <font-awesome-icon :icon="['fas', 'xmark']"/>
       </button>
     </div>
+    <div v-if="note" class="note">{{ note }}</div>
     <div v-if="error" class="error" role="alert">{{ error }}</div>
   </td>
 </template>
@@ -176,6 +191,15 @@ td {
   background: var(--mix-button-background);
   text-align: center;
   min-width: 120px;
+}
+
+/* Most mixes go into no other mix: their columns stay narrow. */
+td.nested {
+  background: rgba(79, 215, 255, 0.05);
+}
+
+td.nested.absent {
+  min-width: 56px;
 }
 
 td.absent:hover {
@@ -197,7 +221,7 @@ button {
 
 button.add {
   width: 100%;
-  height: 100%;
+  min-height: 28px;
   border: none;
   color: #6e7676;
   font-size: 16px;
@@ -222,6 +246,15 @@ button.mute.active {
   gap: 4px;
   justify-content: center;
   align-items: center;
+}
+
+.note {
+  max-width: 140px;
+  margin: 2px auto 0;
+  color: #9fb4c8;
+  font-size: 11px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .error {

@@ -40,7 +40,9 @@ pub const RAMP_MS: u32 = 10;
 /// for that cycle: 64 such sources at +12 dB still sum to a finite value.
 pub const MAX_INPUT: f32 = 1.0e6;
 
-const CMD_CAPACITY: usize = 1024;
+/// Room for every gain there can be, twice: one mute of a mix that goes into all others changes
+/// most of them, which then ramp together.
+const CMD_CAPACITY: usize = 2 * MAX_SOURCES * MAX_MIXES;
 /// Cores published but not yet back on the main loop. The garbage ring holds
 /// this many, so the callback can always return an old core without freeing it.
 const CORES_IN_FLIGHT: usize = 4;

@@ -108,6 +108,7 @@ impl Profile {
                 name: "Chat Mic".to_string(),
             }],
             sends: vec![],
+            submix_sends: vec![],
 
             audio_node_quantum: None,
             // Upstream pre-assigned Firefox, Chromium and Chrome to Browser, which moves those

@@ -72,8 +72,10 @@ selectors, never inferred from labels such as “Call”, “Record”, or “Mo
 The input schema contains no consumer-purpose or connection declaration: a virtual
 endpoint is not proof that a call or recorder selected it.
 
-`submixes: "not-implemented"` is explicit. Only source → send gain/mute → named
-mix master → output gain/mute/target exists. No indirect mix routing is invented.
+`submixes: "not-implemented"` is explicit: a schema-2 config has no sends from mix
+to mix, so only source → send gain/mute → named mix master → output
+gain/mute/target exists here. The Linux engine can nest mixes, outside any config
+([rules](cli.md#mixes-in-mixes)); this report does not know about it.
 Zero output coefficient describes the dry-run path, not proof of silence in an
 application or device. Muting one output does not imply a player paused or capture
 stopped; a player-wide pause can affect every device sharing that player.

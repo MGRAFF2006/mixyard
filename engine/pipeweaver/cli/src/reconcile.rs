@@ -4,7 +4,8 @@
 //!
 //! The engine's objects are matched to the desired ones by name. Everything
 //! routing-related that the desired state does not name is removed: strips,
-//! mixes, sends and attached devices. Filters, colours, order, mute buttons,
+//! mixes, sends (also those from mix to mix, which a Mixyard profile cannot
+//! name) and attached devices. Filters, colours, order, mute buttons,
 //! input trim and application assignments are not part of a Mixyard profile
 //! and are left as they are.
 //!
@@ -520,6 +521,21 @@ pub fn plan(desired: &Desired, status: &DaemonStatus) -> Plan {
             wanted_sends.insert((s, m), send);
         }
     }
+    // A mix that goes into another one: no Mixyard profile says so, and whatever is added to it
+    // below would be heard there too. Those of a mix that is gone by now went with it.
+    for send in &profile.submix_sends {
+        let gone = |id| delete_first.iter().any(|m| m.id == id);
+        if gone(send.from) || gone(send.into) {
+            continue;
+        }
+        let name = |id| mix_name.get(&id).copied().unwrap_or("?");
+        out.steps.push(step(
+            "remove-mix-send",
+            format!("{} -> {}", name(send.from), name(send.into)),
+            "a profile holds no sends from mix to mix".into(),
+            APICommand::RemoveSubmixSend(send.from, send.into),
+        ));
+    }
     let mut louder = Vec::new();
     for send in &profile.sends {
         let (Some(source), Some(mix)) = (source_name.get(&send.source), mix_name.get(&send.mix))
@@ -702,7 +718,7 @@ mod tests {
                 volume: 100,
                 muted: false,
             }],
-            notes: vec![],
+            ..Desired::default()
         }
     }
 
@@ -937,6 +953,29 @@ mod tests {
         assert!(cut.steps.is_empty());
         assert_eq!(cut.waiting[0].reason, "source-not-connected");
         assert_eq!(cut.waiting[0].subject, "music");
+    }
+
+    #[test]
+    fn sends_from_mix_to_mix_go_before_anything_gets_louder() {
+        let mut status = matching();
+        let mut want = desired();
+        want.mixes.push("phones".into());
+        want.sends[1].muted = false;
+        let profile = &mut status.audio.profile;
+        let stream = profile.mixes[0].id;
+        let phones = profile.create_mix("phones").unwrap();
+        let old = profile.create_mix("old").unwrap();
+        profile.add_submix_send(stream, phones, -90.0).unwrap();
+        profile.add_submix_send(stream, old, 0.0).unwrap();
+        let plan = plan(&want, &status);
+        assert_eq!(
+            actions(&plan),
+            vec![
+                ("delete-mix", "old"), // Its mix send goes with it.
+                ("remove-mix-send", "stream -> phones"),
+                ("unmute-send", "music -> stream"),
+            ]
+        );
     }
 
     #[test]

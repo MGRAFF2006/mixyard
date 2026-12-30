@@ -7,10 +7,10 @@
 #   --seconds N    length of each audio capture (default 3; the nightly run uses more)
 #   --rate HZ      graph rate (default 48000)
 #   --matrix-only  only the mix matrix and real-time cases (3-8, 17), e.g. at a second graph rate
-#   --effects-only only the live effects, the applications and the buttons (23-25)
+#   --effects-only only the live effects, the applications, the buttons and nested mixes (23-26)
 #   --soak MIN     only case 20: steady use for MIN minutes with bounded memory and xruns
 #
-# Order: 1, 2, 3-8 (matrix.sh), 12-15 and 21 (consent.sh), 17 (rt.sh), 23 (effects.sh), 9, 10, 11, 16 (cli.sh), 24 (apps.sh), 25 (keys.sh), 19;
+# Order: 1, 2, 3-8 (matrix.sh), 12-15 and 21 (consent.sh), 17 (rt.sh), 23 (effects.sh), 9, 10, 11, 16 (cli.sh), 24 (apps.sh), 25 (keys.sh), 26 (nested.sh), 19;
 # 18 is checked at the daemon starts of cases 1 and 10.
 #
 # Runs in a private PipeWire session with fake hardware (session.sh), never in
@@ -60,6 +60,7 @@ source "$MIXYARD_HARNESS/cli.sh"
 source "$MIXYARD_HARNESS/effects.sh"
 source "$MIXYARD_HARNESS/apps.sh"
 source "$MIXYARD_HARNESS/keys.sh"
+source "$MIXYARD_HARNESS/nested.sh"
 source "$MIXYARD_HARNESS/soak.sh"
 
 PORT=6498
@@ -298,11 +299,12 @@ fake_app() {
 }
 
 if [ "$EFFECTS_ONLY" = 1 ]; then
-  note "effects, applications and buttons cases only, at $RATE Hz"
+  note "effects, applications, buttons and nested mixes cases only, at $RATE Hz"
   daemon_start effects
   effects_cases
   apps_cases
   keys_cases
+  nested_cases
   daemon_stop effects-only
   check "no Mixyard nodes or links after SIGTERM" pwh_ok no-owned-effects-only assert-no-owned --wait 5
   exit 0
@@ -888,6 +890,7 @@ check "graph nodes back to the baseline" diff "$CASE_OUT/baseline-nodes.txt" "$C
 daemon_start apps
 apps_cases
 keys_cases
+nested_cases
 daemon_stop apps
 check "no Mixyard nodes or links after SIGTERM" pwh_ok no-owned-apps assert-no-owned --wait 5
 

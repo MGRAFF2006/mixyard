@@ -115,8 +115,8 @@ impl Seen {
                     && output.volume > 0
                     && (sources.iter().filter(|s| s.description.id == channel))
                         .any(|source| !source.muted && source.volume > 0)
-                    && (profile.send(channel, output.mix))
-                        .is_some_and(|send| profile.effective_send_gain(send) > 0.0)
+                    && (profile.effective_gains().get(&(channel, output.mix)))
+                        .is_some_and(|gain| *gain > 0.0)
             }
         }
     }
@@ -279,6 +279,17 @@ pub mod tests {
             muted: false,
         });
         assert_eq!(heard(&status, &seen), [true, true]);
+        // The same through a mix that goes into that one, until that send is muted.
+        let mut nested = status.clone();
+        let profile = &mut nested.audio.profile;
+        let inner = profile.create_mix("Music").unwrap();
+        profile.sends[2].mix = inner;
+        profile.add_submix_send(inner, mix, -20.0).unwrap();
+        assert_eq!(heard(&nested, &seen), [true, true]);
+        let profile = &mut nested.audio.profile;
+        profile.set_submix_send_mute(inner, mix, true).unwrap();
+        assert_eq!(heard(&nested, &seen), [true, false]);
+
         let quiet: [fn(&mut DaemonStatus); 7] = [
             |s| s.audio.profile.sends[2].muted = true,
             |s| s.audio.profile.sends[2].gain_db = pipeweaver_profile::MIN_SEND_DB,

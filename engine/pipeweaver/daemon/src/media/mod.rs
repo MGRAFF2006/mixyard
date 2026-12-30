@@ -80,6 +80,12 @@ impl Tracked {
             self.seen.clear();
         }
     }
+
+    /// When its streams are to be forgotten, if it stays without one.
+    fn forget_at(&self) -> Option<Instant> {
+        let without = self.without.filter(|_| !self.seen.is_empty())?;
+        Some(without + WITHOUT_STREAM)
+    }
 }
 
 pub async fn run(
@@ -101,7 +107,7 @@ pub async fn run(
             () = sleep_until(next.unwrap_or(last)), if next.is_some() => {
                 let status = alive.borrow().then(last_status);
                 last = Instant::now();
-                next = service.refresh(status.as_ref()).then(|| last + RETRY);
+                next = service.refresh(status.as_ref());
             }
             Some(_) = next_event(&mut changes) => next = soon(next),
             // The first status of an engine that started is no change.
@@ -217,18 +223,18 @@ impl Service {
     }
 
     /// Brings what Mixyard holds in line with the status, which is none while the audio engine is
-    /// down. True if it should be called again although nothing changes.
-    fn refresh(&mut self, status: Option<&DaemonStatus>) -> bool {
+    /// down. When it should be called again although nothing changes.
+    fn refresh(&mut self, status: Option<&DaemonStatus>) -> Option<Instant> {
         let Some(status) = status else {
             // The desktop gets the buttons until the engine is back.
             self.grabbed.clear();
             self.tell(Report::new());
-            return false;
+            return None;
         };
         if outputs(status).next().is_none() {
             self.rest();
             self.tell(Report::new());
-            return false;
+            return None;
         }
         self.paused
             .retain(|id, _| outputs(status).any(|o| o.description.id == *id));
@@ -273,8 +279,9 @@ impl Service {
         let busy = (report.values()).any(|state| state.buttons.contains(&ButtonState::Busy));
         self.tell(report);
         // Nobody tells when the bus is back, or when another program lets go of the buttons.
-        let waits = |t: &Tracked| t.without.is_some() && !t.seen.is_empty();
-        self.watcher.is_none() || busy || self.players.values().any(waits)
+        let retry = (self.watcher.is_none() || busy).then(|| Instant::now() + RETRY);
+        let forget = self.players.values().filter_map(Tracked::forget_at);
+        forget.chain(retry).min()
     }
 
     fn connect(&mut self) {
@@ -488,14 +495,18 @@ mod tests {
         player.player.state.playback = Playback::Paused;
         player.place(None, start + 9 * WITHOUT_STREAM);
         assert_eq!(player.seen, streams, "paused");
+        assert_eq!(player.forget_at(), None);
         // It plays again, and its stream comes a moment later, or never.
         player.player.state.playback = Playback::Playing;
         let again = start + 10 * WITHOUT_STREAM;
         player.place(None, again);
         player.place(None, again + WITHOUT_STREAM / 2);
         assert_eq!(player.seen, streams);
+        // Looked at again right then, not at the next retry.
+        assert_eq!(player.forget_at(), Some(again + WITHOUT_STREAM));
         player.place(None, again + WITHOUT_STREAM);
         assert!(player.seen.is_empty(), "nobody knows where it plays");
+        assert_eq!(player.forget_at(), None);
         player.place(Some(streams.clone()), again + 2 * WITHOUT_STREAM);
         assert_eq!(player.seen, streams);
     }

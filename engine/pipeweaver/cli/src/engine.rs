@@ -158,13 +158,20 @@ fn open_store(path: Option<PathBuf>) -> Result<Store, CliError> {
     Ok(Store::new(store_directory(path)?)?)
 }
 
-/// Whether applying `plan` and those of the passes after it loses strips or mixes the engine holds
-/// now. A mix can go in a later pass, once no output plays it, after its sends went in this one.
-fn loses_strips_or_mixes(desired: &Desired, status: &DaemonStatus, plan: &reconcile::Plan) -> bool {
+/// Whether applying `plan` and those of the passes after it loses strips, mixes or sends between
+/// mixes the engine holds now. A mix can go in a later pass, once no output plays it, after its
+/// sends went in this one.
+fn loses_layout(desired: &Desired, status: &DaemonStatus, plan: &reconcile::Plan) -> bool {
     let mut kept = BTreeSet::new();
     (status.audio.profile.mixes.iter())
         .any(|m| !desired.mixes.contains(&m.name) || !kept.insert(&m.name))
-        || (plan.steps.iter()).any(|s| matches!(s.command, APICommand::RemoveNode(_)))
+        || (plan.steps.iter()).any(|s| {
+            let command = &s.command;
+            matches!(
+                command,
+                APICommand::RemoveNode(_) | APICommand::RemoveSubmixSend(..)
+            )
+        })
 }
 
 /// Where the layouts go that `apply` replaces, for the profile store in `store`.
@@ -392,12 +399,12 @@ pub fn apply_config(
         }
         previous = Some(this);
         // A layout this run has not changed itself is saved before anything of it goes.
-        if !untouched && loses_strips_or_mixes(target, &status, &plan) {
+        if !untouched && loses_layout(target, &status, &plan) {
             let saved = back_up_layout(&directory, &status).map_err(|e| {
                 CliError::new(
                     "backup-failed",
                     format!(
-                        "The engine holds strips or mixes this profile removes, and its layout \
+                        "The engine holds strips, mixes or sends between mixes this profile removes, and its layout \
                          could not be saved next to {} first: {e}. {} engine step(s) ran before; \
                          desired revision {} is saved.",
                         directory.display(),

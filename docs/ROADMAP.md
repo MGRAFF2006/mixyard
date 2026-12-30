@@ -41,6 +41,11 @@ Tracking issue: [#132](https://github.com/MGRAFF2006/mixyard/issues/132).
       target outlives it, so after 32 targets in total new outputs fail until
       unused mixes are deleted, in the Mixes tab or with
       `mixyard-client mix delete`.
+- [x] Mixes that go into other mixes, as a whole at one level, in the UI and with
+      `mixyard-client`; loops are refused (suite case 26,
+      [rules](cli.md#mixes-in-mixes)).
+- [ ] Sends from mix to mix in profile files (a new config schema), so that
+      `mixyard apply` keeps them.
 - [ ] Switching the mix a target plays, and adding the first effect to a
       target, with a fade, not a cut. (A source gets and loses its effects
       with a fade.)

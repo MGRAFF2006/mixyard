@@ -95,6 +95,14 @@ branch provides today.
   start for the packaged binaries and `starter.json` (#186, #187).
 - **Mix management in the web UI.** The Mixes tab creates, renames and deletes
   mixes; one that an output plays cannot be deleted.
+- **Mixes that go into other mixes.** Send a whole mix, such as "Music" with
+  your players at their balance, into others at one level: a change in Music is
+  heard wherever it goes. In the Mixes tab the mixes are the columns after the
+  sources; on the command line `mixyard-client mix add-mix-send`. A source that
+  gets into a mix in several ways adds up, and Mixyard says so; a mix that
+  would feed itself is refused. Profiles for `mixyard apply` cannot hold such
+  sends: `apply` removes them and saves the layout first
+  ([rules](docs/cli.md#mixes-in-mixes)).
 - **Mix matrix in the Linux engine.** Up to 32 mixes from up to 64 sources,
   rendered in one PipeWire filter in the engine daemon. Each source has a send
   into each mix, with a level from −90 to +12 dB and a mute; a source without
@@ -136,6 +144,8 @@ branch provides today.
   and `mixyard apply` links such an output again. While the daemon runs but its
   audio engine is starting, the reason is `engine-not-ready`, not
   `unreachable`.
+- **A player that lost its stream leaves the buttons after two seconds,** not
+  after up to ten.
 - **Revoking and disarming act at once,** also while the engine is busy with
   another device that PipeWire leaves hanging (#160, #164). A grant or arm
   names the listing of the device the client saw, so a client that missed a

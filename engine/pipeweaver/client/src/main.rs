@@ -8,7 +8,9 @@ use pipeweaver_ipc::clients::web::WebClient;
 use pipeweaver_ipc::commands::{
     APICommand, DaemonCommand, DaemonRequest, DaemonResponse, DaemonStatus, PWCommandResponse,
 };
+use pipeweaver_profile::Profile;
 use pipeweaver_shared::{AppDefinition, DeviceType, FilterProperty, FilterValue};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use ulid::Ulid;
 
@@ -70,7 +72,15 @@ async fn main() -> Result<()> {
     });
 
     if let Some(msg) = msg {
-        let response = client.send(&msg?).await?;
+        let msg = msg?;
+        let response = client.send(&msg).await?;
+        if let (DaemonRequest::Pipewire(cmd), DaemonResponse::Pipewire(PWCommandResponse::Ok)) =
+            (&msg, &response)
+        {
+            for note in connection_notes(&status.audio.profile, cmd) {
+                println!("{note}");
+            }
+        }
         match response {
             DaemonResponse::Ok => {}
             DaemonResponse::Err(e) => {
@@ -267,8 +277,67 @@ fn handle_mix_command(status: &DaemonStatus, cmd: cli::MixCommands) -> Result<Da
             mix: m,
             muted,
         } => APICommand::SetSendMute(node(&source)?, mix(&m)?, muted),
+        AddMixSend {
+            from,
+            into,
+            gain_db,
+        } => APICommand::AddSubmixSend(mix(&from)?, mix(&into)?, gain_db),
+        RemoveMixSend { from, into } => APICommand::RemoveSubmixSend(mix(&from)?, mix(&into)?),
+        SetMixSendGain {
+            from,
+            into,
+            gain_db,
+        } => APICommand::SetSubmixSendGain(mix(&from)?, mix(&into)?, gain_db),
+        SetMixSendMute { from, into, muted } => {
+            APICommand::SetSubmixSendMute(mix(&from)?, mix(&into)?, muted)
+        }
     };
     Ok(DaemonRequest::Pipewire(api_cmd))
+}
+
+/// What a new send does beyond the obvious: the sources that get into other mixes with it, and
+/// those that now get into a mix in several ways.
+fn connection_notes(before: &Profile, cmd: &APICommand) -> Vec<String> {
+    let mut after = before.clone();
+    // A source's own send into its mix goes without saying.
+    let (added, obvious) = match *cmd {
+        APICommand::AddSend(source, mix, db) => (after.add_send(source, mix, db), Some(mix)),
+        APICommand::AddSubmixSend(from, into, db) => (after.add_submix_send(from, into, db), None),
+        _ => return vec![],
+    };
+    if added.is_err() {
+        return vec![];
+    }
+    let devices = &before.devices.sources;
+    let names: HashMap<Ulid, &str> = (devices.physical_devices.iter().map(|d| &d.description))
+        .chain(devices.virtual_devices.iter().map(|d| &d.description))
+        .map(|d| (d.id, d.name.as_str()))
+        .collect();
+    let (old, new) = (before.ways(), after.ways());
+    let mut notes = vec![];
+    for mix in &before.mixes {
+        let gained = |several: bool| {
+            let pairs = new.iter().filter(|((_, m), _)| *m == mix.id);
+            let gained: Vec<&str> = pairs
+                .filter(|(pair, ways)| {
+                    old.get(pair).unwrap_or(&0) < ways && (**ways > 1) == several
+                })
+                .map(|((source, _), _)| names.get(source).copied().unwrap_or("?"))
+                .collect();
+            gained.join(", ")
+        };
+        let (first, again) = (gained(false), gained(true));
+        if obvious != Some(mix.id) && !first.is_empty() {
+            notes.push(format!("{} now also has: {first}", mix.name));
+        }
+        if !again.is_empty() {
+            notes.push(format!(
+                "In {} in more than one way, which adds up and is louder: {again}",
+                mix.name
+            ));
+        }
+    }
+    notes
 }
 
 fn handle_daemon_command(_: &DaemonStatus, cmd: cli::DaemonCommands) -> Result<DaemonRequest> {

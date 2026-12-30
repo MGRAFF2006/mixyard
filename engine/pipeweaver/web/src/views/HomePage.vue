@@ -113,6 +113,8 @@ async function switchTab(tab) {
 .routing {
   display: flex;
   flex-direction: column;
+  /* So that a long grid scrolls in it, instead of reaching past the window. */
+  min-height: 0;
 }
 
 .tabs {
