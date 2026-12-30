@@ -76,7 +76,7 @@ apps_cases() {
   cli node create virtual-target Taped
   for n in mixyard_tunes mixyard_taped; do wait_node "$n" > /dev/null || fail "$n did not appear"; done
   cli mix add-send Tunes Taped 0
-  pwh tone "$CASE_OUT/tone-apps.wav" --tone "$APP_FREQ=$AMP" --seconds 150 --rate "$RATE" > /dev/null
+  pwh tone "$CASE_OUT/tone-apps.wav" --tone "$APP_FREQ=$AMP" --seconds 240 --rate "$RATE" > /dev/null
 
   app_start tunebox Tunebox play; player=$APP_PID
   app_start chatter Chatter play; other=$APP_PID
@@ -92,6 +92,7 @@ apps_cases() {
   app_stop "$player"
   app_start tunebox Tunebox play; player=$APP_PID
   check "it goes there again the next time it runs" app_linked harness.tunebox mixyard_tunes
+  sleep 1 # what moves a stream in its first second is WirePlumber, not a person
   move_stream harness.tunebox ci_hw_sink
   check "a stream moved by hand goes there" app_linked harness.tunebox ci_hw_sink
   cli node edit Tunes rename Melodies
@@ -141,6 +142,45 @@ apps_cases() {
   check "a channel that does not exist is refused by name" \
     sh -c '! "$1" apps route Tunebox Nowhere 2> "$2" && grep -q Tunes "$2"' - "$BIN/mixyard" "$CASE_OUT/apps-nowhere.err"
 
+  # A player the user had sent to other speakers with a system mixer: WirePlumber remembers that
+  # for everything with its role. A route goes before it, and does not make it forget.
+  pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=ci_other_sink
+    media.class=Audio/Sink priority.session=1 audio.position=[FL FR] object.linger=true }" > /dev/null
+  wait_node ci_other_sink > /dev/null || fail "ci_other_sink did not appear"
+  move_stream harness.chatter ci_other_sink
+  check "a player is moved to other speakers by hand" app_linked harness.chatter ci_other_sink
+  mixyard_json apps route Tunebox Tunes || fail "the third route was refused"
+  app_stop "$player"
+  for n in 1 2 3 4 5; do
+    app_start tunebox Tunebox play; player=$APP_PID
+    sleep 0.7
+    check "start $n: the routed player goes to its channel, not to those speakers" \
+      app_linked harness.tunebox mixyard_tunes
+    app_stop "$other"
+    app_start chatter Chatter play; other=$APP_PID
+    sleep 0.7
+    check "start $n: the other one still goes to those speakers" app_linked harness.chatter ci_other_sink
+    [ "$n" = 5 ] || app_stop "$player"
+  done
+
+  # The daemon starts again while they play.
+  daemon_stop apps-restart
+  daemon_start apps
+  check "after a restart the player goes to its channel again" app_linked harness.tunebox mixyard_tunes
+  cli node edit Tunes rename Melodies
+  check "and follows its new name" app_linked harness.tunebox mixyard_melodies
+  mixyard_json apps
+  check "mixyard apps shows it there" python3 -c '
+import json, sys
+apps = json.load(open(sys.argv[1]))["applications"]
+sys.exit([a["streams"] for a in apps if a["application"] == "Tunebox"] != [[{"channel": "Melodies"}]])' \
+    "$CASE_OUT/mixyard.json"
+  check "a name PipeWire cannot tell from it is refused" \
+    sh -c '! "$1" node create virtual-source melodies > "$2" 2>&1' - "$BIN/mixyard-client" "$CASE_OUT/apps-name.err"
+  mixyard_json apps release Tunebox
+  check "released, it goes where the desktop sends it" app_linked harness.tunebox ci_other_sink
+  cli node edit Melodies rename Tunes
+
   # The level of an output that programs record from.
   cli node edit Taped set-volume 80
   sleep 1
@@ -162,7 +202,11 @@ apps_cases() {
   set_level mixyard_taped 0.5
   check "lets the program's level stand" level_is Taped "50 Unmuted"
   check "in PipeWire too" pwh_ok allowed controls mixyard_taped --expect-volume 0.125
+  set_level mixyard_taped 1.5
+  sleep 0.5
   check "keep-level on" mixyard_json keep-level Taped on
+  sleep 0.5
+  check "ends a boost from before" pwh_ok no-old-boost controls mixyard_taped --expect-volume 1.0
   # Mixyard's own changes, as fast as a dragged fader, are not taken for another program's.
   for n in $(seq 0 5 100); do cli node edit Taped set-volume "$n"; done
   sleep 1

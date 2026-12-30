@@ -1,4 +1,4 @@
-use crate::handler::pipewire::components::node::NodeManagement;
+use crate::handler::pipewire::components::node::{NodeManagement, pipewire_name};
 use crate::handler::pipewire::manager::PipewireManager;
 use anyhow::{Result, bail};
 use log::debug;
@@ -8,9 +8,21 @@ use pipeweaver_pipewire::PipewireMessage::{
 use pipeweaver_pipewire::{ApplicationNode, ApplicationStream, MediaClass, NodeTarget};
 use pipeweaver_shared::{AppDefinition, DeviceType, NodeType};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use ulid::Ulid;
 
 type Target = Option<Option<NodeTarget>>;
+
+/// Mixyard: a program's stream, running or not.
+#[derive(Debug)]
+pub(crate) struct Stream {
+    definition: AppDefinition,
+    since: Instant,
+}
+
+/// How long after a stream's start another target is WirePlumber's, which sends it where its like
+/// went last, and not one chosen by hand.
+const SETTLING: Duration = Duration::from_secs(1);
 
 /// Mixyard: moving one stream for now is off: nothing would show it. A route ([`ApplicationManagement::set_application_target`])
 /// is the user's choice for the application, is shown, and can be taken back.
@@ -51,6 +63,14 @@ impl ApplicationManagement for PipewireManager {
                 "An application plays into a virtual source and records from a virtual target"
             ),
             None => bail!("Target not found: {target}"),
+        }
+        // Two such channels can only come from an older profile.
+        let name = |id| (self.channel_names()).find_map(|(i, n)| (i == id).then_some(n));
+        if let Some(own) = name(target)
+            && let Some((_, other)) = (self.channel_names())
+                .find(|(id, other)| *id != target && pipewire_name(other) == pipewire_name(own))
+        {
+            bail!("PipeWire cannot tell {own} from {other}: rename one of them first");
         }
 
         // Ok, first, does this binary exist in the profile?
@@ -170,7 +190,8 @@ impl ApplicationManagement for PipewireManager {
             process: stream.process_name,
             name: stream.name,
         };
-        self.streams.insert(id, definition);
+        let since = Instant::now();
+        self.streams.insert(id, Stream { definition, since });
         if let Some(target) = self.get_application_assignment(id) {
             debug!("Sending new stream {id} to {target}");
             self.pipewire()
@@ -196,8 +217,13 @@ impl ApplicationManagement for PipewireManager {
             node.media_target = target;
         }
         if let (Some(desired), Some(target)) = (self.get_application_assignment(id), target) {
+            let new = (self.streams.get(&id)).is_some_and(|s| s.since.elapsed() < SETTLING);
             if target == Some(NodeTarget::Node(desired)) {
                 self.application_target_ignore.remove(&id);
+            } else if new {
+                debug!("New stream {id} was sent to {target:?}: again to {desired}");
+                self.pipewire()
+                    .send_message(SetApplicationTarget(id, desired))?;
             } else {
                 // Moved by hand, or a report from before Mixyard's own move, whose report follows.
                 debug!("Stream {id} goes to {target:?}, not {desired}: left there");
@@ -244,7 +270,7 @@ impl ApplicationManagementLocal for PipewireManager {
             device_type,
             process,
             name,
-        } = self.streams.get(&id)?;
+        } = &self.streams.get(&id)?.definition;
         self.profile.application_routes[*device_type]
             .get(process)?
             .get(name)
@@ -253,7 +279,7 @@ impl ApplicationManagementLocal for PipewireManager {
 
     fn find_matching_nodes(&self, def: &AppDefinition) -> Vec<u32> {
         (self.streams.iter())
-            .filter(|(_, stream)| *stream == def)
+            .filter(|(_, stream)| stream.definition == *def)
             .map(|(id, _)| *id)
             .collect()
     }

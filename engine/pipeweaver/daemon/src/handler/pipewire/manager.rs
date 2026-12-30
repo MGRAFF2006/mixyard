@@ -1,5 +1,5 @@
 use crate::handler::pipewire::components::application::{
-    ApplicationManagement, get_application_type,
+    ApplicationManagement, Stream, get_application_type,
 };
 use crate::handler::pipewire::components::audio_filters::pwv::effects::EffectHandle;
 use crate::handler::pipewire::components::defaults::DefaultHandlers;
@@ -27,9 +27,7 @@ use pipeweaver_pipewire::{
     PipewireReceiver, PipewireRunner, PipewireStop,
 };
 use pipeweaver_profile::Profile;
-use pipeweaver_shared::{
-    AppDefinition, AppTarget, DeviceType, FilterConfig, ForeignLinkReport, PortDirection,
-};
+use pipeweaver_shared::{AppTarget, DeviceType, FilterConfig, ForeignLinkReport, PortDirection};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::Weak;
@@ -155,7 +153,7 @@ pub(crate) struct PipewireManager {
     // A list of application nodes
     pub(crate) application_nodes: HashMap<u32, ApplicationNode>,
     /// Mixyard: every program's stream, also one that does not run (`application_nodes` run).
-    pub(crate) streams: HashMap<u32, AppDefinition>,
+    pub(crate) streams: HashMap<u32, Stream>,
     /// Streams with a route that were moved elsewhere by hand, and where to.
     pub(crate) application_target_ignore: HashMap<u32, Option<NodeTarget>>,
 

@@ -27,6 +27,8 @@ type GroupList = EnumMap<OrderGroup, Vec<Ulid>>;
 pub(crate) trait NodeManagement {
     fn get_node_type(&self, id: Ulid) -> Option<NodeType>;
 
+    /// Mixyard: every channel's id and name.
+    fn channel_names(&self) -> impl Iterator<Item = (Ulid, &str)>;
     async fn node_new(&mut self, node_type: NodeType, name: String) -> Result<Ulid>;
 
     async fn node_create(
@@ -81,11 +83,18 @@ impl NodeManagement for PipewireManager {
         None
     }
 
+    fn channel_names(&self) -> impl Iterator<Item = (Ulid, &str)> {
+        let (sources, targets) = (&self.profile.devices.sources, &self.profile.devices.targets);
+        (sources.physical_devices.iter().map(|d| &d.description))
+            .chain(sources.virtual_devices.iter().map(|d| &d.description))
+            .chain(targets.physical_devices.iter().map(|d| &d.description))
+            .chain(targets.virtual_devices.iter().map(|d| &d.description))
+            .map(|description| (description.id, &*description.name))
+    }
+
     async fn node_new(&mut self, node_type: NodeType, name: String) -> Result<Ulid> {
         // Ok, before we do anything, make sure this node name is unique
-        if self.get_node_id_by_name(&name).is_some() {
-            bail!("Node with name {} already exists", name);
-        }
+        self.check_name_free(&name, None)?;
 
         if !Self::is_valid_name(&name) {
             bail!(
@@ -219,9 +228,7 @@ impl NodeManagement for PipewireManager {
         let node_type = self.get_node_type(id).ok_or(err)?;
 
         // Verify that the new node name isn't in use
-        if self.get_node_id_by_name(&name).is_some() {
-            bail!("Node with name {} already exists", name);
-        }
+        self.check_name_free(&name, Some(id))?;
 
         if !Self::is_valid_name(&name) {
             bail!(
@@ -378,7 +385,17 @@ impl NodeManagement for PipewireManager {
     }
 }
 
+/// The node name PipeWire knows a channel by.
+pub(crate) fn pipewire_name(name: &str) -> String {
+    format!("{APP_NAME} {name}")
+        .to_lowercase()
+        .replace(' ', "_")
+}
+
 trait NodeManagementLocal {
+    /// Mixyard: that no other channel has this name, also not for PipeWire, which takes "Call Mix"
+    /// and "call_mix" for the same: a route to one could lead to the other.
+    fn check_name_free(&self, name: &str, own: Option<Ulid>) -> Result<()>;
     /// Used to Create a node inside Pipewire
     async fn node_create_physical_source(&mut self, desc: &DeviceDescription) -> Result<()>;
     async fn node_create_virtual_source(&mut self, desc: &DeviceDescription) -> Result<()>;
@@ -402,6 +419,20 @@ trait NodeManagementLocal {
 }
 
 impl NodeManagementLocal for PipewireManager {
+    fn check_name_free(&self, name: &str, own: Option<Ulid>) -> Result<()> {
+        let wanted = pipewire_name(name);
+        let other = (self.channel_names())
+            .find(|(id, other)| Some(*id) != own && pipewire_name(other) == wanted);
+        match other {
+            Some((_, other)) if other == name => bail!("Node with name {name} already exists"),
+            Some((_, other)) => bail!("The name {name} is too close to that of {other}"),
+            None if self.get_node_id_by_name(name).is_some() => {
+                bail!("Node with name {name} already exists")
+            }
+            None => Ok(()),
+        }
+    }
+
     async fn node_create_physical_source(&mut self, desc: &DeviceDescription) -> Result<()> {
         // A 'Physical' source is an audio source that starts with a 'Pass Through' Filter which
         // maps to the Description's ID
@@ -838,9 +869,7 @@ impl NodeManagementLocal for PipewireManager {
         // its input trim, before the matrix.
         let managed_volume = false;
 
-        let identifier = format!("{} {}", APP_NAME, desc.name)
-            .to_lowercase()
-            .replace(" ", "_");
+        let identifier = pipewire_name(&desc.name);
 
         let buffer = self.profile.audio_node_quantum.map(|buffer| buffer.into());
 

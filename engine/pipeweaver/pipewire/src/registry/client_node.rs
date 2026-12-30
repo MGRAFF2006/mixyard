@@ -100,6 +100,14 @@ pub fn handle_client_node(
                     for change in info.change_mask().iter() {
                         if change == NodeChangeMask::PROPS
                             && let Some(props) = info.props()
+                            && let Some(info_local) = info_local.upgrade()
+                            && let Some(node) =
+                                info_local.borrow_mut().unmanaged_client_node_get(id)
+                        {
+                            node.memory_key = memory_key(props);
+                        }
+                        if change == NodeChangeMask::PROPS
+                            && let Some(props) = info.props()
                             && let Some(media) = props.get(*MEDIA_NAME)
                             && let Some(info_local) = info_local.upgrade()
                         {
@@ -151,6 +159,8 @@ pub(crate) struct RegistryClientNode {
     /// Mixyard: the metadata behind `media_target`.
     pub(crate) target_object: Option<String>,
     pub(crate) target_node: Option<String>,
+    /// Mixyard: what WirePlumber remembers this stream's target under ([`memory_key`]).
+    pub(crate) memory_key: String,
     /// Mixyard: `Source` plays, `Sink` records; other streams carry no audio.
     pub(crate) stream_class: Option<MediaClass>,
     /// Mixyard: the daemon knows this stream (`StreamAdded`).
@@ -180,6 +190,22 @@ impl Debug for RegistryClientNode {
             .field("ports", &self.ports)
             .finish()
     }
+}
+
+/// The name under which WirePlumber remembers a stream's target: its direction and the first of
+/// these properties it has. All music players that say so share one.
+fn memory_key(props: &DictRef) -> String {
+    let named = [
+        "media.role",
+        "application.id",
+        "application.name",
+        "media.name",
+        "node.name",
+    ]
+    .iter()
+    .find_map(|key| props.get(key).map(|value| format!("{key}:{value}")));
+    let class = props.get(*MEDIA_CLASS).unwrap_or_default();
+    format!("{class}:{}", named.unwrap_or_default())
 }
 
 impl TryFrom<&DictRef> for RegistryClientNode {
@@ -228,6 +254,7 @@ impl TryFrom<&DictRef> for RegistryClientNode {
             media_target: None,
             target_object: None,
             target_node: None,
+            memory_key: memory_key(value),
             stream_class,
             announced: false,
 

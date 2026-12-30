@@ -97,13 +97,58 @@ impl Store {
             return;
         };
         let value = value.map(str::to_string);
+        let memory_key = client.memory_key.clone();
+        // Another program's choice, which WirePlumber remembers. Mixyard's own changes are names
+        // and removals, or repeat what is known here.
+        let number = value.clone().filter(|value| value.parse::<i64>().is_ok());
         match key {
             TargetKey::Object => client.target_object = value,
             TargetKey::Node => client.target_node = value,
         }
-        let (object, node) = (client.target_object.clone(), client.target_node.clone());
-        let result = self.find_target(object.as_deref(), node.as_deref());
+        if let Some(number) = number {
+            let device = match key {
+                TargetKey::Object => self.find_target(Some(&number), None),
+                TargetKey::Node => self.find_target(None, Some(&number)),
+            };
+            match device.and_then(|device| self.target_name(device)) {
+                Some(name) => self.remembered_targets.insert(memory_key, name),
+                None => self.remembered_targets.remove(&memory_key),
+            };
+        }
+        self.unmanaged_client_node_target_update(id);
+    }
 
+    fn target_name(&self, target: NodeTarget) -> Option<String> {
+        match target {
+            NodeTarget::Node(id) => {
+                let node = self.managed_nodes.get(&id)?;
+                node.props.get(*NODE_NAME).map(str::to_string)
+            }
+            NodeTarget::UnmanagedNode(id) => self.unmanaged_device_nodes.get(&id)?.name.clone(),
+        }
+    }
+
+    /// Mixyard: look again where the streams' metadata points: a node came. A daemon that starts
+    /// reads the metadata before its own nodes are there.
+    pub fn unmanaged_client_nodes_target_update(&mut self) {
+        let with_target = |node: &RegistryClientNode| node.media_target.is_some();
+        let ids: Vec<u32> = (self.unmanaged_client_nodes.iter())
+            .filter(|(_, node)| with_target(node))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.unmanaged_client_node_target_update(id);
+        }
+    }
+
+    fn unmanaged_client_node_target_update(&mut self, id: u32) {
+        let Some(client) = self.unmanaged_client_nodes.get(&id) else {
+            return;
+        };
+        let result = self.find_target(
+            client.target_object.as_deref(),
+            client.target_node.as_deref(),
+        );
         if let Some(client) = self.unmanaged_client_node_get(id) {
             if client.media_target == Some(result) {
                 return;
@@ -116,6 +161,34 @@ impl Store {
                     .send(PipewireReceiver::ApplicationTargetChanged(id, result));
             }
             self.unmanaged_client_node_check(id);
+        }
+    }
+
+    /// Mixyard: send a stream to the node called `name`, or where the desktop would.
+    ///
+    /// WirePlumber remembers the target of each change for all streams of the same role, and
+    /// nothing for a name. So the device it remembered is written again, as `target.node`:
+    /// WirePlumber remembers it, but follows `target.object` while that is there. (One that is
+    /// unplugged at the moment cannot be written, and is forgotten.)
+    pub fn unmanaged_client_node_send(&mut self, id: u32, name: Option<String>) {
+        let desktop = self.remembered_target(id);
+        let kind = name.is_some().then(|| "Spa:String".to_string());
+        self.unmanaged_node_set_meta(id, "target.object".into(), kind, name);
+        // Removed first, as PipeWire does not report a value that stays the same.
+        self.unmanaged_node_set_meta(id, "target.node".into(), None, None);
+        if let Some(node) = desktop {
+            let kind = Some("Spa:Id".to_string());
+            self.unmanaged_node_set_meta(id, "target.node".into(), kind, Some(node.to_string()));
+        }
+    }
+
+    /// The id of the device WirePlumber remembers for a stream and its like, if it is there.
+    fn remembered_target(&self, id: u32) -> Option<u32> {
+        let client = self.unmanaged_client_nodes.get(&id)?;
+        let name = self.remembered_targets.get(&client.memory_key)?;
+        match self.find_target(Some(name), None)? {
+            NodeTarget::Node(id) => self.managed_nodes.get(&id)?.pw_id,
+            NodeTarget::UnmanagedNode(id) => Some(id),
         }
     }
 

@@ -60,6 +60,8 @@ use ulid::Ulid;
 pub(crate) struct Store {
     // The main Session Proxy Metadata
     session_proxy: Option<MetadataStore>,
+    /// Mixyard: the device WirePlumber remembers for streams, by their `memory_key`.
+    remembered_targets: HashMap<String, String>,
     settings_proxy: Option<MetadataStore>,
 
     // Pipewire Factories, helps us track types
@@ -125,6 +127,7 @@ impl Store {
     pub fn new(callback_tx: mpsc::Sender<PipewireReceiver>) -> Self {
         Self {
             session_proxy: None,
+            remembered_targets: Default::default(),
             settings_proxy: None,
 
             factories: HashMap::new(),

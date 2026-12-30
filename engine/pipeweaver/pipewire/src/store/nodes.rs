@@ -331,6 +331,7 @@ impl Store {
                 self.send_default_source();
             }
         }
+        self.unmanaged_client_nodes_target_update();
         self.managed_node_check_ready(id);
     }
 
@@ -342,6 +343,7 @@ impl Store {
         {
             debug!("[{}] Pipewire Serial assigned: {}", owned.id, serial);
             owned.object_serial = Some(serial);
+            self.unmanaged_client_nodes_target_update();
         }
     }
 

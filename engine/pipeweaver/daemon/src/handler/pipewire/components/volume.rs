@@ -33,7 +33,7 @@ pub(crate) trait VolumeManager {
     async fn set_source_volume(&mut self, id: Ulid, volume: u8, api: bool) -> Result<()>;
 
     async fn set_target_volume(&mut self, id: Ulid, volume: u8, from_api: bool) -> Result<()>;
-    fn set_target_keep_level(&mut self, id: Ulid, keep: bool) -> Result<()>;
+    async fn set_target_keep_level(&mut self, id: Ulid, keep: bool) -> Result<()>;
 
     async fn set_metering(&mut self, enabled: bool) -> Result<()>;
     fn get_node_volume(&self, id: Ulid) -> Result<u8>;
@@ -363,12 +363,16 @@ impl VolumeManager for PipewireManager {
         Ok(())
     }
 
-    fn set_target_keep_level(&mut self, id: Ulid, keep: bool) -> Result<()> {
+    async fn set_target_keep_level(&mut self, id: Ulid, keep: bool) -> Result<()> {
         let target = self
             .get_virtual_target_mut(id)
             .ok_or_else(|| anyhow!("Only an output that programs record from keeps its level"))?;
         target.keep_level = keep;
         self.level_attempts.remove(&id);
+        if keep {
+            // The profile holds at most full level, PipeWire may be above it.
+            self.sync_pipewire_volume(id).await;
+        }
         Ok(())
     }
 

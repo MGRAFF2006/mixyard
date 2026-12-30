@@ -299,6 +299,7 @@ impl PipewireManager {
         // Mixyard: only for a route the user chose (the daemon's `set_application_target`).
         // WirePlumber follows a name as well as a serial or an id, but remembers only those, and
         // under the stream's media role: the next music player would go where this one was sent.
+        // (`unmanaged_client_node_send` keeps what it remembered before.)
         let mut store = self.store.borrow_mut();
         let name = store
             .managed_node_get(target)
@@ -307,21 +308,15 @@ impl PipewireManager {
         let Some(name) = name else {
             bail!("Target Not Found");
         };
-        store.unmanaged_node_set_meta(
-            app_id,
-            String::from("target.object"),
-            Some(String::from("Spa:String")),
-            Some(name),
-        );
+        store.unmanaged_client_node_send(app_id, Some(name));
         Ok(())
     }
 
     fn clear_application_target(&mut self, app_id: u32) -> Result<()> {
-        // Mixyard: no target at all, so the stream goes where it would without Mixyard.
-        let mut store = self.store.borrow_mut();
-        for key in ["target.object", "target.node"] {
-            store.unmanaged_node_set_meta(app_id, String::from(key), None, None);
-        }
+        // Mixyard: the stream goes where it would without Mixyard.
+        self.store
+            .borrow_mut()
+            .unmanaged_client_node_send(app_id, None);
         Ok(())
     }
 

@@ -32,7 +32,18 @@ export default {
     }
   },
 
+  created() {
+    // The parts of each application's row, by its name: a list of refs keeps the order in which
+    // the rows were made, not the one they are shown in.
+    this.parts = {nodes: {}, popup: {}, icon: {}};
+  },
+
   methods: {
+    keep(part, app, element) {
+      if (element) this.parts[part][app] = element;
+      else delete this.parts[part][app];
+    },
+
     get_source_key() {
       return this.isSource ? "Source" : "Target";
     },
@@ -80,8 +91,8 @@ export default {
       return this.isSource ? this.get_source_devices() : this.get_target_devices();
     },
 
-    set_application_target(app, index, value) {
-      this.$refs['popups'][index].close();
+    set_application_target(app, value) {
+      this.parts.popup[app]?.close();
 
       let definition = {
         device_type: this.get_source_key(),
@@ -106,7 +117,7 @@ export default {
         : `What ${app} records. Mixyard remembers your choice and gives it that mix every time. The first moment of a recording can still come from the default microphone.`;
     },
 
-    on_app_click(e, index) {
+    on_app_click(e, app) {
       let found = false;
       let element = e.target;
       if (element.nodeName.toLowerCase() === "button") {
@@ -123,25 +134,19 @@ export default {
         }
         if (element && element.style) element.style.transform = "rotate(-90deg)";
       }
-      if (this.$refs.nodes && this.$refs.nodes[index]) {
-        this.$refs.nodes[index].show(e);
-      }
+      this.parts.nodes[app]?.show(e);
     },
 
-    on_app_close(index) {
-      if (this.$refs.settings_icon && this.$refs.settings_icon[index]) {
-        this.$refs.settings_icon[index].style.transform = "";
-      }
+    on_app_close(app) {
+      const icon = this.parts.icon[app];
+      if (icon) icon.style.transform = "";
     },
 
     start_pending_removal(app) {
       if (this.pendingTimers[app]) return;
 
       // Close the ApplicationNode if it's open
-      const index = this.get_application_list().indexOf(app);
-      if (index !== -1 && this.$refs.nodes && this.$refs.nodes[index]) {
-        this.$refs.nodes[index].close();
-      }
+      this.parts.nodes[app]?.close();
 
       const initialDuration = this.removalTimeout;
       const start = Date.now();
@@ -308,17 +313,15 @@ export default {
       return !!(this.pendingTimers && this.pendingTimers[app]);
     },
 
-    open_selector(e, app, id) {
+    open_selector(e, app) {
       this.pause_pending_removal(app);
 
       // The dialog only needs the target element to position itself, so we'll get the element
       // attaches to the event and pass that along instead of the raw event.
       const anchor = (e && e.currentTarget) ? e.currentTarget : (e && e.target) ? e.target : undefined;
       const event = Object.assign({}, e, {target: anchor});
-      if (this.$refs.popups && this.$refs.popups[id]) {
-        // pass the anchor element (instead of the raw target)
-        this.$refs.popups[id].showDialog(event, app, undefined, true);
-      }
+      // pass the anchor element (instead of the raw target)
+      this.parts.popup[app]?.showDialog(event, app, undefined, true);
     },
   },
 
@@ -366,14 +369,14 @@ export default {
 </script>
 
 <template>
-  <div v-for="(app, index) in get_application_list()" :key="app">
-    <ApplicationNodes ref="nodes" :is-source="this.isSource" :nodes="get_application_nodes(app)"
-                      @closed="on_app_close(index)"/>
+  <div v-for="app in get_application_list()" :key="app">
+    <ApplicationNodes :ref="el => keep('nodes', app, el)" :is-source="this.isSource" :nodes="get_application_nodes(app)"
+                      @closed="on_app_close(app)"/>
 
-    <PopupBox ref="popups" @closed="resume_pending_removal(app)">
+    <PopupBox :ref="el => keep('popup', app, el)" @closed="resume_pending_removal(app)">
       <div :class="{ 'selected': this.get_application_target(app) === '-1' }"
            :style="{ 'min-width': `calc(${maxDeviceNameWidth} + 3px)` }" class="entry"
-           @click="set_application_target(app, index, '-1')">
+           @click="set_application_target(app, '-1')">
         <span class="title">System default</span>
       </div>
 
@@ -382,7 +385,7 @@ export default {
           :class="{ 'selected': String(this.get_application_target(app)) === String(device.description.id) }"
           :style="{ 'min-width': `calc(${maxDeviceNameWidth} + 3px )` }"
           class="entry"
-          @click="set_application_target(app, index, device.description.id)">
+          @click="set_application_target(app, device.description.id)">
           <span class="title">{{ device.description.name }}</span>
         </div>
       </div>
@@ -391,16 +394,16 @@ export default {
     <div class="app">
       <div class="name">{{ app }}</div>
       <div :style="{ width: `calc(${maxDeviceNameWidth} + 25px)` }" class="selector">
-        <button class="inner" :title="routeTitle(app)" @click="e => open_selector(e, app, index)">
+        <button class="inner" :title="routeTitle(app)" @click="e => open_selector(e, app)">
           <span v-if="this.get_application_target(app) === '-1'">System default</span>
           <span v-else>{{ this.get_application_target_name(app) }}</span>
           <font-awesome-icon :icon="['fas', 'angle-down']"/>
         </button>
       </div>
       <div class="settings">
-        <button v-if="!hasPending(app)" ref="app_icon" :title="'Open'" class="settings-btn"
-                @click="e => on_app_click(e, index)">
-          <span ref="settings_icon" class="rotate">
+        <button v-if="!hasPending(app)" :title="'Open'" class="settings-btn"
+                @click="e => on_app_click(e, app)">
+          <span :ref="el => keep('icon', app, el)" class="rotate">
             <font-awesome-icon :icon="['fas', 'angle-down']"/>
           </span>
         </button>
