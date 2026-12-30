@@ -320,12 +320,16 @@ fn warnings(status: &DaemonStatus) -> Vec<Warning> {
     };
     for target in &profile.devices.targets.virtual_devices {
         if let Some(times) = status.audio.level_attempts.get(&target.description.id) {
+            let often = match times {
+                1 => "once".into(),
+                times => format!("{times} times"),
+            };
             out.push(Warning {
                 code: "level-kept",
                 subject: target.description.name.clone(),
                 message: format!(
-                    "another program tried to change its level ({times} times); Mixyard kept \
-                     yours. `mixyard keep-level {} off` lets programs change it",
+                    "another program tried to change its level ({often}); Mixyard kept yours. \
+                     `mixyard keep-level '{}' off` lets programs change it",
                     target.description.name
                 ),
             });

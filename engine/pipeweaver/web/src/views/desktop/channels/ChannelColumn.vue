@@ -267,7 +267,7 @@ export default {
     },
 
     menu_click: function (e) {
-      this.$refs.dev_selector.show(e);
+      this.$refs.device_popup.show(e);
     },
 
     is_physical() {
@@ -350,7 +350,7 @@ export default {
       </div>
       <div class="name">{{ getChannelName() }}</div>
       <div class="end" :class="{ glowing: needsDevice() }">
-        <DevicePopup id="select_device" :colour_callback="colour_clicked" :device_id="id"
+        <DevicePopup id="select_device" ref="device_popup"  :colour_callback="colour_clicked" :device_id="id"
                      :order_group='order_group' :filter_callback="filter_clicked"
                      :type='type'/>
       </div>

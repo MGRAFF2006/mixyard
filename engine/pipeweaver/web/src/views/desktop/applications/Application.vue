@@ -450,12 +450,17 @@ export default {
 }
 
 .app .selector .inner {
+  all: unset;
   display: flex;
   width: 100%;
   align-items: center;
   justify-content: space-between;
   border: 1px solid #666;
   box-sizing: border-box;
+}
+
+.app .selector .inner:focus-visible {
+  outline: 2px solid var(--cyan);
 }
 
 .app .selector .inner:hover {
@@ -467,6 +472,7 @@ export default {
   padding: 2px 5px;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .app .selector .inner svg {

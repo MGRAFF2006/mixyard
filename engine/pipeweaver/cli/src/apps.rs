@@ -100,16 +100,34 @@ fn describe(app: &App, status: &DaemonStatus) -> Value {
     })
 }
 
-/// The application called `wanted` (by its name or process) on `side`, or on the only side it has.
-fn find<'a>(apps: &'a [App], wanted: &str, side: Option<DeviceType>) -> Result<&'a App, CliError> {
+/// The application called `wanted` on `side`, or on the only side it has: by PROCESS/NAME, else by
+/// its name, else by its process. Of several, `routed` takes the one that has a route.
+fn find<'a>(
+    apps: &'a [App],
+    wanted: &str,
+    side: Option<DeviceType>,
+    routed: bool,
+) -> Result<&'a App, CliError> {
     let same = |a: &str| a.eq_ignore_ascii_case(wanted);
-    let found: Vec<_> = (apps.iter())
+    let on_side: Vec<_> = (apps.iter())
         .filter(|app| side.is_none_or(|side| app.side == side))
-        .filter(|app| same(&app.name) || same(&app.process))
         .collect();
+    let called = |by: &dyn Fn(&App) -> bool| -> Vec<&App> {
+        on_side.iter().copied().filter(|app| by(app)).collect()
+    };
+    let mut found = called(&|app| same(&format!("{}/{}", app.process, app.name)));
+    if found.is_empty() {
+        found = called(&|app| same(&app.name));
+    }
+    if found.is_empty() {
+        found = called(&|app| same(&app.process));
+    }
+    if routed && found.iter().any(|app| app.route.is_some()) {
+        found.retain(|app| app.route.is_some());
+    }
     let list = |apps: &[&App]| {
         (apps.iter())
-            .map(|app| format!("{} ({}, {})", app.name, app.process, doing(app.side)))
+            .map(|app| format!("\"{}/{}\" ({})", app.process, app.name, doing(app.side)))
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -133,7 +151,10 @@ fn find<'a>(apps: &'a [App], wanted: &str, side: Option<DeviceType>) -> Result<&
         }
         several => Err(CliError::new(
             "ambiguous-application",
-            format!("{wanted:?} fits several: {}", list(several)),
+            format!(
+                "{wanted:?} fits several; name one as PROCESS/NAME: {}",
+                list(several)
+            ),
             3,
         )),
     }
@@ -165,11 +186,11 @@ pub fn run(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
                     3,
                 ));
             };
-            let app = find(&known, app, Some(side))?;
+            let app = find(&known, app, Some(side), false)?;
             Some(APICommand::SetApplicationRoute(definition(app), id))
         }
         ["release", app, ..] => Some(APICommand::ClearApplicationRoute(definition(find(
-            &known, app, side,
+            &known, app, side, true,
         )?))),
         _ => None,
     };
@@ -250,21 +271,38 @@ mod tests {
             app(DeviceType::Target, "discord", "WEBRTC VoiceEngine"),
             app(DeviceType::Source, "firefox", "Firefox"),
         ];
-        assert_eq!(find(&apps, "FIREFOX", None).unwrap().process, "firefox");
-        assert_eq!(
-            find(&apps, "discord", None).err().unwrap().code,
-            "ambiguous-application"
-        );
-        let records = find(&apps, "discord", Some(DeviceType::Target)).unwrap();
+        let find = |wanted: &str, side| find(&apps, wanted, side, false);
+        assert_eq!(find("FIREFOX", None).unwrap().process, "firefox");
+        // A name counts before a process.
+        assert_eq!(find("discord", None).unwrap().name, "Discord");
+        let records = find("discord", Some(DeviceType::Target)).unwrap();
         assert_eq!(records.name, "WEBRTC VoiceEngine");
-        let missing = find(&apps, "firefox", Some(DeviceType::Target))
-            .err()
-            .unwrap();
+        let missing = find("firefox", Some(DeviceType::Target)).err().unwrap();
         assert!(
-            missing.message.contains("Discord (discord, plays)"),
+            missing.message.contains("\"discord/Discord\" (plays)"),
             "{}",
             missing.message
         );
+    }
+
+    #[test]
+    fn programs_that_share_a_name_are_told_apart() {
+        let mut apps = [
+            app(DeviceType::Source, "Discord", "Chromium"),
+            app(DeviceType::Source, "Discord", "WEBRTC VoiceEngine"),
+            app(DeviceType::Source, "slack", "Chromium"),
+        ];
+        for wanted in ["Discord", "Chromium"] {
+            let error = find(&apps, wanted, None, false).err().unwrap();
+            assert_eq!(error.code, "ambiguous-application");
+            assert!(error.message.contains("\"Discord/Chromium\" (plays)"));
+        }
+        let found = find(&apps, "discord/chromium", None, false).unwrap();
+        assert_eq!((&*found.process, &*found.name), ("Discord", "Chromium"));
+        // Only one of them has a route to take back.
+        apps[2].route = Some(Ulid::nil());
+        let found = find(&apps, "Chromium", None, true).unwrap();
+        assert_eq!(found.process, "slack");
     }
 
     #[test]

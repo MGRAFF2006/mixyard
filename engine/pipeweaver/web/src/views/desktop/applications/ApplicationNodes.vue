@@ -195,9 +195,9 @@ export default {
                    @input="e => volume_changed(e, node.node_id)"/></div>
 
           <div :style="{ width: `calc(${maxDeviceNameWidth} + 25px)` }" class="selector">
-            <!-- Mixyard does not move application streams yet; the daemon refuses it. -->
+            <!-- Mixyard moves applications, not single streams; the daemon refuses it. -->
             <div class="inner read-only"
-                 title="Moving applications is not available in this Mixyard version; choose a Mixyard device in your system's sound settings">
+                 title="Where this stream is now. Choose the channel for the whole application in the list.">
               <span v-if="this.get_target(node) === '-1'">Default</span>
               <span v-else>{{ this.get_application_target_name(node) }}</span>
             </div>
