@@ -43,6 +43,8 @@ only after you arm it, again after every restart.
 
 - **Independent mixes.** Up to 32 mixes. Every source has its own level and
   mute in each mix, so you can leave a call out of what the call hears.
+- **Mixes of mixes.** Balance your players once in a "Music" mix and send it
+  at one level into the headphones, the stream and the recording.
 - **Applications stay where you put them.** Choose once which channel an
   application plays into, or which mix a recorder or call app gets, and Mixyard
   sends it there every time it runs. You can take that back at any time.

@@ -160,6 +160,10 @@ first, because anything that listens to **Mixyard Chat Mic** hears this mix.
 If the meters stay flat, check the application's output first. The next part
 replaces this layout with a profile.
 
+To give several players one balance everywhere, click **New mix**, name it
+`Music`, add the players in its row, and click **+** in the **Music** column of
+each mix that should get it ([rules](cli.md#mixes-in-mixes)).
+
 ## 4. First run: mixes, a microphone and your headphones
 
 The short way is a command that asks for everything:

@@ -90,8 +90,8 @@ The engine renders every mix in stereo at the graph rate (notes
 `mix-rendered-stereo`, `mix-follows-graph-rate`), and media controls are not
 applied (`media-controls-not-applied`).
 
-`apply` removes the strips, mixes, sends and device attachments the profile
-does not name. While it works, nothing is heard that the profile does not
+`apply` removes the strips, mixes, sends (also those from mix to mix, see
+[below](#mixes-in-mixes)) and device attachments the profile does not name. While it works, nothing is heard that the profile does not
 route: an output that has to wait for its own mix stays muted; sends and
 outputs that get quieter, and devices that go, change before an output moves
 to a mix; new devices and whatever gets louder change after it. A profile can
@@ -106,7 +106,7 @@ routes, such as a card in the "Pro Audio" profile: unmute its strip). Filters, c
 input trim and application assignments are not part of a profile and stay
 as they are.
 
-Before it removes a strip or mix, `apply` saves the layout it found in the
+Before it removes a strip, a mix or a send from mix to mix, `apply` saves the layout it found in the
 engine, filters included, as `engine-layout-<unix time>.json` in a directory
 next to the profile store (`~/.local/share/mixyard/profiles-replaced`) and
 reports the path as `replacedLayoutSavedAs` (otherwise `null`). To go back to
@@ -162,7 +162,9 @@ A profile that routes a microphone or feeds a recording input needs
 - `devices[].state`: `active`, `needs-consent`, `disarmed`, `missing`,
   `unusable`, `not-attached` or `unknown`.
 - `warnings`: `peak-above-full-scale` (a mix's unmuted sends add up to more
-  than full scale), `mute-button-pressed`, `source-muted-from-desktop`,
+  than full scale, those of mixes in it included), `mute-button-pressed`,
+  `source-muted-from-desktop`, `call-in-its-own-mix` (a `call-return` source gets
+  into a mix that excludes its group, directly or through another mix),
   `media-keys` (an output's buttons do not work, and what to do).
 - `mediaKeys`: each output whose buttons Mixyard was asked to handle, with its
   `primary` application or null, the state of each device's `buttons`, the
@@ -170,6 +172,50 @@ A profile that routes a microphone or feeds a recording input needs
   `not-connected`, `no-buttons-found`, `ambiguous-buttons`, `other-keys`,
   `no-access`, `buttons-in-use`, `shared-device`, `no-session-bus` or
   `no-player`.
+
+## Mixes in mixes
+
+A mix can go into other mixes as a whole, at one level. In the web UI's
+**Mixes** tab the mixes are the columns after the sources, and with
+`mixyard-client`:
+
+```sh
+mixyard-client mix create Music
+mixyard-client mix add-send Spotify Music -6
+mixyard-client mix add-send VLC Music
+mixyard-client mix add-mix-send Music Headphones -3     # default 0 dB
+mixyard-client mix set-mix-send-gain Music Headphones -10
+mixyard-client mix set-mix-send-mute Music Headphones true
+mixyard-client mix remove-mix-send Music Headphones
+```
+
+- Levels multiply on the way: Spotify at −6 dB in Music and Music at −3 dB in
+  Headphones is Spotify at −9 dB in Headphones. No delay is added, however deep
+  the mixes are nested.
+- **In several ways means louder.** A source that is in Headphones itself and
+  through Music adds up there. The UI and `mixyard-client` say so.
+- **No loops.** A mix that already gets another one, directly or through
+  others, cannot go into it. A stored profile with a loop loads without the send
+  that closes it, with a note in the daemon's log.
+- **Mute buttons** silence a source in the mixes they cover, and so also in
+  what those mixes send on. Muted in Headphones, it is silent there whichever
+  way it comes.
+- **A call must not hear itself.** A mix brings all of its sources: if Headphones
+  has the caller and goes into the call's mix, the caller hears themselves. The
+  UI shows `via Headphones` in the caller's column, `mixyard-client` names the
+  sources that get in, and `mixyard status` warns (`call-in-its-own-mix`) if the
+  draft excludes the call there. Without a draft Mixyard cannot know which
+  source is a call.
+- Deleting a mix takes its sends with it, both ways. One that an output plays
+  cannot be deleted.
+- **`mixyard apply` removes sends from mix to mix.** A profile file cannot hold
+  them, and what it does not name must not be heard. `--dry-run` lists them
+  (`remove-mix-send`), `status` shows them as differences, and `apply` saves the
+  layout before it removes one (`replacedLayoutSavedAs`). `set`, `mute` and
+  `unmute` stop with `engine-differs` while there are any: if you use mixes in
+  mixes, make your changes in the UI or with `mixyard-client`.
+- An older Mixyard does not know these sends and drops them the next time it
+  saves the profile.
 
 ## Play and skip buttons per device
 
@@ -189,7 +235,7 @@ until you switch it on, stays on after a restart, and `off` takes it back.
   leaves only that application to the buttons, and only while it is heard there.
   A press does nothing for any other player.
 - A player is heard on an output when its channel has an unmuted send into the
-  output's mix, the output is armed and not muted, or when it plays into the
+  output's mix, itself or through another mix, the output is armed and not muted, or when it plays into the
   output's device directly. Mixyard never falls back to another player.
 - **A player pauses everywhere.** It has one pause, so one that is heard on
   two headsets stops on both. To silence one headset only, mute it.

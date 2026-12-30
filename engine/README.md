@@ -46,6 +46,10 @@ What differs from upstream at runtime:
   data inside the filter, not links. Profiles are version 2; an A/B profile
   migrates on first start and is kept as `<profile>.ab-backup`
   ([decision](../docs/foundation-decision.md#mix-matrix-one-engine-filter-for-all-mixes-2026-12-11)).
+  A mix can go into another mix. The matrix knows nothing of that: the daemon
+  gives it each source's gain in each mix, the sum over all ways of the product
+  of the levels on the way (`Profile::effective_gains`), so nesting adds no
+  delay. A muted or lowered mix send is a gain of 0, not a new matrix.
 - **Real-time callbacks:** no filter callback Mixyard creates (matrix, gain,
   volume, pass-through, meter, microphone bridge, RNNoise, bleep) allocates,
   takes a lock, waits or sends on a channel on PipeWire's data thread.
