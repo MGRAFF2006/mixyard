@@ -31,6 +31,11 @@ branch provides today.
   Nothing is moved before you choose, and `mixyard apps release` takes it back.
   A program that does not let itself be moved stays where it is, and Mixyard
   says so.
+- **Pause per device.** The play and skip buttons on a headset or speaker can
+  act on the players heard there instead of on whatever the desktop takes for
+  the current player, or on one application of your choice. Off until you
+  switch it on in the channel menu or with `mixyard media-keys`; `mixyard
+  status` says what is missing ([rules](docs/cli.md#play-and-skip-buttons-per-device)).
 - **Levels other programs cannot change.** A call app that turns its microphone
   up or down no longer changes the level of the mix; the UI and `mixyard
   status` say when one tried. `mixyard keep-level OUTPUT off` allows it.

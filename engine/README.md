@@ -112,6 +112,15 @@ What differs from upstream at runtime:
   program changes it (`keep_level`, on by default); the status counts the
   attempts. A mute from outside is accepted, since a keyboard's microphone key
   works that way.
+- **Media keys:** for an output with `media_keys` on (off by default), the
+  daemon takes the input device of the attached sound device for itself
+  (`EVIOCGRAB`) and asks the MPRIS players heard on that output to pause, play
+  or skip (`daemon/src/media`). The input device is found in sysfs by BlueZ's
+  name or address or by the USB device; no other is opened, and none while the
+  setting is off everywhere. A player is matched to its streams by its process
+  and those above and below it. Keys Mixyard does not handle are not forwarded:
+  that needs `/dev/uinput`, which users may not open. A device that has them is
+  left to the desktop ([rules](../docs/cli.md#play-and-skip-buttons-per-device)).
 - **Default selection:** Mixyard nodes have the lowest `priority.session`, so
   WirePlumber prefers any other sink or source. With no other device at all,
   WirePlumber may still fall back to a Mixyard node.

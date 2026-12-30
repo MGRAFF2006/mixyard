@@ -39,6 +39,7 @@ control API.
 | `apps route APPLICATION CHANNEL` | Sends an application to a virtual source (it plays into it) or gives it a virtual output (it records it), now and every time it runs |
 | `apps release APPLICATION [plays\|records]` | Takes that back: it uses the system's default device again |
 | `keep-level OUTPUT on\|off` | Whether a virtual output keeps its level when a program that records it changes its volume or balance (on by default) |
+| `media-keys OUTPUT off\|heard\|primary APPLICATION` | What the play and skip buttons on the output's headset or speaker act on: what the desktop decides (off, as at first), the players heard there, or one application ([below](#play-and-skip-buttons-per-device)) |
 | `stop` | Stops the daemon as SIGTERM does and waits until its process has ended: its devices are gone and a new daemon can start. (A daemon from before 2026-12-25 does not tell when it has ended: `stopped` is `null` then.) A daemon that ended without a clean stop gives `stop-failed` |
 
 `apply`, `status`, `set`, `mute` and `unmute` take `--store DIRECTORY` for the
@@ -161,7 +162,64 @@ A profile that routes a microphone or feeds a recording input needs
 - `devices[].state`: `active`, `needs-consent`, `disarmed`, `missing`,
   `unusable`, `not-attached` or `unknown`.
 - `warnings`: `peak-above-full-scale` (a mix's unmuted sends add up to more
-  than full scale), `mute-button-pressed`, `source-muted-from-desktop`.
+  than full scale), `mute-button-pressed`, `source-muted-from-desktop`,
+  `media-keys` (an output's buttons do not work, and what to do).
+- `mediaKeys`: each output whose buttons Mixyard was asked to handle, with its
+  `primary` application or null, the state of each device's `buttons`, the
+  `players` they act on now, and what is `missing`: `no-device`,
+  `not-connected`, `no-buttons-found`, `ambiguous-buttons`, `other-keys`,
+  `no-access`, `buttons-in-use`, `shared-device`, `no-session-bus` or
+  `no-player`.
+
+## Play and skip buttons per device
+
+With several headsets and speakers in use, the desktop sends a press on any of
+them to the one player it takes for the current one. `mixyard media-keys OUTPUT
+heard`, or the channel menu of an output with a device, makes the buttons of
+that output's device act on what is heard there. It is off for every output
+until you switch it on, stays on after a restart, and `off` takes it back.
+
+- **Play/pause** pauses every player that plays there. The next press resumes
+  exactly those; if there are none, the one that paused there last.
+- **Pause and stop** only ever pause. Headsets send them when you take them
+  off, so they never start anything. **Play** counts as play/pause, as many
+  headsets send nothing else.
+- **Next and previous** go to one player: the one that plays, or played last.
+- `media-keys OUTPUT primary APPLICATION` (its name, or `PROCESS/NAME`)
+  leaves only that application to the buttons, and only while it is heard there.
+  A press does nothing for any other player.
+- A player is heard on an output when its channel has an unmuted send into the
+  output's mix, the output is armed and not muted, or when it plays into the
+  output's device directly. Mixyard never falls back to another player.
+- **A player pauses everywhere.** It has one pause, so one that is heard on
+  two headsets stops on both. To silence one headset only, mute it.
+
+A player must offer the desktop's media controls (MPRIS), as browsers and most
+music players do. Mixyard knows where a paused one belongs once it has played
+while the setting was on. A program in a sandbox that hides its process
+(Flatpak) may not be matched to its sound: `mixyard status` then says that it
+cannot tell where it plays.
+
+**Which buttons.** For a Bluetooth device, the remote control BlueZ makes under
+the device's own name; for a USB device, the input device on the same USB
+device. Two connected headsets of the same name cannot be told apart, and are
+left alone. While the setting is on and the device is attached, Mixyard has
+the buttons for itself, or the desktop would act on the same press. It gives
+them back at once when you switch it off, detach the device or stop Mixyard,
+and while the audio engine is down.
+
+**Volume and other keys on the same input device** would stop working, so
+Mixyard does not take a USB device that has them (many USB headsets), and
+`status` says `other-keys`. BlueZ lists volume keys for every Bluetooth device,
+whether it has them or not. Mixyard takes those devices, and gives one back
+until it connects again as soon as it sends such a key; that one press is
+lost. Most Bluetooth headsets change their volume another way, which keeps
+working.
+
+**Access.** Reading input devices needs the group `input` on most systems
+(`sudo usermod -aG input $USER`, then log in again). It lets every program of
+yours read the keyboard, so weigh it; without it everything else in Mixyard
+works.
 
 ### Exit codes
 

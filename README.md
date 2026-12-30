@@ -46,6 +46,8 @@ only after you arm it, again after every restart.
 - **Applications stay where you put them.** Choose once which channel an
   application plays into, or which mix a recorder or call app gets, and Mixyard
   sends it there every time it runs. You can take that back at any time.
+- **Pause per device.** The play button on a headset pauses what is heard on
+  that headset, and nothing else, once you switch that on for it.
 - **Your levels are yours.** A call app that turns "its microphone" down cannot
   change the level of your mix.
 - **Live effects.** Gate, equalizer, compressor, limiter, delay and more on any
