@@ -6,10 +6,14 @@ red microphone while all microphones are muted, and a button that starts or
 stops Mixyard. It needs `qt6-websockets`. It talks to Mixyard's local API and
 starts nothing by itself. A right click opens the mixer.
 
+From this directory:
+
 ```sh
-cp -r mixyard ~/.config/DankMaterialShell/plugins/
+mkdir -p ~/.config/dms/plugins
+cp -r mixyard ~/.config/dms/plugins/
 ```
 
 Then enable **Mixyard** in the shell's settings under Plugins and add it to the
-bar. Every other desktop has the same mutes and effects switches in the menu
+bar. If Mixyard uses another port than 6498, set `MIXYARD_PORT` to it in the session
+too. Every other desktop has the same mutes and effects switches in the menu
 of Mixyard's tray icon.

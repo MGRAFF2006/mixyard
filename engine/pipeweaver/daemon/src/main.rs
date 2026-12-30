@@ -225,6 +225,7 @@ async fn main() -> Result<()> {
         shutdown.clone(),
         manager_send.clone(),
         broadcast_tx.subscribe(),
+        manager_alive_rx.clone(),
     ));
 
     // Wait for a Shutdown Trigger

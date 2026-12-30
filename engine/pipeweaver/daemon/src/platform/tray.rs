@@ -13,17 +13,18 @@ use ksni::menu::{CheckmarkItem, StandardItem};
 use ksni::{Category, Icon, MenuItem, Status, ToolTip, Tray, TrayMethods};
 use log::{debug, warn};
 use pipeweaver_ipc::commands::{APICommand, DaemonCommand, DaemonRequest, DaemonStatus};
-use pipeweaver_profile::{DeviceDescription, Filter, MuteStates};
-use pipeweaver_shared::{FilterState, FilterValue, MuteState, MuteTarget};
+
+use pipeweaver_profile::{ButtonMute, DeviceDescription, Filter};
+use pipeweaver_shared::{FilterState, FilterValue, MuteState};
 use std::sync::LazyLock;
 use std::time::Duration;
 use tokio::sync::mpsc::Sender;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 use ulid::Ulid;
 
 enum TrayMessages {
     Activate,
-    Run(APICommand),
+    Run(Vec<APICommand>),
     Quit,
 }
 
@@ -31,12 +32,15 @@ enum TrayMessages {
 const REFRESH_AFTER: Duration = Duration::from_millis(200);
 
 /// Mixyard: a channel as the menu shows it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 struct Channel {
-    id: Ulid,
     name: String,
     output: bool,
     muted: bool,
+    /// A source that its mute buttons silence in some mixes only.
+    partly: bool,
+    /// What mutes or unmutes it.
+    switch: Vec<APICommand>,
     /// The effects' filter, and whether they are on.
     effects: Option<(Ulid, bool)>,
 }
@@ -54,27 +58,43 @@ fn effects(filters: &[Filter], status: &DaemonStatus) -> Option<(Ulid, bool)> {
 
 fn channels(status: &DaemonStatus) -> Vec<Channel> {
     let devices = &status.audio.profile.devices;
-    let source = |device: &DeviceDescription, mutes: &MuteStates, filters: &[Filter]| Channel {
-        id: device.id,
-        name: device.name.clone(),
-        output: false,
-        muted: mutes.mute_state.contains(&MuteTarget::TargetA),
-        effects: effects(filters, status),
+    let profile = &status.audio.profile;
+    let source = |device: &DeviceDescription, filters: &[Filter]| {
+        let mute = profile.button_mute(device.id);
+        let (buttons, press) = profile.mute_switch(device.id);
+        let command = |button| match press {
+            true => APICommand::AddSourceMuteTarget(device.id, button),
+            false => APICommand::DelSourceMuteTarget(device.id, button),
+        };
+        Channel {
+            name: device.name.clone(),
+            output: false,
+            muted: mute == ButtonMute::EveryMix,
+            partly: mute == ButtonMute::SomeMixes,
+            switch: buttons.into_iter().map(command).collect(),
+            effects: effects(filters, status),
+        }
     };
-    let target = |device: &DeviceDescription, mute: MuteState, filters: &[Filter]| Channel {
-        id: device.id,
-        name: device.name.clone(),
-        output: true,
-        muted: mute == MuteState::Muted,
-        effects: effects(filters, status),
+    let target = |device: &DeviceDescription, mute: MuteState, filters: &[Filter]| {
+        let muted = mute == MuteState::Muted;
+        let next = if muted {
+            MuteState::Unmuted
+        } else {
+            MuteState::Muted
+        };
+        Channel {
+            name: device.name.clone(),
+            output: true,
+            muted,
+            partly: false,
+            switch: vec![APICommand::SetTargetMuteState(device.id, next)],
+            effects: effects(filters, status),
+        }
     };
     let (sources, targets) = (&devices.sources, &devices.targets);
     (sources.physical_devices.iter())
-        .map(|d| source(&d.description, &d.mute_states, &d.filters))
-        .chain(
-            (sources.virtual_devices.iter())
-                .map(|d| source(&d.description, &d.mute_states, &d.filters)),
-        )
+        .map(|d| source(&d.description, &d.filters))
+        .chain((sources.virtual_devices.iter()).map(|d| source(&d.description, &d.filters)))
         .chain(
             (targets.physical_devices.iter())
                 .map(|d| target(&d.description, d.mute_state, &d.filters)),
@@ -90,11 +110,16 @@ pub async fn spawn_tray(
     mut shutdown: Stop,
     sender: Messenger,
     mut changes: broadcast::Receiver<PatchEvent>,
+    mut alive: watch::Receiver<bool>,
 ) -> Result<()> {
     debug!("Spawning Tray");
 
     let (icon_tx, mut icon_rx) = mpsc::channel(20);
-    let icon = TrayIcon::new(icon_tx);
+    // Requests wait for the daemon, which may wait for PipeWire: the menu, and "Stop" in it, may
+    // not. They run one after the other.
+    let (request_tx, request_rx) = mpsc::channel(20);
+    tokio::spawn(run_requests(request_rx, sender, alive.clone()));
+    let icon = TrayIcon::new(icon_tx, shown_channels(&mut alive));
     let handle = icon
         .disable_dbus_name(ashpd::is_sandboxed())
         .assume_sni_available(true)
@@ -107,12 +132,12 @@ pub async fn spawn_tray(
                 match msg {
                     TrayMessages::Activate => {
                         debug!("Activate Triggered");
-                        let message = DaemonRequest::Daemon(DaemonCommand::OpenInterface);
-                        handle_packet(message, &sender).await?;
+                        let open = DaemonRequest::Daemon(DaemonCommand::OpenInterface);
+                        let _ = request_tx.try_send(open);
                     },
-                    TrayMessages::Run(command) => {
-                        if let Err(e) = handle_packet(DaemonRequest::Pipewire(command), &sender).await {
-                            warn!("A change from the tray menu failed: {e}");
+                    TrayMessages::Run(commands) => {
+                        for command in commands {
+                            let _ = request_tx.try_send(DaemonRequest::Pipewire(command));
                         }
                     }
                     TrayMessages::Quit => {
@@ -126,7 +151,12 @@ pub async fn spawn_tray(
             Some(_) = next_event(&mut changes) => {
                 tokio::time::sleep(REFRESH_AFTER).await;
                 changes = changes.resubscribe();
-                let channels = channels(&last_status());
+                let channels = shown_channels(&mut alive);
+                handle.update(|tray| tray.channels = channels).await;
+            }
+            // The first status of an engine that started is no change.
+            Ok(()) = alive.changed() => {
+                let channels = shown_channels(&mut alive);
                 handle.update(|tray| tray.channels = channels).await;
             }
             () = shutdown.recv() => {
@@ -145,26 +175,49 @@ pub async fn spawn_tray(
     Ok(())
 }
 
+/// The channels, or none while there is no engine that could change them.
+fn shown_channels(alive: &mut watch::Receiver<bool>) -> Vec<Channel> {
+    match *alive.borrow_and_update() {
+        true => channels(&last_status()),
+        false => vec![],
+    }
+}
+
+/// Run the menu's requests. One for the engine is dropped while there is none, as the web UI's
+/// are: a microphone must not be unmuted whenever it comes back.
+async fn run_requests(
+    mut requests: mpsc::Receiver<DaemonRequest>,
+    sender: Messenger,
+    alive: watch::Receiver<bool>,
+) {
+    while let Some(request) = requests.recv().await {
+        if matches!(request, DaemonRequest::Pipewire(_)) && !*alive.borrow() {
+            warn!("A change from the tray menu was dropped: the audio engine does not run");
+            continue;
+        }
+        if let Err(e) = handle_packet(request, &sender).await {
+            warn!("A request from the tray menu failed: {e}");
+        }
+    }
+}
+
 struct TrayIcon {
     tx: Sender<TrayMessages>,
     channels: Vec<Channel>,
 }
 
 impl TrayIcon {
-    fn new(tx: Sender<TrayMessages>) -> Self {
-        Self {
-            tx,
-            channels: channels(&last_status()),
-        }
+    fn new(tx: Sender<TrayMessages>, channels: Vec<Channel>) -> Self {
+        Self { tx, channels }
     }
 
     /// A line of the menu that is on or off.
-    fn switch(label: String, on: bool, command: APICommand) -> MenuItem<Self> {
+    fn switch(label: String, on: bool, commands: Vec<APICommand>) -> MenuItem<Self> {
         CheckmarkItem {
             label,
             checked: on,
             activate: Box::new(move |this: &mut TrayIcon| {
-                let _ = this.tx.try_send(TrayMessages::Run(command.clone()));
+                let _ = this.tx.try_send(TrayMessages::Run(commands.clone()));
             }),
             ..Default::default()
         }
@@ -172,14 +225,16 @@ impl TrayIcon {
     }
 
     fn mute(channel: &Channel) -> MenuItem<Self> {
-        let (id, muted) = (channel.id, channel.muted);
-        let command = match (channel.output, muted) {
-            (true, true) => APICommand::SetTargetMuteState(id, MuteState::Unmuted),
-            (true, false) => APICommand::SetTargetMuteState(id, MuteState::Muted),
-            (false, true) => APICommand::DelSourceMuteTarget(id, MuteTarget::TargetA),
-            (false, false) => APICommand::AddSourceMuteTarget(id, MuteTarget::TargetA),
+        let name = label(&channel.name);
+        let releases = |c: &APICommand| matches!(c, APICommand::DelSourceMuteTarget(..));
+        let text = match channel.partly {
+            false => format!("Mute {name}"),
+            true if channel.switch.iter().any(releases) => {
+                format!("Unmute {name} (muted in some mixes)")
+            }
+            true => format!("Mute {name} (muted in some mixes)"),
         };
-        Self::switch(format!("Mute {}", label(&channel.name)), muted, command)
+        Self::switch(text, channel.muted, channel.switch.clone())
     }
 }
 
@@ -258,7 +313,11 @@ impl Tray for TrayIcon {
                 menu.push(Self::switch(
                     format!("Effects on {}", label(&channel.name)),
                     on,
-                    APICommand::SetFilterValue(filter, enabled, FilterValue::Bool(!on)),
+                    vec![APICommand::SetFilterValue(
+                        filter,
+                        enabled,
+                        FilterValue::Bool(!on),
+                    )],
                 ));
             }
         }
@@ -303,7 +362,7 @@ mod tests {
             sources,
             status.audio.profile.devices.sources.virtual_devices.len()
         );
-        assert!(found.iter().any(|c| c.id == output && c.output && c.muted));
+        assert!(found.iter().any(|c| c.output && c.muted));
 
         let (tx, mut rx) = mpsc::channel(4);
         let mut tray = TrayIcon {
@@ -320,7 +379,8 @@ mod tests {
         (item.activate)(&mut tray);
         assert!(matches!(
             rx.try_recv(),
-            Ok(TrayMessages::Run(APICommand::SetTargetMuteState(id, MuteState::Unmuted))) if id == output
+            Ok(TrayMessages::Run(commands))
+                if matches!(commands[..], [APICommand::SetTargetMuteState(id, MuteState::Unmuted)] if id == output)
         ));
         assert_eq!(label("my_mic"), "my__mic");
     }

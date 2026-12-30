@@ -562,24 +562,29 @@ impl PrimaryWorker {
 
         let serial = self.last_status.as_ref().map_or(0, |s| s.serial);
         status.serial = serial + 1;
+        let mut news = None;
         if self.patch_broadcast.receiver_count() > 0 && !initial {
             let previous = serde_json::to_value(&self.last_status).unwrap();
             let new = serde_json::to_value(&status).unwrap();
 
             let patch = diff(&previous, &new);
             if patch.len() > 1 {
-                // Something has changed in our config, broadcast it to listeners
-                let _ = self.patch_broadcast.send(PatchEvent { data: patch });
+                news = Some(PatchEvent { data: patch });
             } else {
                 // Mixyard: the serial alone.
                 status.serial = serial;
             }
         }
 
+        // Mixyard: before the news, whose receivers may read it.
         LAST_STATUS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone_from(&status);
+        if let Some(news) = news {
+            // Something has changed in our config, broadcast it to listeners
+            let _ = self.patch_broadcast.send(news);
+        }
         self.last_status = Some(status);
         true
     }
