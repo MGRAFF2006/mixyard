@@ -1,0 +1,13 @@
+{
+  "id": "mixyard",
+  "name": "Mixyard",
+  "description": "Levels, mutes and effects of Mixyard's channels in the bar",
+  "version": "0.1.0",
+  "author": "The Mixyard contributors",
+  "type": "widget",
+  "capabilities": ["dankbar-widget", "audio"],
+  "component": "./Mixyard.qml",
+  "icon": "graphic_eq",
+  "requires_dms": ">=2.1.0",
+  "permissions": ["process", "network"]
+}
