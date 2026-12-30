@@ -606,6 +606,14 @@ def cmd_steady(args):
     k = 2 * math.cos(2 * math.pi * args.freq / rate)
     jumps, worst, longest = [], 0.0, 0
     block = rate // 100
+    turn = 2 * math.pi * args.freq / rate
+    wave = [(math.cos(turn * i), math.sin(turn * i)) for i in range(block)]
+
+    def level(part):
+        """The tone's own amplitude in a block, whatever else is in it."""
+        return 2 / block * math.hypot(sum(v * w[0] for v, w in zip(part, wave)),
+                                      sum(v * w[1] for v, w in zip(part, wave)))
+
     for c in range(ch):
         x = samp[start * ch + c::ch]
         last = -rate
@@ -618,11 +626,12 @@ def cmd_steady(args):
                     jumps.append({"channel": c, "s": round((start + i) / rate, 3)})
                 last = i
                 wrong.add(i // block)
-        # How long it is not the tone at a stretch, in blocks of 10 ms: silence has no jumps inside.
+        # How long it is not the tone at a stretch, in blocks of 10 ms: silence, or a constant, has no
+        # jumps inside. Only asked if there is a jump to excuse.
         stretch = 0
-        for b in range(len(x) // block):
-            low = max(abs(v) for v in x[b * block:(b + 1) * block]) < 0.9 * args.amplitude
-            stretch = stretch + 1 if low or b in wrong else 0
+        for b in range(len(x) // block if args.stalls and wrong else 0):
+            good = b not in wrong and abs(level(x[b * block:(b + 1) * block]) / args.amplitude - 1) <= 0.1
+            stretch = 0 if good else stretch + 1
             longest = max(longest, stretch)
     # The quietest channel's: silence has no jumps either.
     peak = min(max((abs(v) for v in samp[start * ch + c::ch]), default=0.0) for c in range(ch))

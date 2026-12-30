@@ -575,6 +575,7 @@ c_excuses() {
   c_excused "" False "nor does none"
   c_excused "$stall" False "nor any, if the tone is too quiet" "$(python3 -c "print($AMP * 1.5)")"
   c_excused "$stall" False "or stays silent" "$AMP" --value 0 --frame $((2 * RATE)) --frames $((2 * RATE))
+  c_excused "$stall" False "or is a constant from then on" "$AMP" --value "$AMP" --frame $((2 * RATE)) --frames $((3 * RATE))
   c_excused "$stall" False "or stays spoilt" "$AMP" --add-tone "3100=$AMP" --frame $((2 * RATE)) --frames $((2 * RATE))
 }
 
