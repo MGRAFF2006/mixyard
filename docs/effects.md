@@ -73,6 +73,9 @@ With the effects off, or on with every stage off, the output is a bit-exact
 copy of the input, without added latency. The limiter's look-ahead and the
 delay you set are the only latency the effects ever add.
 
+A source is muted after its effects. With a delay on it, unmuting lets out what
+was said during the last delay time.
+
 ## Limits
 
 - Adding the first effects to a source, or removing them, takes the source out

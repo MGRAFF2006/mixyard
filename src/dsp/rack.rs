@@ -244,10 +244,10 @@ pub static PRESETS: [Preset; 6] = [
             (id::EQ_3_Q, 0.8),
             (id::EQ_HIGH_GAIN, 1.0),
             (id::COMP_ON, 1.0),
-            (id::COMP_THRESHOLD, -26.0),
+            (id::COMP_THRESHOLD, -21.0),
             (id::COMP_ATTACK, 8.0),
             (id::COMP_RELEASE, 120.0),
-            (id::COMP_MAKEUP, 6.0),
+            (id::COMP_MAKEUP, 5.0),
             (id::LIMITER_ON, 1.0),
             (id::LIMITER_CEILING, -3.0),
         ],
@@ -298,10 +298,10 @@ pub static PRESETS: [Preset; 6] = [
             (id::EQ_HIGH_FREQ, 10000.0),
             (id::EQ_HIGH_GAIN, 2.0),
             (id::COMP_ON, 1.0),
-            (id::COMP_THRESHOLD, -28.0),
-            (id::COMP_RATIO, 4.0),
+            (id::COMP_THRESHOLD, -21.0),
+            (id::COMP_RATIO, 3.5),
             (id::COMP_KNEE, 8.0),
-            (id::COMP_MAKEUP, 9.0),
+            (id::COMP_MAKEUP, 6.0),
             (id::LIMITER_ON, 1.0),
         ],
     },
@@ -1433,7 +1433,10 @@ impl Rack {
             // what the ceiling has come down since, the whole sound comes down:
             // that holds it, and unlike cutting off peaks it makes no edge.
             let gain = gain * (ceiling / limiter.ceilings[oldest]).min(1.0);
-            self.levels.limiter_gain_loss = self.levels.limiter_gain_loss.max(1.0 - gain);
+            // What leaves right after a reset is no sound yet.
+            if limiter.frame > limiter.latency() as u64 {
+                self.levels.limiter_gain_loss = self.levels.limiter_gain_loss.max(1.0 - gain);
+            }
             for (index, channel) in block.iter_mut().enumerate().take(channels) {
                 channel[frame] = limiter.line[oldest][index] * gain;
             }

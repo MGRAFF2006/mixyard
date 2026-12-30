@@ -226,6 +226,10 @@ impl SessionGrants for PipewireManager {
             users.retain(|user| *user != node_id);
         }
         self.reconcile_device_mute(node_id, before);
+        if self.physical_source.get(&strip).is_none_or(Vec::is_empty) {
+            // Nor does its effects' delay go on repeating what the microphone heard.
+            self.effects_flush(strip);
+        }
 
         let used = self
             .physical_source
@@ -390,6 +394,10 @@ impl SessionGrants for PipewireManager {
                 "More than one output is named {:?}, so the wrong one could play",
                 node.name.as_deref().unwrap_or_default()
             );
+        }
+        if self.playback_allowed(node_id) {
+            // It plays already (a link that fails takes the arming back).
+            return Ok(());
         }
         self.grants.give(Grant::Playback, &node)?;
         info!("Output armed: {:?}", node.name);
