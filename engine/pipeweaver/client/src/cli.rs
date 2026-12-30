@@ -159,7 +159,7 @@ pub enum MixCommands {
     Create { name: String },
     /// Rename a mix (mix name or ID)
     Rename { mix: String, name: String },
-    /// Delete a mix; refused while a target plays it
+    /// Delete a mix, with its sends into and from other mixes; refused while a target plays it
     Delete { mix: String },
     /// Send a source into a mix
     AddSend {
@@ -182,6 +182,30 @@ pub enum MixCommands {
     SetSendMute {
         source: String,
         mix: String,
+        #[arg(value_parser, action = ArgAction::Set)]
+        muted: bool,
+    },
+    /// Send a whole mix into another mix; refused if a mix would feed itself
+    AddMixSend {
+        from: String,
+        into: String,
+        /// Send gain in dB (-90 to +12)
+        #[arg(default_value_t = 0.0, allow_negative_numbers = true)]
+        gain_db: f32,
+    },
+    /// Take a mix out of another mix
+    RemoveMixSend { from: String, into: String },
+    /// Set the level of a mix in another mix in dB (-90 to +12)
+    SetMixSendGain {
+        from: String,
+        into: String,
+        #[arg(allow_negative_numbers = true)]
+        gain_db: f32,
+    },
+    /// Mute or unmute a mix in another mix
+    SetMixSendMute {
+        from: String,
+        into: String,
         #[arg(value_parser, action = ArgAction::Set)]
         muted: bool,
     },

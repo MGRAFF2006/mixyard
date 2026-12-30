@@ -19,5 +19,6 @@ ulid = { workspace = true }
 
 pipeweaver-shared = { package = "mixyard-engine-shared", path = "../shared", features = ["clap", "strum"] }
 pipeweaver-ipc = { package = "mixyard-engine-ipc", path = "../ipc" }
+pipeweaver-profile = { package = "mixyard-engine-profile", path = "../profile" }
 
 [build-dependencies]

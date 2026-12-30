@@ -38,6 +38,8 @@ pub struct Desired {
     /// Mix names, in Config order.
     pub mixes: Vec<String>,
     pub sends: Vec<DesiredSend>,
+    /// The sources each mix must not have (call returns it excludes), by (source, mix).
+    pub excluded: Vec<(String, String)>,
     pub targets: Vec<DesiredTarget>,
     /// What the engine does not do as the Config says.
     pub notes: Vec<Note>,
@@ -282,6 +284,17 @@ pub fn desired(config: &Config) -> Result<Desired, MappingError> {
         })
         .collect();
 
+    let excluded = (config.sources.iter())
+        .filter_map(|source| match &source.selector {
+            Selector::CallReturn { group, .. } => Some((source, group)),
+            _ => None,
+        })
+        .flat_map(|(source, group)| {
+            let mixes = (config.mixes.iter()).filter(|m| m.exclude_groups.contains(group));
+            mixes.map(|mix| (source.id.clone(), mix.id.clone()))
+        })
+        .collect();
+
     let mut targets = Vec::new();
     for output in &config.outputs {
         claim("output", &output.id)?;
@@ -323,6 +336,7 @@ pub fn desired(config: &Config) -> Result<Desired, MappingError> {
         sources,
         mixes,
         sends,
+        excluded,
         targets,
         notes,
     })
@@ -545,6 +559,21 @@ mod tests {
         assert_eq!(
             desired(&config(value)).unwrap_err().code,
             "unsupported-by-engine"
+        );
+    }
+
+    #[test]
+    fn a_call_stays_out_of_the_mixes_that_exclude_it() {
+        let mut value = base();
+        value["sources"].as_array_mut().unwrap().push(json!({
+            "id": "caller",
+            "selector": {"kind": "call-return", "applicationId": "app:call", "group": "work"}
+        }));
+        assert!(desired(&config(value.clone())).unwrap().excluded.is_empty());
+        value["mixes"][0]["excludeGroups"] = json!(["work"]);
+        assert_eq!(
+            desired(&config(value)).unwrap().excluded,
+            [("caller".to_string(), "stream".to_string())]
         );
     }
 }
