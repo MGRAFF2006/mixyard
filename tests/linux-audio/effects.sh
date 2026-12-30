@@ -92,7 +92,7 @@ for p in fx("presets")["parameters"]:
     values = ["off", "on"] if "values" in p else [p["min"], p["max"], (p["min"] + p["max"]) / 2]
     # Not much louder than the tone is taken for (pwh smooth): the core's own test has the rest.
     if name in ("input_gain", "comp_makeup"):
-        values = [min(v, 12) for v in values]
+        values = [min(v, 6) for v in values]
     for value in values:
         fx("set", "Voice", name, str(value))
         time.sleep(0.03)

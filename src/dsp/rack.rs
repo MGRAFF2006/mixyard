@@ -25,6 +25,7 @@ const MAX_RATE: f64 = 384_000.0;
 const MAX_SAMPLE: f64 = 1e6;
 /// Time constant of a parameter's glide to its new value.
 const GLIDE_MS: f64 = 12.0;
+const CEILING_GLIDE_MS: f64 = 40.0;
 /// How long a stage or the rack takes to fade in or out.
 const FADE_MS: f64 = 20.0;
 /// How long the delay takes to fade from one delay time to the next.
@@ -672,6 +673,8 @@ struct Limiter {
     size: usize,
     /// The sound, delayed by the look-ahead.
     line: Box<[[f64; MAX_CHANNELS]]>,
+    /// The ceiling as it was when each of those frames came in.
+    ceilings: Box<[f64]>,
     /// (frame, gain) candidates for the lowest gain in the window, rising.
     window: Box<[(u64, f64)]>,
     first: usize,
@@ -691,6 +694,7 @@ impl Limiter {
         let mut limiter = Self {
             size: Self::frames(rate),
             line: vec![[0.0; MAX_CHANNELS]; frames].into(),
+            ceilings: vec![1.0; frames].into(),
             window: vec![(0, 1.0); frames].into(),
             first: 0,
             len: 0,
@@ -869,6 +873,7 @@ pub struct Rack {
 
     limiter_fade: Fade,
     limiter: Limiter,
+    /// In dB. Slower than the rest: a loud sound follows it all the way.
     ceiling: Glide,
 
     levels: LinearLevels,
@@ -991,7 +996,7 @@ impl Rack {
             delay_feedback: Glide::new(values.at(id::DELAY_FEEDBACK) / 100.0),
             limiter_fade: fade(id::LIMITER_ON),
             limiter: Limiter::new(rate),
-            ceiling: Glide::new(db_to_linear(values.at(id::LIMITER_CEILING))),
+            ceiling: Glide::new(values.at(id::LIMITER_CEILING)),
             levels: LinearLevels::default(),
         }
     }
@@ -1078,7 +1083,7 @@ impl Rack {
         self.low_cut_freq.target = values.at(id::LOWCUT_FREQ).ln();
         self.delay_mix.target = values.at(id::DELAY_MIX) / 100.0;
         self.delay_feedback.target = values.at(id::DELAY_FEEDBACK) / 100.0;
-        self.ceiling.target = db_to_linear(values.at(id::LIMITER_CEILING));
+        self.ceiling.target = values.at(id::LIMITER_CEILING);
         let curves = (gate_targets(&values).into_iter())
             .chain(eq_targets(&values).into_iter().flatten())
             .chain(comp_targets(&values))
@@ -1207,9 +1212,12 @@ impl Rack {
         } else {
             self.keep.powf(frames as f64 / CHUNK as f64)
         };
+        let ceiling = self.ceiling;
         for glide in self.glides() {
             glide.step(keep);
         }
+        self.ceiling = ceiling;
+        self.ceiling.step(keep.powf(GLIDE_MS / CEILING_GLIDE_MS));
         for frame in 0..frames {
             let gain = self.input_gain.at(frame, frames);
             for channel in block.iter_mut().take(channels) {
@@ -1406,26 +1414,25 @@ impl Rack {
         let keep = decay(self.values.at(id::LIMITER_RELEASE), self.rate);
         let limiter = &mut self.limiter;
         let size = limiter.size;
+        let mut ceiling = db_to_linear(self.ceiling.to);
         for frame in 0..frames {
-            let ceiling = self.ceiling.at(frame, frames);
+            if self.ceiling.moves() {
+                ceiling = db_to_linear(self.ceiling.at(frame, frames));
+            }
             let peak = peak(block, frame, channels);
             let wanted = if peak > ceiling { ceiling / peak } else { 1.0 };
             let slot = (limiter.frame % size as u64) as usize;
             for (index, channel) in block.iter().enumerate().take(channels) {
                 limiter.line[slot][index] = channel[frame];
             }
+            limiter.ceilings[slot] = ceiling;
             let gain = limiter.gain(wanted, keep);
             let oldest = (slot + 1) % size;
             limiter.frame += 1;
-            // The gain fits the ceiling as it was when this frame came in. One
-            // that has come down since holds, too.
-            let leaving = (limiter.line[oldest].iter().take(channels))
-                .fold(0.0f64, |peak, sample| peak.max(sample.abs()));
-            let gain = if leaving * gain > ceiling {
-                ceiling / leaving
-            } else {
-                gain
-            };
+            // The gain fits the ceiling as it was when this frame came in. By
+            // what the ceiling has come down since, the whole sound comes down:
+            // that holds it, and unlike cutting off peaks it makes no edge.
+            let gain = gain * (ceiling / limiter.ceilings[oldest]).min(1.0);
             self.levels.limiter_gain_loss = self.levels.limiter_gain_loss.max(1.0 - gain);
             for (index, channel) in block.iter_mut().enumerate().take(channels) {
                 channel[frame] = limiter.line[oldest][index] * gain;

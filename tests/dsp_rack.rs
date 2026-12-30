@@ -534,12 +534,9 @@ fn a_falling_ceiling_holds_for_every_frame() {
         (id::LIMITER_ON, 1.0),
         (id::LIMITER_CEILING, -24.0),
     ]));
-    // The ceiling covers 1 - 1/e of its way in 12 ms.
-    let bound = |ms: f64| {
-        let end = 10f64.powf(-24.0 / 20.0);
-        end + (1.0 - end) * (-ms / 12.0).exp()
-    };
-    for frame in 1..4800 {
+    // The ceiling covers 1 - 1/e of its way, in dB, in 40 ms.
+    let bound = |ms: f64| 10f64.powf(-24.0 * (1.0 - (-ms / 40.0).exp()) / 20.0);
+    for frame in 1..14_400 {
         rack.process(&[&one, &one], &mut [&mut l, &mut r]);
         let ms = f64::from(frame) * 1000.0 / f64::from(RATE);
         assert!(
@@ -655,6 +652,25 @@ fn off_for_exactly_the_fade_is_off() {
             "{rate}"
         );
     }
+}
+
+#[test]
+fn a_ceiling_that_moves_down_and_up_makes_no_click() {
+    let f = 200.0;
+    let mut worst: f64 = 0.0;
+    // Turned back while still on its way down, at any point of the wave.
+    for turn in (0..60).map(|n| 900 + n * 37) {
+        let ceiling = |db| values(&[(id::LIMITER_ON, 1.0), (id::LIMITER_CEILING, db)]);
+        let mut rack = Rack::new(RATE, ceiling(-1.0));
+        let input = sine(f, 0.12, 14_400);
+        let mut out = run(&mut rack, &input[..4800])[0].clone();
+        rack.set(ceiling(-24.0));
+        out.extend_from_slice(&run(&mut rack, &input[4800..4800 + turn])[0]);
+        rack.set(ceiling(0.0));
+        out.extend_from_slice(&run(&mut rack, &input[4800 + turn..])[0]);
+        worst = worst.max(roughness(&out[2400..], f));
+    }
+    assert!(worst < 5.0, "{worst}");
 }
 
 #[test]
