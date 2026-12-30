@@ -2,6 +2,7 @@ pub(crate) mod application;
 pub(crate) mod audio_filters;
 pub(crate) mod defaults;
 pub(crate) mod filters;
+pub(crate) mod known;
 pub(crate) mod links;
 pub(crate) mod load_profile;
 pub(crate) mod matrix;

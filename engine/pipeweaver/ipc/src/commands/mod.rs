@@ -127,6 +127,13 @@ pub enum APICommand {
     SetMicConsent(u32, Ulid, bool),
     /// Mixyard: arm or disarm a real output, like `SetMicConsent`.
     SetOutputArmed(u32, Ulid, bool),
+    /// Mixyard: attach and allow these known devices again, and change nothing else. Each by its
+    /// direction, its name, and the `listing` that `known_devices` showed for it.
+    ResumeDevices(Vec<(DeviceType, String, Ulid)>),
+    /// Mixyard: whether a known device is attached and allowed without asking at every start.
+    SetAllowedAtStart(DeviceType, String, bool),
+    /// Mixyard: forget a known device that is not in use: for one strip, or altogether.
+    ForgetDevice(DeviceType, String, Option<Ulid>),
 
     // Used for Application Routing
     SetApplicationRoute(AppDefinition, Ulid),
@@ -257,6 +264,10 @@ pub struct AudioConfiguration {
     /// Mixyard: for each physical source, physical target and virtual target strip, the state of
     /// each attached device, in the order of its `attached_devices`.
     pub attachments: HashMap<Ulid, Vec<AttachmentState>>,
+    /// Mixyard: the real devices the user allowed, in use now or not. After a start those that are
+    /// not in use wait for `ResumeDevices`, or come back by themselves (`at_start`).
+    #[serde(default)]
+    pub known_devices: Vec<KnownDeviceStatus>,
     /// Mixyard: links other programs made to Mixyard's nodes (see the engine README).
     pub foreign_links: ForeignLinkReport,
     /// Mixyard: how often another program changed the level of a virtual target that keeps its
@@ -285,6 +296,48 @@ pub enum AttachmentState {
     /// No device with this node name is present.
     Missing,
     /// The device is present but PipeWire cannot use it (for example, no usable ports).
+    Unusable,
+}
+
+/// Mixyard: a real device the user allowed (`Profile::known_devices`), as it is now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KnownDeviceStatus {
+    pub direction: DeviceType,
+    pub name: String,
+    pub description: Option<String>,
+    /// The strips it belongs to, whether attached now or not.
+    pub strips: Vec<Ulid>,
+    pub state: KnownDeviceState,
+    /// The `id` of the one device with this name now, for `ResumeDevices`.
+    pub listing: Option<Ulid>,
+    /// It is attached and allowed without asking at every start.
+    pub at_start: bool,
+    /// Mixyard can tell it from every other device, so `at_start` is possible.
+    pub recognisable: bool,
+    /// It is in use because of `at_start`: nobody allowed it since the audio engine started.
+    pub by_itself: bool,
+}
+
+impl KnownDeviceStatus {
+    pub fn is(&self, direction: DeviceType, name: Option<&str>) -> bool {
+        self.direction == direction && Some(self.name.as_str()) == name
+    }
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub enum KnownDeviceState {
+    InUse,
+    /// It is there and is the same device: it waits for the user.
+    Waiting,
+    /// As `Waiting`, but it may be another device of its kind.
+    Unsure,
+    /// The device with its name is other hardware.
+    Different,
+    /// It is not connected.
+    Missing,
+    /// Several devices have its name.
+    Ambiguous,
+    /// PipeWire cannot use it.
     Unusable,
 }
 

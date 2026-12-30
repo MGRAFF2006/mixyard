@@ -4,7 +4,9 @@
 
 use crate::mapping::{Desired, Note};
 use crate::reconcile::{self, Blocked, Step, Waiting, strips};
-use pipeweaver_ipc::commands::{AttachmentState, ButtonState, DaemonStatus, MediaPlayer};
+use pipeweaver_ipc::commands::{
+    AttachmentState, ButtonState, DaemonStatus, KnownDeviceState, KnownDeviceStatus, MediaPlayer,
+};
 use pipeweaver_profile::MediaKeys;
 use pipeweaver_shared::{DeviceType, NodeType};
 use serde::Serialize;
@@ -32,6 +34,9 @@ pub struct Report {
     pub blocked: Vec<Blocked>,
     /// Every real device attached to a strip, and every desired one.
     pub devices: Vec<DeviceReport>,
+    /// The real devices the user allowed that are not in use: what `mixyard resume` brings back, or
+    /// what keeps it from that.
+    pub resume: Vec<KnownReport>,
     /// The outputs whose devices' play and skip buttons Mixyard was asked to handle.
     pub media_keys: Vec<MediaKeysReport>,
     pub warnings: Vec<Warning>,
@@ -80,6 +85,68 @@ pub struct DeviceReport {
     pub desired: bool,
     /// For `mixyard consent` and `mixyard arm`: the device's PipeWire node id, if present.
     pub node_id: Option<u32>,
+    /// It is attached and allowed without asking at every start (`mixyard at-start`).
+    pub at_start: bool,
+    /// It is in use because of that: nobody allowed it since the audio engine started.
+    pub by_itself: bool,
+}
+
+/// A real device the user allowed before.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnownReport {
+    pub device: String,
+    pub description: Option<String>,
+    /// `microphone` or `output`.
+    pub kind: &'static str,
+    pub strips: Vec<String>,
+    /// `in-use`, `waiting`, `unsure`, `different`, `missing`, `ambiguous` or `unusable`.
+    pub state: &'static str,
+    pub at_start: bool,
+    pub message: &'static str,
+}
+
+pub fn known_report(known: &KnownDeviceStatus, status: &DaemonStatus) -> KnownReport {
+    let (state, message) = match known.state {
+        KnownDeviceState::InUse => ("in-use", "It is in use"),
+        KnownDeviceState::Waiting => ("waiting", "`mixyard resume` uses it again"),
+        KnownDeviceState::Unsure => (
+            "unsure",
+            "Mixyard cannot tell for certain that it is the same device; `mixyard resume` uses it",
+        ),
+        KnownDeviceState::Different => (
+            "different",
+            "Another device has its name now; `mixyard resume DEVICE` with that name uses it",
+        ),
+        KnownDeviceState::Missing if known.at_start => (
+            "missing",
+            "It is not connected; Mixyard uses it again as soon as it is",
+        ),
+        KnownDeviceState::Missing => (
+            "missing",
+            "It is not connected; once it is, `mixyard resume` uses it again",
+        ),
+        KnownDeviceState::Ambiguous => (
+            "ambiguous",
+            "Several devices have its name; disconnect the others",
+        ),
+        KnownDeviceState::Unusable => ("unusable", "PipeWire cannot use it"),
+    };
+    KnownReport {
+        device: known.name.clone(),
+        description: known.description.clone(),
+        kind: match known.direction {
+            DeviceType::Source => "microphone",
+            DeviceType::Target => "output",
+        },
+        strips: (strips(status).into_iter())
+            .filter(|strip| known.strips.contains(&strip.id))
+            .map(|strip| strip.name)
+            .collect(),
+        state,
+        at_start: known.at_start,
+        message,
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -137,6 +204,7 @@ impl Report {
             waiting: vec![],
             blocked: vec![],
             devices: vec![],
+            resume: vec![],
             media_keys: vec![],
             warnings: vec![],
             notes: desired.map(|d| d.notes.clone()).unwrap_or_default(),
@@ -177,6 +245,13 @@ pub fn report(desired: Option<&Desired>, status: &DaemonStatus) -> Report {
             .find(|d| d.name.as_deref() == Some(name))
             .map(|d| d.node_id)
     };
+    let known = |kind: NodeType, name: &str| {
+        let side = match kind {
+            NodeType::PhysicalSource => DeviceType::Source,
+            _ => DeviceType::Target,
+        };
+        (audio.known_devices.iter()).find(|known| known.direction == side && known.name == name)
+    };
     let wanted_device = |strip: &str| -> Option<&str> {
         let d = desired?;
         d.sources
@@ -198,6 +273,8 @@ pub fn report(desired: Option<&Desired>, status: &DaemonStatus) -> Report {
             devices.push(DeviceReport {
                 desired: wanted_device(&strip.name) == Some(name.as_str()),
                 node_id: node_id(strip.kind, &name),
+                at_start: known(strip.kind, &name).is_some_and(|known| known.at_start),
+                by_itself: known(strip.kind, &name).is_some_and(|known| known.by_itself),
                 strip: strip.name.clone(),
                 device: name,
                 state: states
@@ -242,6 +319,8 @@ pub fn report(desired: Option<&Desired>, status: &DaemonStatus) -> Report {
                 },
                 desired: true,
                 node_id: node_id(kind, device),
+                at_start: known(kind, device).is_some_and(|known| known.at_start),
+                by_itself: false,
             });
         }
     }
@@ -301,6 +380,10 @@ pub fn report(desired: Option<&Desired>, status: &DaemonStatus) -> Report {
         waiting,
         blocked,
         devices,
+        resume: (audio.known_devices.iter())
+            .filter(|known| known.state != KnownDeviceState::InUse)
+            .map(|known| known_report(known, status))
+            .collect(),
         media_keys: media_keys(status),
         warnings: excluded_calls(desired, status)
             .into_iter()
@@ -566,6 +649,37 @@ fn warnings(status: &DaemonStatus) -> Vec<Warning> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn known(state: KnownDeviceState, at_start: bool, strip: Ulid) -> KnownDeviceStatus {
+        KnownDeviceStatus {
+            direction: DeviceType::Source,
+            name: "mic.node".into(),
+            description: None,
+            strips: vec![strip],
+            state,
+            listing: None,
+            at_start,
+            recognisable: true,
+            by_itself: state == KnownDeviceState::InUse,
+        }
+    }
+
+    #[test]
+    fn a_device_in_use_by_itself_and_one_that_waits_are_told_apart() {
+        let mut status = engine(AttachmentState::Active);
+        let strip = strips(&status)[0].id;
+        status.audio.known_devices = vec![known(KnownDeviceState::InUse, true, strip)];
+        let used = report(Some(&desired()), &status);
+        assert!(used.devices[0].by_itself && used.devices[0].at_start);
+        assert!(used.resume.is_empty());
+
+        status.audio.known_devices = vec![known(KnownDeviceState::Missing, false, strip)];
+        let waits = report(Some(&desired()), &status);
+        assert!(!waits.devices[0].by_itself);
+        assert_eq!(waits.resume[0].strips, ["voice"]);
+        assert_eq!(waits.resume[0].state, "missing");
+        assert!(waits.resume[0].message.contains("mixyard resume"));
+    }
     use crate::mapping::{DesiredSend, DesiredSource, DesiredTarget};
     use pipeweaver_ipc::commands::{MediaKeysState, PhysicalDevice};
     use pipeweaver_profile::{

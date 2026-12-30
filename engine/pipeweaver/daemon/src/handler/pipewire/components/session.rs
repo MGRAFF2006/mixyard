@@ -11,7 +11,11 @@
 //! reuses a serial while it runs, so a device that goes away and comes back, or another node
 //! that takes over its id, holds no grant. Grants live in the [`PipewireManager`], which every
 //! engine start creates anew: a daemon restart, an audio reset, a buffer-size change, a crash
-//! or a PipeWire restart forgets them all. They are never written to the profile.
+//! or a PipeWire restart forgets them all. They are never written to the profile. What the profile
+//! holds is which devices the user allowed: with those, `known.rs` gives a new grant without a
+//! question to a device that is for certain the same one, if the user wants it at every start (as
+//! for outputs from the first arming on, for microphones only when switched on), and to any other
+//! only when the user says so.
 //!
 //! Every link to or from a real device is created by [`SessionGrants::capture_link`] and
 //! [`SessionGrants::playback_link`], and refused once more where links are made
@@ -42,7 +46,7 @@ use ulid::Ulid;
 const BRIDGE_READY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What a grant allows.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub(crate) enum Grant {
     /// Capture from a real input (microphone consent).
     Capture,
@@ -71,6 +75,9 @@ impl DeviceIdentity {
 pub(crate) struct Grants {
     capture: HashSet<DeviceIdentity>,
     playback: HashSet<DeviceIdentity>,
+    /// The serials of the devices that hold their grant because they came back (`known.rs`), not
+    /// from a click.
+    by_itself: HashSet<(Grant, u32)>,
 }
 
 impl Grants {
@@ -112,12 +119,23 @@ impl Grants {
     pub(crate) fn take(&mut self, grant: Grant, node: &DeviceNode) {
         self.set(grant)
             .retain(|identity| identity.serial != node.serial);
+        self.by_itself.remove(&(grant, node.serial));
+    }
+
+    /// The device with this serial got its grant without a click.
+    pub(crate) fn came_back(&mut self, grant: Grant, serial: u32) {
+        self.by_itself.insert((grant, serial));
+    }
+
+    pub(crate) fn is_back_by_itself(&self, grant: Grant, node: &DeviceNode) -> bool {
+        self.allows(grant, node) && self.by_itself.contains(&(grant, node.serial))
     }
 
     /// The node with this serial is gone: none of its grants can apply again.
     pub(crate) fn forget(&mut self, serial: u32) {
         self.capture.retain(|identity| identity.serial != serial);
         self.playback.retain(|identity| identity.serial != serial);
+        self.by_itself.retain(|(_, by_itself)| *by_itself != serial);
     }
 }
 
@@ -688,6 +706,21 @@ mod tests {
         let anonymous = node(MediaClass::Source, None, 7);
         assert!(grants.give(Grant::Capture, &anonymous).is_err());
         assert!(!grants.allows(Grant::Capture, &anonymous));
+    }
+
+    #[test]
+    fn a_grant_without_a_click_is_told_from_one_with() {
+        let mut grants = Grants::default();
+        let mic = node(MediaClass::Source, Some("alsa_input.usb-mic"), 7);
+        grants.give(Grant::Capture, &mic).unwrap();
+        assert!(!grants.is_back_by_itself(Grant::Capture, &mic));
+        grants.came_back(Grant::Capture, 7);
+        assert!(grants.is_back_by_itself(Grant::Capture, &mic));
+        // Revoked and allowed by hand.
+        grants.take(Grant::Capture, &mic);
+        assert!(!grants.is_back_by_itself(Grant::Capture, &mic));
+        grants.give(Grant::Capture, &mic).unwrap();
+        assert!(!grants.is_back_by_itself(Grant::Capture, &mic));
     }
 
     #[test]

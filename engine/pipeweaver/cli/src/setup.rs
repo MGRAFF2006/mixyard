@@ -293,15 +293,10 @@ pub fn run(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), CliE
     ui.say(&format!(
         "\nDone. In a call or recording app, choose \"Mixyard stream-mic\" as the microphone.\n\
          Levels, mutes and more: http://127.0.0.1:{port}/\n\n\
-         After a restart Mixyard waits until you allow your devices again:\n  \
-         mixyard apply --reviewed"
-    ))?;
-    if let Some(device) = microphone {
-        let name = quoted(node_name(device));
-        ui.say(&format!("  mixyard consent grant {name}"))?;
-    }
-    ui.say(&format!(
-        "  mixyard arm {phones}\nSilence at once: mixyard disarm {phones}"
+         After a restart: one click on that page, or `mixyard resume`, uses your devices again and \
+         changes\nnothing else. Headphones that Mixyard recognises for certain come back by \
+         themselves.\n\
+         Silence at once: mixyard disarm {phones}"
     ))
 }
 

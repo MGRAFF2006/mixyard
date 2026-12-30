@@ -8,6 +8,7 @@
 //! becomes sends of its sources too ([`Profile::effective_gains`]), so nesting
 //! costs no time and the callback knows nothing of it.
 
+use crate::handler::pipewire::components::filters::FilterManagement;
 use crate::handler::pipewire::components::links::LinkManagement;
 use crate::handler::pipewire::components::node::NodeManagement;
 use crate::handler::pipewire::manager::PipewireManager;
@@ -201,6 +202,10 @@ pub(crate) trait MatrixManagement {
     /// Wait until the matrix has rendered the current state, including one
     /// full ramp: every fade the last change started has ended.
     async fn matrix_wait_fade(&mut self) -> Result<()>;
+    /// Mixyard: before an output that was silent is heard: ends the fades of sends that were removed
+    /// or turned down just before (#184), and drops what the output's effects still hold of them,
+    /// such as a delay's repeats. On an error the output must stay as it is.
+    async fn output_opens(&mut self, target: Ulid) -> Result<()>;
 
     /// Peak meter of every mix since the last call.
     fn matrix_meters(&self) -> Vec<(Ulid, u8)>;
@@ -473,6 +478,12 @@ impl MatrixManagement for PipewireManager {
 
     async fn matrix_wait_fade(&mut self) -> Result<()> {
         self.matrix_sync(true).await
+    }
+
+    async fn output_opens(&mut self, target: Ulid) -> Result<()> {
+        self.matrix_wait_fade().await?;
+        self.effects_flush(target);
+        Ok(())
     }
 
     fn matrix_meters(&self) -> Vec<(Ulid, u8)> {

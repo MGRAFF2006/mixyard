@@ -4,8 +4,9 @@ impl Profile {
     /// Mixyard: drop every attachment to a real (non-Mixyard) device (physical sources and
     /// targets, and virtual targets linked to a real sink) and every application assignment
     /// from before users made any (their own are `application_routes` and stay).
-    /// Called when the daemon starts, so real devices are only linked after the
-    /// user set that up in the running session.
+    /// Called when the daemon starts, so that no strip has a real device then. What the user
+    /// allowed stays in `known_devices` (`known.rs`), which allows nothing by itself: the daemon
+    /// asks before it uses those devices again, or takes the ones the user wants at every start.
     pub fn forget_session_choices(&mut self) {
         for dev in &mut self.devices.sources.physical_devices {
             dev.attached_devices.clear();

@@ -164,6 +164,9 @@ pub(crate) fn hardware(props: &DictRef) -> DeviceHardware {
         bluetooth_address: get("api.bluez5.address"),
         bluetooth_name: get("device.alias"),
         sysfs_path: get("device.sysfs.path"),
+        vendor_id: get("device.vendor.id"),
+        product_id: get("device.product.id"),
+        serial: get("device.serial"),
     }
 }
 

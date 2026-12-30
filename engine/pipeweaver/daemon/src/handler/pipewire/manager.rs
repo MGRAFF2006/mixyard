@@ -4,6 +4,7 @@ use crate::handler::pipewire::components::application::{
 use crate::handler::pipewire::components::audio_filters::pwv::effects::EffectHandle;
 use crate::handler::pipewire::components::defaults::DefaultHandlers;
 use crate::handler::pipewire::components::filters::FilterManagement;
+use crate::handler::pipewire::components::known::KnownManagement;
 use crate::handler::pipewire::components::links::LinkManagement;
 use crate::handler::pipewire::components::load_profile::LoadProfile;
 use crate::handler::pipewire::components::matrix::{MatrixManagement, MatrixState};
@@ -159,6 +160,9 @@ pub(crate) struct PipewireManager {
 
     /// Mixyard: microphone consent and output arming for this engine session (session.rs).
     pub(crate) grants: Grants,
+    /// Mixyard: the appearances of devices (by serial) that were to come back by themselves
+    /// (known.rs) and were tried.
+    pub(crate) returned_devices: HashSet<(DeviceType, u32)>,
     /// Mixyard: the foreign links the PipeWire thread last reported (`foreign.rs` there).
     pub(crate) foreign_links: ForeignLinkReport,
     /// How often another program changed the level of a target that keeps its own.
@@ -217,6 +221,7 @@ impl PipewireManager {
             application_target_ignore: Default::default(),
 
             grants: Grants::default(),
+            returned_devices: HashSet::default(),
             foreign_links: ForeignLinkReport::default(),
             level_attempts: Default::default(),
             own_levels: Default::default(),
@@ -250,6 +255,7 @@ impl PipewireManager {
                 devices
             },
             attachments: self.attachment_states(),
+            known_devices: self.known_status(),
             foreign_links: self.foreign_links.clone(),
             level_attempts: self.level_attempts.clone(),
             unwired: self.matrix.unwired(&self.profile),
@@ -375,6 +381,7 @@ impl PipewireManager {
                 }
             }
         }
+        self.known_come_back().await;
     }
 
     /// Runs the engine until it is told to stop. Mixyard: reports how it stopped (unclean if a
@@ -687,6 +694,9 @@ impl PipewireManager {
                                     );
                                 }
                             }
+                            if initial_devices_reported {
+                                guard!(&mut exit_rx, self.known_come_back(), pipewire_exited);
+                            }
 
                             if self.worker_sender.capacity() > 0 {
                                 let _ = self.worker_sender.send(TransientChange).await;
@@ -745,6 +755,7 @@ impl PipewireManager {
                             if let Some(node) = self.device_nodes.remove(&id) {
                                 // Mixyard: consent and arming end with this appearance of the device.
                                 self.grants.forget(node.serial);
+                                self.returned_devices.retain(|(_, serial)| *serial != node.serial);
                                 match node.node_class {
                                     MediaClass::Source => {
                                         let _ = guard!(&mut exit_rx, self.source_device_removed(id), pipewire_exited);
@@ -764,7 +775,10 @@ impl PipewireManager {
                                 let _ = guard!(&mut exit_rx, self.filter_remove(input), pipewire_exited);
                                 let _ = guard!(&mut exit_rx, self.filter_remove(output), pipewire_exited);
                             }
-
+                            if initial_devices_reported {
+                                // It may have shared its name with one that waited.
+                                guard!(&mut exit_rx, self.known_come_back(), pipewire_exited);
+                            }
                         }
                         PipewireReceiver::DeviceUsable(id, usable) => {
                             // TODO: I shouldn't need to call this anymore
@@ -893,6 +907,9 @@ impl PipewireManager {
                                             let _ = guard!(&mut exit_rx, self.target_device_disconnect(id), pipewire_exited);
                                         }
                                     }
+                                }
+                                if initial_devices_reported {
+                                    guard!(&mut exit_rx, self.known_come_back(), pipewire_exited);
                                 }
                             }
                             let _ = self.worker_sender.send(TransientChange).await;
