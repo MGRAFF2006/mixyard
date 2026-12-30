@@ -12,7 +12,8 @@ import qs.Services
 PluginComponent {
     id: root
 
-    readonly property string address: "127.0.0.1:6498"
+    /** Another port: MIXYARD_PORT in the session, as for the daemon. */
+    readonly property string address: `127.0.0.1:${Quickshell.env("MIXYARD_PORT") || 6498}`
     property var status: null
     property bool open: false
     property bool starting: false
