@@ -13,6 +13,8 @@ use crate::stop::Stop;
 use ksni::menu::{CheckmarkItem, StandardItem};
 use ksni::{Category, Icon, MenuItem, Status, ToolTip, Tray, TrayMethods};
 use log::{debug, warn};
+#[cfg(test)]
+use pipeweaver_ipc::commands::DaemonResponse;
 use pipeweaver_ipc::commands::{
     APICommand, DaemonCommand, DaemonRequest, DaemonStatus, PWCommandResponse,
 };
@@ -27,7 +29,8 @@ use ulid::Ulid;
 
 enum TrayMessages {
     Activate,
-    Run(Vec<APICommand>),
+    /// With the engine the menu was made for ([`Menu::engine`]).
+    Run(Vec<APICommand>, watch::Receiver<bool>),
     Quit,
 }
 
@@ -121,8 +124,11 @@ pub async fn spawn_tray(
     // Requests wait for the daemon, which may wait for PipeWire: the menu, and "Stop" in it, may
     // not. They run one after the other.
     let (request_tx, request_rx) = mpsc::channel(20);
-    tokio::spawn(run_requests(request_rx, sender, alive.clone()));
-    let icon = TrayIcon::new(icon_tx, shown_channels(&mut alive));
+    tokio::spawn(run_requests(request_rx, sender));
+    let icon = TrayIcon {
+        tx: icon_tx,
+        menu: current_menu(&mut alive),
+    };
     let handle = icon
         .disable_dbus_name(ashpd::is_sandboxed())
         .assume_sni_available(true)
@@ -136,11 +142,12 @@ pub async fn spawn_tray(
                     TrayMessages::Activate => {
                         debug!("Activate Triggered");
                         let open = DaemonRequest::Daemon(DaemonCommand::OpenInterface);
-                        let _ = request_tx.try_send(open);
+                        let _ = request_tx.try_send((open, alive.clone()));
                     },
-                    TrayMessages::Run(commands) => {
+                    TrayMessages::Run(commands, engine) => {
                         for command in commands {
-                            let _ = request_tx.try_send(DaemonRequest::Pipewire(command));
+                            let request = DaemonRequest::Pipewire(command);
+                            let _ = request_tx.try_send((request, engine.clone()));
                         }
                     }
                     TrayMessages::Quit => {
@@ -154,13 +161,13 @@ pub async fn spawn_tray(
             Some(_) = next_event(&mut changes) => {
                 tokio::time::sleep(REFRESH_AFTER).await;
                 changes = changes.resubscribe();
-                let channels = shown_channels(&mut alive);
-                handle.update(|tray| tray.channels = channels).await;
+                let menu = current_menu(&mut alive);
+                handle.update(|tray| tray.menu = menu).await;
             }
             // The first status of an engine that started is no change.
             Ok(()) = alive.changed() => {
-                let channels = shown_channels(&mut alive);
-                handle.update(|tray| tray.channels = channels).await;
+                let menu = current_menu(&mut alive);
+                handle.update(|tray| tray.menu = menu).await;
             }
             () = shutdown.recv() => {
                 break;
@@ -178,24 +185,34 @@ pub async fn spawn_tray(
     Ok(())
 }
 
-/// The channels, or none while there is no engine that could change them.
-fn shown_channels(alive: &mut watch::Receiver<bool>) -> Vec<Channel> {
-    match *alive.borrow_and_update() {
+/// What the menu shows, and for which engine.
+struct Menu {
+    channels: Vec<Channel>,
+    /// Reports a change once this engine stopped, also if the next one runs already.
+    engine: watch::Receiver<bool>,
+}
+
+/// The channels now, or none while there is no engine that could change them.
+fn current_menu(alive: &mut watch::Receiver<bool>) -> Menu {
+    let channels = match *alive.borrow_and_update() {
         true => channels(&last_status()),
         false => vec![],
+    };
+    Menu {
+        channels,
+        engine: alive.clone(),
     }
 }
 
-/// Run the menu's requests. One for the engine is dropped while there is none, and one that waits
-/// when it stops is not kept for the next: a microphone must not be unmuted whenever that comes.
+/// Run the menu's requests. A change is for the engine its menu was made for, and dropped once that
+/// stopped: a microphone must not be unmuted whenever the next one comes.
 async fn run_requests(
-    mut requests: mpsc::Receiver<DaemonRequest>,
+    mut requests: mpsc::Receiver<(DaemonRequest, watch::Receiver<bool>)>,
     sender: Messenger,
-    alive: watch::Receiver<bool>,
 ) {
-    while let Some(request) = requests.recv().await {
+    while let Some((request, engine)) = requests.recv().await {
         let result = match request {
-            DaemonRequest::Pipewire(command) => run_change(command, &sender, alive.clone()).await,
+            DaemonRequest::Pipewire(command) => run_change(command, &sender, engine).await,
             request => handle_packet(request, &sender).await.map(|_| ()),
         };
         if let Err(e) = result {
@@ -209,10 +226,10 @@ async fn run_requests(
 async fn run_change(
     command: APICommand,
     sender: &Messenger,
-    mut alive: watch::Receiver<bool>,
+    mut engine: watch::Receiver<bool>,
 ) -> Result<()> {
-    if !*alive.borrow_and_update() {
-        bail!("the audio engine does not run");
+    if engine.has_changed()? || !*engine.borrow() {
+        bail!("the audio engine it was for does not run");
     }
     let _cut = device_cut_ahead(&command);
     let (tx, rx) = oneshot::channel();
@@ -226,27 +243,26 @@ async fn run_change(
             _ => Ok(()),
         },
         // Any change: it stopped, even if the next one runs already.
-        _ = alive.changed() => bail!("the audio engine stopped"),
+        _ = engine.changed() => bail!("the audio engine stopped"),
     }
 }
 
 struct TrayIcon {
     tx: Sender<TrayMessages>,
-    channels: Vec<Channel>,
+    menu: Menu,
 }
 
 impl TrayIcon {
-    fn new(tx: Sender<TrayMessages>, channels: Vec<Channel>) -> Self {
-        Self { tx, channels }
-    }
-
     /// A line of the menu that is on or off.
     fn switch(label: String, on: bool, commands: Vec<APICommand>) -> MenuItem<Self> {
         CheckmarkItem {
             label,
             checked: on,
             activate: Box::new(move |this: &mut TrayIcon| {
-                let _ = this.tx.try_send(TrayMessages::Run(commands.clone()));
+                let _ = this.tx.try_send(TrayMessages::Run(
+                    commands.clone(),
+                    this.menu.engine.clone(),
+                ));
             }),
             ..Default::default()
         }
@@ -328,7 +344,7 @@ impl Tray for TrayIcon {
             MenuItem::Separator,
         ];
         for output in [false, true] {
-            let side = self.channels.iter().filter(|c| c.output == output);
+            let side = self.menu.channels.iter().filter(|c| c.output == output);
             let before = menu.len();
             menu.extend(side.map(Self::mute));
             if menu.len() > before {
@@ -336,7 +352,7 @@ impl Tray for TrayIcon {
             }
         }
         let before = menu.len();
-        for channel in &self.channels {
+        for channel in &self.menu.channels {
             if let Some((filter, on)) = channel.effects {
                 let enabled = rack::id::ENABLED as u32;
                 menu.push(Self::switch(
@@ -400,6 +416,29 @@ mod tests {
         assert!(queue.try_recv().is_err(), "nothing is asked of no engine");
     }
 
+    #[tokio::test]
+    async fn a_change_behind_a_request_that_outlasts_the_engine_is_dropped() {
+        let (sender, mut queue) = mpsc::channel(4);
+        let (running, mut alive) = watch::channel(true);
+        let engine = current_menu(&mut alive).engine;
+        let (requests, waiting) = mpsc::channel(4);
+        let open = DaemonRequest::Daemon(DaemonCommand::OpenInterface);
+        let unmute = APICommand::SetTargetMuteState(Ulid::nil(), MuteState::Unmuted);
+        let unmute = DaemonRequest::Pipewire(unmute);
+        requests.try_send((open, engine.clone())).unwrap();
+        requests.try_send((unmute, engine)).unwrap();
+        drop(requests);
+        let run = tokio::spawn(run_requests(waiting, sender));
+        let Some(DaemonMessage::RunDaemon(_, answer)) = queue.recv().await else {
+            panic!("no request to open the UI");
+        };
+        running.send(false).unwrap();
+        running.send(true).unwrap();
+        answer.send(DaemonResponse::Ok).unwrap();
+        run.await.unwrap();
+        assert!(queue.recv().await.is_none(), "the next engine gets nothing");
+    }
+
     #[test]
     fn the_menu_has_a_mute_for_every_channel_that_says_what_it_does_next() {
         let mut status = DaemonStatus::default();
@@ -419,7 +458,10 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(4);
         let mut tray = TrayIcon {
             tx,
-            channels: found,
+            menu: Menu {
+                channels: found,
+                engine: watch::channel(true).1,
+            },
         };
         let menu = tray.menu();
         let item = menu.iter().find_map(|item| match item {
@@ -431,7 +473,7 @@ mod tests {
         (item.activate)(&mut tray);
         assert!(matches!(
             rx.try_recv(),
-            Ok(TrayMessages::Run(commands))
+            Ok(TrayMessages::Run(commands, _))
                 if matches!(commands[..], [APICommand::SetTargetMuteState(id, MuteState::Unmuted)] if id == output)
         ));
         assert_eq!(label("my_mic"), "my__mic");
