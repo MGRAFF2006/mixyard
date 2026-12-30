@@ -442,6 +442,7 @@ rt_cases
 
 # ------------------------------------------------------------------------------
 effects_cases
+m_restart_players # their tones have an end, and case 23 takes two minutes
 
 # ------------------------------------------------------------------------------
 note "== 9. real devices only on explicit attach; defaults never written"
