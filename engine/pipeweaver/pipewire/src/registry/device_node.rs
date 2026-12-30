@@ -10,7 +10,7 @@ use pipewire::core::CoreRc;
 use pipewire::keys::{
     DEVICE_ID, MEDIA_CLASS, NODE_DESCRIPTION, NODE_NAME, NODE_NICK, OBJECT_PATH, OBJECT_SERIAL,
 };
-use pipewire::node::{Node, NodeListener};
+use pipewire::node::{Node, NodeChangeMask, NodeListener};
 use pipewire::registry::{GlobalObject, RegistryRc};
 use pipewire::spa::param::ParamType;
 use pipewire::spa::pod::serialize::PodSerializer;
@@ -56,7 +56,9 @@ pub fn handle_device_node(
                         let mut store = store.borrow_mut();
 
                         if store.unmanaged_device_node_get(id).is_some() {
-                            if let Some(props) = info.props()
+                            // Mixyard: without a change of theirs, the properties are empty.
+                            if info.change_mask().contains(NodeChangeMask::PROPS)
+                                && let Some(props) = info.props()
                                 && let Some(node) = store.unmanaged_device_node_get(id)
                             {
                                 node.hardware = hardware(props);

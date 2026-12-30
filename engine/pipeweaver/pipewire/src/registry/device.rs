@@ -38,7 +38,9 @@ pub fn handle_device(
             let listener = proxy
                 .add_listener_local()
                 .info(move |info| {
-                    if let Some(props) = info.props()
+                    // Mixyard: without a change of theirs, the properties are empty.
+                    if info.change_mask().contains(DeviceChangeMask::PROPS)
+                        && let Some(props) = info.props()
                         && let Some(store) = info_local.upgrade()
                         && let Some(dev) = store.borrow_mut().unmanaged_devices.get_mut(&id)
                     {

@@ -103,6 +103,7 @@ pub async fn run(
                 if !more {
                     service.watch = None;
                 }
+                service.inputs = None;
                 next = soon(next);
             }
         }
@@ -125,6 +126,8 @@ struct Service {
     sender: mpsc::Sender<Event>,
 
     watch: Option<Watch>,
+    /// The input devices there are; none if they are to be looked at again.
+    inputs: Option<Vec<Input>>,
     /// The devices Mixyard has, by their place in sysfs, and for which output.
     grabbed: HashMap<PathBuf, (Output, Grabbed)>,
     /// Those it gave back because they sent other keys too.
@@ -159,6 +162,7 @@ impl Service {
             events,
             sender,
             watch: None,
+            inputs: None,
             grabbed: HashMap::new(),
             given_up: HashSet::new(),
             watcher: None,
@@ -175,6 +179,7 @@ impl Service {
         self.grabbed.clear();
         self.given_up.clear();
         self.watch = None;
+        self.inputs = None;
         if let Some(watcher) = self.watcher.take() {
             watcher.abort();
         }
@@ -270,20 +275,18 @@ impl Service {
     /// each output fares.
     fn take_buttons(&mut self, status: &DaemonStatus) -> HashMap<Ulid, Vec<ButtonState>> {
         self.grabbed.retain(|_, (_, grabbed)| !grabbed.ended());
-        let inputs = buttons::inputs(&self.dirs);
+        let inputs = (self.inputs.take()).unwrap_or_else(|| buttons::inputs(&self.dirs));
         let devices = &status.audio.devices[DeviceType::Target];
         let mut wanted: HashMap<PathBuf, (Output, &Input)> = HashMap::new();
         let mut states = HashMap::new();
         for output in outputs(status) {
             let mut find = |index: usize, name: Option<&String>| {
-                let is_it = |device: &&_| {
-                    let device: &pipeweaver_ipc::commands::PhysicalDevice = device;
-                    name.is_some() && device.name.as_ref() == name && device.is_usable
-                };
-                let device = devices
-                    .iter()
-                    .find(is_it)
-                    .ok_or(ButtonState::NotConnected)?;
+                let mut same = (devices.iter())
+                    .filter(|d| name.is_some() && d.name.as_ref() == name && d.is_usable);
+                let device = same.next().ok_or(ButtonState::NotConnected)?;
+                if same.next().is_some() {
+                    return Err(ButtonState::Ambiguous);
+                }
                 let others: Vec<&DeviceHardware> = devices.iter().map(|d| &d.hardware).collect();
                 let input = buttons::find(&self.dirs, &device.hardware, &others, &inputs)?;
                 if self.given_up.contains(&input.path) {
@@ -318,6 +321,8 @@ impl Service {
                 }
             }
         }
+        // Without the watch nobody tells when they change.
+        self.inputs = self.watch.is_some().then_some(inputs);
         let state = |found: Result<PathBuf, ButtonState>| match found {
             Ok(path) => failed.get(&path).copied().unwrap_or(ButtonState::Active),
             Err(state) => state,
@@ -329,7 +334,8 @@ impl Service {
 
     fn note(&mut self, event: Event) {
         match event {
-            Event::Pressed(..) | Event::InputsChanged => {}
+            Event::Pressed(..) => {}
+            Event::InputsChanged => self.inputs = None,
             // From a watcher that was stopped meanwhile.
             _ if self.watcher.is_none() => {}
             Event::Bus(Some(bus)) => self.bus = Some(bus),

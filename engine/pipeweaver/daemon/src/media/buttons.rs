@@ -248,10 +248,13 @@ pub struct Grabbed {
 
 impl Grabbed {
     pub fn new(dirs: &Dirs, input: &Input, events: Sender<Event>) -> Result<Self, ButtonState> {
-        let state = |e: io::Error| match e.raw_os_error() {
-            Some(libc::EACCES | libc::EPERM) => ButtonState::NoAccess,
-            Some(libc::EBUSY) => ButtonState::Busy,
-            _ => ButtonState::NotFound,
+        let state = |e: io::Error| {
+            debug!("[Media] Cannot take {}: {e}", input.path.display());
+            match e.raw_os_error() {
+                Some(libc::EACCES | libc::EPERM) => ButtonState::NoAccess,
+                Some(libc::EBUSY) => ButtonState::Busy,
+                _ => ButtonState::NotFound,
+            }
         };
         let file = OpenOptions::new()
             .read(true)
