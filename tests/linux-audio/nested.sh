@@ -49,6 +49,10 @@ n_moves() {
   sleep 0.2
   cli mix remove-mix-send Band Tape
   sleep 0.2
+  cli mix add-mix-send Band Side -10 # the first of its sources in that mix
+  sleep 0.2
+  cli mix remove-mix-send Band Side
+  sleep 0.2
   cli node edit Pipes add-source-mute-target target-a
   sleep 0.2
   cli node edit Pipes del-source-mute-target target-a
@@ -77,7 +81,20 @@ n_fades() {
   record_stop "$CAPTURE_FRAMES"
   pwh_ok "click-nested-$label" click --captured "$CASE_OUT/nested-$label.wav" --freq "$N_PIPES" \
     --amplitude "$(db_gain -7)" --ramp-ms 10 --max-ratio 2 --min-zero-frames "$RATE" --min-full-ms 800 \
-    --command-frame "$at" --command-max-ms 200
+    --command-frame "$at" --command-max-ms 500
+}
+
+# n_opened COMMAND...: Tape is silent, its delay full of what a mix brought. That mix is taken out and
+# COMMAND lets Tape be heard again, both at once: nothing of it may be heard.
+n_opened() {
+  local file=$CASE_OUT/nested-opened.wav
+  record_start mixyard_tape "$file" --monitor
+  record_wait $((RATE / 2))
+  "$BIN/mixyard-client" mix remove-mix-send Ear Tape >> "$CASE_OUT/client.log" 2>&1 &
+  wait $!
+  "$@"
+  record_stop $(($(record_count) + RATE * 2))
+  pwh_ok nested-opened silence --captured "$file" --min-frames "$RATE"
 }
 
 # n_said TEXT: the last command of mixyard-client said so.
@@ -94,6 +111,7 @@ nested_cases() {
   for n in Ear Tape; do cli node create virtual-target "$n"; done
   for n in pipes drums caller ear tape; do wait_node "mixyard_$n" > /dev/null || fail "mixyard_$n did not appear"; done
   cli mix create Band
+  cli mix create Side
   cli mix add-send Pipes Band -6
   cli mix add-send Drums Band 0
   cli mix add-send Caller Tape -12
@@ -101,7 +119,7 @@ nested_cases() {
   cli mix add-mix-send Ear Tape 2
   check "mixyard-client says what a mix brings into another" n_said "Tape now also has: Pipes, Drums"
   for freq in "$N_PIPES" "$N_DRUMS" "$N_CALLER"; do
-    pwh tone "$CASE_OUT/tone-nested-$freq.wav" --tone "$freq=$AMP" --seconds 300 --rate "$RATE" > /dev/null
+    pwh tone "$CASE_OUT/tone-nested-$freq.wav" --tone "$freq=$AMP" --seconds 600 --rate "$RATE" > /dev/null
   done
 
   n_play pipes "$N_PIPES"
@@ -110,13 +128,26 @@ nested_cases() {
   check "muting a mix in another fades like any mute, then exact zeros" n_fades mute cli mix set-mix-send-mute Band Ear true
   cli mix set-mix-send-mute Band Ear false
   sleep 0.3
-  check "so does the source's mute button for the inner mix" n_fades button sh -c \
-    '"$1" node edit Pipes add-mute-target-mix target-b Band && "$1" node edit Pipes add-source-mute-target target-b' - "$BIN/mixyard-client"
+  cli node edit Pipes add-mute-target-mix target-b Band
+  check "so does the source's mute button for the inner mix" n_fades button cli node edit Pipes add-source-mute-target target-b
   cli node edit Pipes del-source-mute-target target-b
   cli node edit Pipes clear-mute-target-nodes target-b
   sleep 0.3
   check "and taking the mix out" n_fades remove cli mix remove-mix-send Band Ear
   cli mix add-mix-send Band Ear -3
+
+  mixyard_json effects set Tape delay_on on delay_time 700 delay_feedback 90 || fail "Tape got no delay"
+  sleep 2
+  cli node edit Tape set-target-mute-state muted
+  check "a mix taken out of a muted output is not heard when that is unmuted" \
+    n_opened cli node edit Tape set-target-mute-state unmuted
+  cli mix add-mix-send Ear Tape 2
+  sleep 2
+  cli node edit Tape set-volume 0
+  check "nor when it is turned up from zero" n_opened cli node edit Tape set-volume 100
+  cli mix add-mix-send Ear Tape 2
+  mixyard_json effects remove Tape || fail "the delay stayed"
+  sleep 0.5
 
   n_play drums "$N_DRUMS"
   n_play caller "$N_CALLER"

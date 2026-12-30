@@ -31,8 +31,22 @@ impl IPCHandler for PipewireManager {
             Cmd::AttachPhysicalNode(..) | Cmd::SetOutputArmed(_, _, true) => true,
             _ => false,
         };
-        if waits {
+        // An output that was silent and is heard from now on.
+        let opened = match command {
+            Cmd::SetTargetMuteState(target, Unmuted) => {
+                (self.get_target_mute_state(target).await.ok() == Some(Muted)).then_some(target)
+            }
+            Cmd::SetTargetVolume(target, volume) if volume > 0 => {
+                (self.get_node_volume(target).ok() == Some(0)).then_some(target)
+            }
+            _ => None,
+        };
+        if waits || opened.is_some() {
             self.matrix_wait_fade().await?;
+        }
+        if let Some(target) = opened {
+            // Nor of what its effects still hold of that send, such as a delay's repeats.
+            self.effects_flush(target);
         }
         let muted_before = self.synced_device_mutes();
         let response = self.handle_command_inner(command).await;

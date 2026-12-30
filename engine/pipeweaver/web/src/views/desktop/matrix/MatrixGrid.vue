@@ -1,6 +1,6 @@
 <script>
 import {get_device_by_id, getFullSourceList, getFullTargetList} from "@/app/util.js";
-import {contents, goesInto, refusal} from "@/app/nesting.js";
+import {contents, goesInto, reach, refusal, viaNote} from "@/app/nesting.js";
 import {store} from "@/app/store.js";
 import SendCell from "@/views/desktop/matrix/SendCell.vue";
 import MixDialogs from "@/views/desktop/matrix/MixDialogs.vue";
@@ -17,11 +17,31 @@ export default {
   computed: {
     contents() {
       return contents(store.getProfile());
+    },
+
+    audible() {
+      return contents(store.getProfile(), true);
+    },
+
+    reach() {
+      return reach(store.getProfile());
+    },
+
+    sources() {
+      return getFullSourceList(true);
+    },
+
+    // The sends by what they connect: the grid asks for each cell.
+    sends() {
+      return new Map((store.getProfile().sends || []).map(s => [`${s.source} ${s.mix}`, s]));
+    },
+
+    mixSends() {
+      return new Map((store.getProfile().submix_sends || []).map(s => [`${s.from} ${s.into}`, s]));
     }
   },
 
   methods: {
-    getFullSourceList,
 
     // The mixes that can go into others: with one mix there is nothing to choose.
     getInnerMixes() {
@@ -30,38 +50,38 @@ export default {
     },
 
     getMixSend(from, into) {
-      const sends = store.getProfile().submix_sends || [];
-      return sends.find(s => s.from === from && s.into === into);
+      return this.mixSends.get(`${from} ${into}`);
     },
 
     refusal(from, into) {
-      return this.getMixSend(from.id, into.id) ? null : refusal(store.getProfile(), from, into);
+      const loops = from.id === into.id || this.reach.get(into.id)?.has(from.id);
+      return loops ? refusal(store.getProfile(), from, into) : null;
     },
 
     // The mixes through which the source gets into this one, besides its own send.
     sourceNote(source, mix) {
       const through = this.getMixes()
         .filter(m => this.getMixSend(m.id, mix.id) && this.contents.get(m.id)?.has(source.id))
-        .map(m => m.name);
-      if (!through.length) return "";
-      const twice = through.length > 1 || this.getSend(source.id, mix.id);
-      return `${this.getSend(source.id, mix.id) ? "also " : ""}via ${through.join(", ")}`
-        + (twice ? ": adds up" : "");
+        .map(m => ({
+          name: m.name,
+          audible: !this.getMixSend(m.id, mix.id).muted && this.audible.get(m.id).has(source.id),
+        }));
+      return viaNote(through, !!this.getSend(source.id, mix.id), this.audible.get(mix.id)?.get(source.id));
     },
 
     // The sources that this mix send brings to a mix that has them already.
     mixNote(from, into) {
-      if (!this.getMixSend(from.id, into.id)) return "";
-      const inner = this.contents.get(from.id);
-      const outer = this.contents.get(into.id);
-      const again = getFullSourceList(true)
+      if (this.getMixSend(from.id, into.id)?.muted !== false) return "";
+      const inner = this.audible.get(from.id);
+      const outer = this.audible.get(into.id);
+      const again = this.sources
         .filter(s => inner?.has(s.id) && outer?.get(s.id) > inner.get(s.id))
         .map(s => s.name);
       return again.length ? `${again.join(", ")}: in here more than once, so louder` : "";
     },
 
     addTitle(from, into) {
-      const names = getFullSourceList(true)
+      const names = this.sources
         .filter(s => this.contents.get(from.id)?.has(s.id))
         .map(s => s.name);
       return `Send ${from.name} into ${into.name}`
@@ -73,8 +93,7 @@ export default {
     },
 
     getSend(source, mix) {
-      const sends = store.getProfile().sends || [];
-      return sends.find(s => s.source === source && s.mix === mix);
+      return this.sends.get(`${source} ${mix}`);
     },
 
     targetsOf(mix) {
@@ -114,15 +133,15 @@ export default {
       <thead>
       <tr>
         <th class="hidden">&nbsp;</th>
-        <th :colspan="getFullSourceList(true).length">Sources</th>
+        <th :colspan="sources.length">Sources</th>
         <th v-if="getInnerMixes().length" :colspan="getInnerMixes().length"
             title="Send a whole mix into another one">Mixes</th>
       </tr>
       <tr class="subHeader">
         <th class="corner" scope="col">Mix</th>
-        <th v-for="source in getFullSourceList(true)" :key="source.id" scope="col"
+        <th v-for="source in sources" :key="source.id" scope="col"
             :style="{
-              background: `linear-gradient(to top, ${getColour(source)}, #1C242E)`,
+              background: `linear-gradient(to top, ${getColour(source)}, #1C242E), #1C242E`,
               boxShadow: `inset 0 -3px 0 ${getColour(source, 1)}`,
             }">
           {{ source.name }}
@@ -151,7 +170,7 @@ export default {
           <div class="targets">{{ usersOf(mix.id) }}</div>
           <MixMeter :mix_id="mix.id"/>
         </th>
-        <SendCell v-for="source in getFullSourceList(true)" :key="source.id"
+        <SendCell v-for="source in sources" :key="source.id"
                   :mix="mix" :note="sourceNote(source, mix)" :send="getSend(source.id, mix.id)"
                   :source="source"/>
         <template v-for="(from, index) in getInnerMixes()" :key="from.id">
@@ -216,8 +235,16 @@ th.mix, th.corner {
   z-index: 1;
 }
 
-th.corner {
+/* And the column names while it scrolls down. */
+.subHeader th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.subHeader th.corner {
   background: var(--bg);
+  z-index: 3;
 }
 
 th.mix {

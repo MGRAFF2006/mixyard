@@ -1,22 +1,61 @@
 // Mixes that go into other mixes, as the profile has them. The daemon refuses loops, so there are
 // none here.
 
+// A function for the sends with this value of `key`, without a search for each.
+function lookup(sends = [], key) {
+  const by = new Map();
+  for (const send of sends) {
+    if (!by.has(send[key])) by.set(send[key], []);
+    by.get(send[key]).push(send);
+  }
+  return value => by.get(value) || [];
+}
+
 // For each mix (by id) the sources in it, each with the number of ways it gets there: its own
-// send and those of the mixes it is in. More than one adds up.
-export function contents(profile) {
+// send and those of the mixes it is in. More than one adds up. With `audible` only the ways without
+// a muted send.
+export function contents(profile, audible = false) {
+  const counts = send => !audible || !send.muted;
+  const sendsInto = lookup(profile.sends, "mix");
+  const mixesInto = lookup(profile.submix_sends, "into");
   const known = new Map();
   const of = (mix) => {
     if (known.has(mix)) return known.get(mix);
     const sources = new Map();
     known.set(mix, sources);
     const add = (source, ways) => sources.set(source, (sources.get(source) || 0) + ways);
-    for (const send of profile.sends || []) {
-      if (send.mix === mix) add(send.source, 1);
-    }
-    for (const send of profile.submix_sends || []) {
-      if (send.into === mix) of(send.from).forEach((ways, source) => add(source, ways));
+    for (const send of sendsInto(mix).filter(counts)) add(send.source, 1);
+    for (const send of mixesInto(mix).filter(counts)) {
+      of(send.from).forEach((ways, source) => add(source, ways));
     }
     return sources;
+  };
+  (profile.mixes || []).forEach(mix => of(mix.id));
+  return known;
+}
+
+// How a source gets into a mix besides its own send, in a few words: `through` are the mixes that
+// bring it, `ways` the number of all its audible ways there.
+export function viaNote(through, own, ways) {
+  if (!through.length) return "";
+  const names = through.map(({name, audible}) => audible ? name : `${name} (muted)`).join(", ");
+  return `${own ? "also " : ""}via ${names}${ways > 1 ? ": adds up" : ""}`;
+}
+
+// For each mix (by id) the mixes it goes into, directly or through others.
+export function reach(profile) {
+  const next = lookup(profile.submix_sends, "from");
+  const known = new Map();
+  const of = mix => {
+    if (!known.has(mix)) {
+      const found = new Set();
+      known.set(mix, found);
+      for (const {into} of next(mix)) {
+        found.add(into);
+        of(into).forEach(further => found.add(further));
+      }
+    }
+    return known.get(mix);
   };
   (profile.mixes || []).forEach(mix => of(mix.id));
   return known;
