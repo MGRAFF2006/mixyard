@@ -386,8 +386,7 @@ your defaults instead.
 one of yours. Give Mixyard another port: `MIXYARD_PORT=6598 scripts/preview.sh
 run` (or `install`; the service then keeps it, also through updates). If it is another
 `mixyard-daemon`, stop it with `mixyard stop`. (Started directly, the
-daemon fails with `Error: channel closed` in this case; its log names the
-port.)
+daemon ends with `Cannot serve the interface on 127.0.0.1:6498`.)
 
 **"No PipeWire session answers", or the daemon logs `Error Connecting to
 Pipewire: Unable to Fetch Core from Context`.** Run the commands from your

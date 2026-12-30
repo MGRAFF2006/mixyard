@@ -259,7 +259,9 @@ pub(crate) async fn loopback_guard(
     };
     let (hosts, origins) = (values(HOST), values(ORIGIN));
     let own_page = match (hosts.as_slice(), req.headers().contains_key(UPGRADE)) {
-        ([host], false) => own_page(req.method(), Some(host), req.uri(), crate::http_port()),
+        ([host], false) if origins.len() < 2 => {
+            own_page(req.method(), Some(host), req.uri(), crate::http_port())
+        }
         _ => None,
     };
     if let Some(page) = own_page {
@@ -267,7 +269,9 @@ pub(crate) async fn loopback_guard(
         let response = HttpResponse::TemporaryRedirect()
             .insert_header((LOCATION, page))
             .finish();
-        return Ok(req.into_response(response).map_into_right_body());
+        let mut response = req.into_response(response).map_into_right_body();
+        forbid_framing(response.headers_mut());
+        return Ok(response);
     }
     let user = match req.conn_data::<UserVerdict>() {
         Some(UserVerdict(verdict)) => *verdict,
@@ -428,7 +432,7 @@ mod tests {
     #[test]
     fn rejects_other_loopback_names() {
         // `localhost` can resolve to ::1, where another program may serve pages under the same
-        // origin; `[::1]` is never this daemon (it binds 127.0.0.1 only).
+        // origin; at `[::1]` this daemon only sends pages on.
         for host in ["localhost:6498", "LocalHost:6498", "[::1]:6498"] {
             assert_eq!(
                 check_request(Some(host), None, PORT),
@@ -506,6 +510,12 @@ mod tests {
         );
     }
 
+    fn framing_forbidden(response: &ServiceResponse<impl MessageBody>) -> bool {
+        let value = |name| response.headers().get(name).map(HeaderValue::as_bytes);
+        value(CONTENT_SECURITY_POLICY) == Some(b"frame-ancestors 'none'")
+            && value(X_FRAME_OPTIONS) == Some(b"DENY")
+    }
+
     #[actix_web::test]
     async fn a_page_at_localhost_leads_to_the_own_address() {
         use actix_web::http::StatusCode;
@@ -530,6 +540,7 @@ mod tests {
             let request = get(host.clone(), "/desktop?a=b").to_request();
             let response = test::call_service(&app, request).await;
             assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT, "{name}");
+            assert!(framing_forbidden(&response));
             assert_eq!(
                 response.headers().get(LOCATION).unwrap(),
                 &format!("http://127.0.0.1:{port}/desktop?a=b")
@@ -551,6 +562,7 @@ mod tests {
         ] {
             let response = test::call_service(&app, get(host.clone(), "/").to_request()).await;
             assert_eq!(response.status(), StatusCode::FORBIDDEN, "{host}");
+            assert!(framing_forbidden(&response));
             let page = test::read_body(response).await;
             let page = std::str::from_utf8(&page).unwrap();
             assert!(page.contains(&format!("<a href=\"http://127.0.0.1:{port}/\">")));

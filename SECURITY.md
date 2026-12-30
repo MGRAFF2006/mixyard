@@ -27,7 +27,8 @@ otherwise.
 
 ## Security model in brief
 
-- **The engine's control API listens on loopback (`127.0.0.1:6498`) only.**
+- **The engine's control API listens on loopback only (`127.0.0.1`, port
+  6498 unless you choose another).**
   On `[::1]` it only sends an opened page to that address.
   Its `Host` and `Origin` checks defend against DNS rebinding and cross-site
   requests from web pages. It answers only connections that the kernel lists

@@ -556,7 +556,11 @@ cmd_install() {
     install -m 0755 "$BUILD_DIR/$bin" "$STAGE/$bin"
     [ ! -e "$INSTALL_DIR/$bin" ] || cp -p -- "$INSTALL_DIR/$bin" "$STAGE/old/$bin"
   done
-  [ ! -f "$unit" ] || cp -p -- "$unit" "$STAGE/old/$UNIT_NAME"
+  if [ -f "$unit" ]; then
+    # Under its name only once it is whole: end_install puts that one back.
+    cp -p -- "$unit" "$STAGE/unit"
+    mv -- "$STAGE/unit" "$STAGE/old/$UNIT_NAME"
+  fi
   cat > "$STAGE/$UNIT_NAME" << EOF
 $UNIT_MARK; '$SELF uninstall' removes it.
 [Unit]
