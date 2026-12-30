@@ -2,7 +2,7 @@ use enum_map::EnumMap;
 use json_patch::Patch;
 use pipeweaver_profile::{Filter, Profile};
 use pipeweaver_shared::{
-    AppDefinition, AppTarget, Colour, DeviceType, FilterConfig, FilterValue, FilterValueSet,
+    AppDefinition, AppTarget, Colour, DeviceType, EffectLevels, EffectPreset, FilterConfig, FilterValue, FilterValueSet,
     ForeignLinkReport, MuteState, MuteTarget, NodeType, OrderGroup, PortDirection, Quantum,
 };
 use serde::{Deserialize, Serialize};
@@ -157,12 +157,19 @@ pub enum APICommand {
     SetFilterValues(Ulid, Vec<FilterValueSet>),
     RemoveFilter(Ulid),
     MoveFilter(Ulid, usize),
+
+    /// Mixyard: source or target, the id of one of `AudioConfiguration::effect_presets`. Sets the
+    /// strip's effects, all but the input gain, and gives it effects if it has none.
+    SetEffectPreset(Ulid, String),
+    /// Mixyard: the largest levels in the strip's effects since this was last asked.
+    GetEffectLevels(Ulid),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum PWCommandResponse {
     Ok,
     Id(Ulid),
+    EffectLevels(EffectLevels),
     Err(String),
 }
 
@@ -184,6 +191,9 @@ pub struct AudioConfiguration {
     #[serde(default)]
     pub profile_revision: u64,
     pub filter_config: HashMap<Ulid, FilterConfig>,
+    /// Mixyard: the presets of the effects rack.
+    #[serde(default)]
+    pub effect_presets: Vec<EffectPreset>,
     pub devices: EnumMap<DeviceType, Vec<PhysicalDevice>>,
 
     // Default device assignments. The defaults field is legacy, and defaults_id should be used

@@ -655,6 +655,10 @@ pub trait FilterProcessor: Send + 'static {
     /// Called before each cycle with the id of the driver whose clock runs it.
     fn set_driver(&mut self, _driver: u32) {}
 
+    /// Called before each cycle with the graph's sample rate, which can change while the filter
+    /// runs.
+    fn set_rate(&mut self, _rate: u32) {}
+
     /// True: an output port with no buffer this cycle (not linked) is passed
     /// as an empty slice rather than a full-length one whose samples are
     /// dropped. Read once, when the filter is created.

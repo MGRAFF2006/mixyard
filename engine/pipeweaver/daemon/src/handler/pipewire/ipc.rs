@@ -304,6 +304,10 @@ impl IPCHandlerLocal for PipewireManager {
                 .await
                 .map(|_| Resp::Ok),
             Cmd::RemoveFilter(id) => self.filter_custom_remove(id).await.map(|_| Resp::Ok),
+            Cmd::SetEffectPreset(id, preset) => {
+                self.effects_preset(id, &preset).await.map(|_| Resp::Ok)
+            }
+            Cmd::GetEffectLevels(id) => self.effects_levels(id).map(Resp::EffectLevels),
             Cmd::MoveFilter(id, position) => self
                 .filter_custom_move(id, position)
                 .await

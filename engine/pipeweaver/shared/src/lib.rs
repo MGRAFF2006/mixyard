@@ -294,6 +294,47 @@ pub struct FilterProperty {
     pub enum_def: Option<HashMap<u32, String>>,
 }
 
+/// Mixyard: what an effects rack measured: levels in dBFS (-120 is silence) and reductions in dB,
+/// each the largest of its interval.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct EffectLevels {
+    /// After the input gain.
+    pub input: f32,
+    /// What the gate and the compressor compare with their thresholds; silence while they are off.
+    pub gate: f32,
+    pub compressor: f32,
+    pub output: f32,
+    pub gate_reduction: f32,
+    pub compressor_reduction: f32,
+    pub limiter_reduction: f32,
+}
+
+impl Default for EffectLevels {
+    fn default() -> Self {
+        Self {
+            input: -120.0,
+            gate: -120.0,
+            compressor: -120.0,
+            output: -120.0,
+            gate_reduction: 0.0,
+            compressor_reduction: 0.0,
+            limiter_reduction: 0.0,
+        }
+    }
+}
+
+/// Mixyard: a ready-made setting of the effects rack.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EffectPreset {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// For a microphone; the others are for what one listens to.
+    pub microphone: bool,
+    /// Every parameter's value by its symbol, but for the input gain, which a preset keeps.
+    pub values: HashMap<String, FilterValue>,
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct FilterConfig {
     pub name: String,

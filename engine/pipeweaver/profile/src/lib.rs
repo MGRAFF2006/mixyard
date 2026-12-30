@@ -310,6 +310,8 @@ pub enum PWVFilters {
     Gain,
     Bleep,
     RNNoise,
+    /// Mixyard: the live effects rack (`mixyard::dsp::rack`), at most one per strip.
+    Effects,
 }
 
 fn generate_uid() -> Ulid {

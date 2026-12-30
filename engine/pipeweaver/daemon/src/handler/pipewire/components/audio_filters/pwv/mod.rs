@@ -1,3 +1,4 @@
 pub mod bleep;
-pub mod gain;
+pub(crate) mod effects;
+pub(crate) mod gain;
 pub mod rnnoise;

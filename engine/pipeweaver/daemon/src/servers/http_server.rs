@@ -20,7 +20,8 @@ use pipeweaver_ipc::commands::{
     WebsocketResponse,
 };
 use pipeweaver_pipewire::DeviceCut;
-use serde::{Deserialize, Serialize};
+use pipeweaver_shared::EffectLevels;
+use serde::Serialize;
 use serde_json::Value;
 use std::sync::Arc;
 use tokio::sync::broadcast::error::RecvError;
@@ -51,10 +52,13 @@ async fn handle_http_packet(
     handle_packet(request, messenger).await
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MeterEvent {
-    pub(crate) id: Ulid,
-    pub(crate) percent: u8,
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum MeterEvent {
+    /// Of a strip or a mix.
+    Level { id: Ulid, percent: u8 },
+    /// Mixyard: of an effects rack, by its filter id.
+    Effects { id: Ulid, effects: EffectLevels },
 }
 
 #[derive(Debug, Clone)]

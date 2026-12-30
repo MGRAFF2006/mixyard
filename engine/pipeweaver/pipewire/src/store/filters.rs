@@ -359,6 +359,7 @@ impl Store {
                 // allocates, frees or panics.
                 let frames = usize::try_from(position.clock.duration).unwrap_or(usize::MAX);
                 rt.processor.set_driver(position.clock.id);
+                rt.processor.set_rate(position.clock.rate.denom);
                 rt.process(frames);
             })
             .register()
