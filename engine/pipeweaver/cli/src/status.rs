@@ -4,7 +4,8 @@
 
 use crate::mapping::{Desired, Note, db_to_gain};
 use crate::reconcile::{self, Blocked, Step, Waiting, strips};
-use pipeweaver_ipc::commands::{AttachmentState, DaemonStatus};
+use pipeweaver_ipc::commands::{AttachmentState, ButtonState, DaemonStatus, MediaPlayer};
+use pipeweaver_profile::MediaKeys;
 use pipeweaver_shared::{DeviceType, NodeType};
 use serde::Serialize;
 
@@ -31,6 +32,8 @@ pub struct Report {
     pub blocked: Vec<Blocked>,
     /// Every real device attached to a strip, and every desired one.
     pub devices: Vec<DeviceReport>,
+    /// The outputs whose devices' play and skip buttons Mixyard was asked to handle.
+    pub media_keys: Vec<MediaKeysReport>,
     pub warnings: Vec<Warning>,
     /// What the engine does not do as the profile says.
     pub notes: Vec<Note>,
@@ -81,6 +84,26 @@ pub struct DeviceReport {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MediaKeysReport {
+    pub output: String,
+    /// `PROCESS/NAME` of the one application they act on; null for every player heard there.
+    pub primary: Option<String>,
+    pub buttons: Vec<ButtonsReport>,
+    /// The players they act on now.
+    pub players: Vec<MediaPlayer>,
+    /// What keeps them from working; `warnings` says what to do.
+    pub missing: Vec<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ButtonsReport {
+    pub device: String,
+    /// `active`, or why Mixyard does not get them.
+    pub state: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Warning {
     pub code: &'static str,
     pub subject: String,
@@ -114,6 +137,7 @@ impl Report {
             waiting: vec![],
             blocked: vec![],
             devices: vec![],
+            media_keys: vec![],
             warnings: vec![],
             notes: desired.map(|d| d.notes.clone()).unwrap_or_default(),
             foreign_links: None,
@@ -277,6 +301,7 @@ pub fn report(desired: Option<&Desired>, status: &DaemonStatus) -> Report {
         waiting,
         blocked,
         devices,
+        media_keys: media_keys(status),
         warnings: warnings(status),
         notes: desired.map(|d| d.notes.clone()).unwrap_or_default(),
         foreign_links: Some(ForeignLinks {
@@ -285,6 +310,112 @@ pub fn report(desired: Option<&Desired>, status: &DaemonStatus) -> Report {
         }),
         desired_error: None,
     }
+}
+
+/// Why the buttons of a device do not reach Mixyard: a code, and what to do.
+fn no_buttons(state: ButtonState) -> Option<(&'static str, &'static str)> {
+    Some(match state {
+        ButtonState::Active => return None,
+        ButtonState::NotConnected => ("not-connected", "is not connected"),
+        ButtonState::NotFound => (
+            "no-buttons-found",
+            "has no buttons that Mixyard can find, so they do what the desktop makes of them",
+        ),
+        ButtonState::Ambiguous => (
+            "ambiguous-buttons",
+            "cannot be told from another device with the same name or several sets of buttons, so \
+             the desktop keeps them",
+        ),
+        ButtonState::OtherKeys => (
+            "other-keys",
+            "has other keys too, such as volume, which would stop working; the desktop keeps them \
+             all",
+        ),
+        ButtonState::NoAccess => (
+            "no-access",
+            "has buttons that you may not read: add your user to the group `input` and log in again",
+        ),
+        ButtonState::Busy => (
+            "buttons-in-use",
+            "has buttons that another program has taken",
+        ),
+        ButtonState::Shared => (
+            "shared-device",
+            "belongs to another output too, which has its buttons",
+        ),
+    })
+}
+
+pub fn media_keys(status: &DaemonStatus) -> Vec<MediaKeysReport> {
+    let outputs = status.audio.profile.devices.targets.physical_devices.iter();
+    outputs
+        .filter(|output| output.media_keys != MediaKeys::Off)
+        .map(|output| {
+            let state = status.media_keys.get(&output.description.id);
+            let state = state.cloned().unwrap_or_default();
+            let buttons: Vec<_> = (output.attached_devices.iter().zip(&state.buttons)).collect();
+            let mut missing: Vec<_> = (buttons.iter())
+                .filter_map(|(_, state)| Some(no_buttons(**state)?.0))
+                .collect();
+            if output.attached_devices.is_empty() {
+                missing.push("no-device");
+            }
+            if state.no_session_bus {
+                missing.push("no-session-bus");
+            } else if state.players.is_empty() {
+                missing.push("no-player");
+            }
+            MediaKeysReport {
+                output: output.description.name.clone(),
+                primary: match &output.media_keys {
+                    MediaKeys::Primary { process, name } => Some(format!("{process}/{name}")),
+                    _ => None,
+                },
+                buttons: (buttons.into_iter())
+                    .map(|(device, state)| ButtonsReport {
+                        device: device.name.clone().unwrap_or_default(),
+                        state: no_buttons(*state).map_or("active", |(code, _)| code),
+                    })
+                    .collect(),
+                players: state.players,
+                missing,
+            }
+        })
+        .collect()
+}
+
+/// Buttons Mixyard was asked to handle and cannot. That nothing plays, or a device is not
+/// connected, is no fault.
+fn button_warnings(status: &DaemonStatus) -> Vec<Warning> {
+    let mut out = vec![];
+    for output in &status.audio.profile.devices.targets.physical_devices {
+        let Some(state) = status.media_keys.get(&output.description.id) else {
+            continue;
+        };
+        let mut warn = |message| {
+            out.push(Warning {
+                code: "media-keys",
+                subject: output.description.name.clone(),
+                message,
+            });
+        };
+        for (device, &state) in output.attached_devices.iter().zip(&state.buttons) {
+            if let Some((_, why)) = no_buttons(state).filter(|(code, _)| *code != "not-connected") {
+                let name = device.description.as_ref().or(device.name.as_ref());
+                warn(format!("{} {why}", name.map_or("its device", |n| n)));
+            }
+        }
+        if state.no_session_bus {
+            warn("Mixyard cannot reach the session bus, and so no player".into());
+        }
+        if !state.unplaced.is_empty() {
+            warn(format!(
+                "Mixyard cannot tell where these play, so the buttons leave them alone: {}",
+                state.unplaced.join(", ")
+            ));
+        }
+    }
+    out
 }
 
 /// What silences or distorts the applied audio although no send says so.
@@ -344,6 +475,7 @@ fn warnings(status: &DaemonStatus) -> Vec<Warning> {
                 .into(),
         });
     }
+    out.extend(button_warnings(status));
     let sources = &profile.devices.sources;
     let buttons = sources
         .physical_devices
@@ -388,10 +520,10 @@ fn warnings(status: &DaemonStatus) -> Vec<Warning> {
 mod tests {
     use super::*;
     use crate::mapping::{DesiredSend, DesiredSource, DesiredTarget};
-    use pipeweaver_ipc::commands::PhysicalDevice;
+    use pipeweaver_ipc::commands::{MediaKeysState, PhysicalDevice};
     use pipeweaver_profile::{
         DeviceDescription, Mix, MixSend, PhysicalDeviceDescriptor, PhysicalSourceDevice,
-        VirtualTargetDevice,
+        PhysicalTargetDevice, VirtualTargetDevice,
     };
     use pipeweaver_shared::MuteTarget;
     use ulid::Ulid;
@@ -568,6 +700,63 @@ mod tests {
         // Muted, the second send does not count.
         status.audio.profile.sends[1].muted = true;
         assert!(super::report(None, &status).warnings.is_empty());
+    }
+
+    #[test]
+    fn buttons_that_do_not_work_are_reported_with_the_reason() {
+        let mut status = engine(AttachmentState::Active);
+        let output = |name: &str, media_keys| PhysicalTargetDevice {
+            description: DeviceDescription {
+                id: Ulid::generate(),
+                name: name.into(),
+                colour: Default::default(),
+            },
+            attached_devices: vec![PhysicalDeviceDescriptor {
+                name: Some(format!("bluez_output.{name}")),
+                description: Some(format!("{name} headset")),
+            }],
+            media_keys,
+            ..Default::default()
+        };
+        let primary = MediaKeys::Primary {
+            process: "zen".into(),
+            name: "Zen".into(),
+        };
+        let outputs = [
+            output("Left", MediaKeys::Off),
+            output("Right", primary),
+            output("Room", MediaKeys::Heard),
+        ];
+        let state = |button, players| MediaKeysState {
+            buttons: vec![button],
+            players,
+            ..Default::default()
+        };
+        let plays = MediaPlayer {
+            name: "Zen".into(),
+            playing: true,
+        };
+        for (output, state) in outputs[1..].iter().zip([
+            state(ButtonState::NoAccess, vec![]),
+            state(ButtonState::Active, vec![plays]),
+        ]) {
+            status.media_keys.insert(output.description.id, state);
+        }
+        status.audio.profile.devices.targets.physical_devices = outputs.to_vec();
+        let report = report(None, &status);
+        let keys = &report.media_keys;
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0].primary.as_deref(), Some("zen/Zen"));
+        assert_eq!(keys[0].missing, ["no-access", "no-player"]);
+        assert_eq!(keys[1].buttons[0].state, "active");
+        assert!(keys[1].missing.is_empty());
+        let warnings = &report.warnings;
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(
+            (warnings[0].code, &*warnings[0].subject),
+            ("media-keys", "Right")
+        );
+        assert!(warnings[0].message.starts_with("Right headset has buttons"));
     }
 
     #[test]

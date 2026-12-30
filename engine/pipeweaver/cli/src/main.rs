@@ -46,6 +46,7 @@ Usage:
   mixyard apps route APPLICATION CHANNEL
   mixyard apps release APPLICATION [plays|records]
   mixyard keep-level OUTPUT on|off
+  mixyard media-keys OUTPUT off|heard|primary APPLICATION
   mixyard stop
 
 Start with `setup`: it asks for your microphone and headphones, sets up two
@@ -74,6 +75,11 @@ the engine's own: `apply` and `status` leave them alone.
 virtual output it records from, now and every time it runs; `apps release`
 takes that back. An output keeps its level when a program such as a call app
 changes it, unless `keep-level` is off.
+
+`media-keys` lets the play and skip buttons on an output's headset or speaker
+act on the players heard there, or on one application (PROCESS/NAME), instead
+of on what the desktop takes for the current player. A player that is heard on
+several outputs pauses on all of them.
 
 Exit codes: 0 done (a status or plan may still report problems), 2 usage,
 3 invalid input or policy, 4 I/O or no daemon, 5 profile store conflict,
@@ -104,6 +110,9 @@ fn run(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     }
     if name == "keep-level" {
         return apps::keep_level(&args[1..], output);
+    }
+    if name == "media-keys" {
+        return apps::media_keys(&args[1..], output);
     }
     if name == "effects" {
         return effects::run(&args[1..], output);

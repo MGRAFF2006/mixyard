@@ -13,6 +13,8 @@ import {
   is_source, nameError
 } from "@/app/util.js";
 import {websocket} from "@/app/sockets.js";
+import {store} from "@/app/store.js";
+import {choices, notes} from "@/app/media_keys.js";
 import ModalOverlay from "@/views/desktop/components/ModalOverlay.vue";
 
 export default {
@@ -291,6 +293,23 @@ export default {
         .catch(error => alert(`${error}`));
     },
 
+    hasButtons() {
+      return get_device_type(this.getId()) === DeviceType.PhysicalTarget;
+    },
+
+    getMediaKeyChoices() {
+      return choices(store.getAudio(), this.getDevice().media_keys);
+    },
+
+    getMediaKeyNotes() {
+      return notes(this.getDevice(), store.getStatus().media_keys?.[this.getId()]);
+    },
+
+    onMediaKeysClicked(keys) {
+      websocket.send_command({"SetTargetMediaKeys": [this.getId(), keys]})
+        .catch(error => alert(`${error}`));
+    },
+
     onFilterClicked(e) {
       this.filter_callback(e);
       this.$refs.popup.hideDialog();
@@ -393,6 +412,23 @@ export default {
           <font-awesome-icon v-if="getDevice().keep_level" :icon="['fas', 'check']"/>
         </span>
         <span>Other programs can't change the level</span>
+      </div>
+    </template>
+    <template v-if="hasButtons()">
+      <div class="separator"/>
+      <div class="entry-base"
+           title="A player that is heard on other outputs too pauses there as well">
+        Play and skip buttons on the device act on:
+      </div>
+      <div v-for="choice of getMediaKeyChoices()" :key="choice.label" class="entry"
+           @click="onMediaKeysClicked(choice.keys)">
+        <span class="selected">
+          <font-awesome-icon v-if="choice.selected" :icon="['fas', 'check']"/>
+        </span>
+        <span>{{ choice.label }}</span>
+      </div>
+      <div v-for="note of getMediaKeyNotes()" :key="note.text" :class="{pending: note.problem}" class="note">
+        {{ note.text }}
       </div>
     </template>
     <div class="separator"/>
@@ -501,8 +537,16 @@ button:hover {
   font-size: 0.9em;
 }
 
-.grant.pending {
+.grant.pending,
+.note.pending {
   color: #e5c07b;
+}
+
+.note {
+  max-width: 320px;
+  padding: 4px 25px 4px 26px;
+  text-align: left;
+  font-size: 0.9em;
 }
 
 .not_connected {
