@@ -279,6 +279,16 @@ export default {
     }
   },
   computed: {
+    levelAttempts() {
+      return store.getAudio().level_attempts?.[this.id] ?? 0;
+    },
+
+    keptTitle() {
+      const times = this.levelAttempts === 1 ? "once" : `${this.levelAttempts} times`;
+      return `Another program tried to change this level ${times}, as call apps do. Mixyard kept yours.`
+        + " You can allow it in the channel's menu.";
+    },
+
     /** What the effects button says: the state one can hear. */
     effects() {
       const configs = this.getDevice().filters
@@ -370,6 +380,9 @@ export default {
       <div v-if="isOutput()">
         <MixSelector :target_id="id"/>
       </div>
+      <button v-if="levelAttempts > 0" class="kept" :title="keptTitle" @click="menu_click">
+        Level kept
+      </button>
 
       <div v-if="hasBasicMute()" :class="{active: isMuteA()}" class="buttons">
         <button @click="event => mute_click('A', event)">
@@ -609,6 +622,20 @@ export default {
 .mute .buttons.active div::after,
 .mute .buttons.active button::after {
   opacity: 1;
+}
+
+.kept {
+  all: unset;
+  padding: 5px 8px;
+  text-align: center;
+  color: var(--orange);
+  background: var(--mix-button-background);
+  cursor: pointer;
+}
+
+.kept:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: -2px;
 }
 
 .mute .effects button {

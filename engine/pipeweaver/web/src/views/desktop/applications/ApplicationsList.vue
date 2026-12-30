@@ -80,8 +80,6 @@ export default {
       const anchor = (e && e.currentTarget) ? e.currentTarget : (e && e.target) ? e.target : undefined;
       const event = Object.assign({}, e, {target: anchor});
 
-      console.log(this.$refs.popups[type]);
-
       if (this.$refs.popups && this.$refs.popups[type]) {
         // pass the anchor element (instead of the raw target)
         this.$refs.popups[type].showDialog(event, undefined, undefined, true);
@@ -95,7 +93,6 @@ export default {
         const devices = this.getDeviceList(direction);
         const deviceList = Object.values(devices);
 
-        console.log(deviceList.length);
         if (!deviceList.length) return '95px';
 
         const canvas = document.createElement('canvas');
@@ -105,11 +102,9 @@ export default {
         let maxWidth = 0;
         deviceList.forEach(device => {
           const width = ctx.measureText(device).width + 5;
-          console.log("Measured as " + width);
           maxWidth = Math.max(maxWidth, width);
         });
 
-        console.log("maxWidth: " + maxWidth);
         return maxWidth + 'px';
       };
     }
@@ -145,11 +140,11 @@ export default {
       </div>
     </div>
     <div>
-      <b>Output</b>
+      <b>Applications that play</b>
       <ProcessList :is-source="true"/>
     </div>
     <div>
-      <b>Input</b>
+      <b>Applications that record or call</b>
       <ProcessList :is-source="false"/>
     </div>
   </div>

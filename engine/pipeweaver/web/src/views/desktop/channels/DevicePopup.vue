@@ -286,6 +286,11 @@ export default {
       this.$refs.popup.hideDialog();
     },
 
+    onKeepLevelClicked() {
+      websocket.send_command({"SetTargetKeepLevel": [this.getId(), !this.getDevice().keep_level]})
+        .catch(error => alert(`${error}`));
+    },
+
     onFilterClicked(e) {
       this.filter_callback(e);
       this.$refs.popup.hideDialog();
@@ -378,6 +383,16 @@ export default {
            @click="e => onGrantClick(device)">
         <span class="selected"></span>
         <span class="title">{{ getGrantLabel(device) }}</span>
+      </div>
+    </template>
+    <template v-if="isTargetNode()">
+      <div class="separator"/>
+      <div class="entry" title="Call apps like to turn their microphone up and down by themselves"
+           @click="onKeepLevelClicked">
+        <span class="selected">
+          <font-awesome-icon v-if="getDevice().keep_level" :icon="['fas', 'check']"/>
+        </span>
+        <span>Other programs can't change the level</span>
       </div>
     </template>
     <div class="separator"/>

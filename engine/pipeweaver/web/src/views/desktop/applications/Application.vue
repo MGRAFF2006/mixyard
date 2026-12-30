@@ -43,8 +43,8 @@ export default {
 
     get_application_target(app) {
       const profile = store.getProfile && store.getProfile();
-      if (!profile || !profile.application_mapping) return "-1";
-      const mappingRoot = profile.application_mapping[this.get_source_key()] || {};
+      if (!profile || !profile.application_routes) return "-1";
+      const mappingRoot = profile.application_routes[this.get_source_key()] || {};
       const process = mappingRoot[this.processName] || {};
       return process[app] !== undefined ? String(process[app]) : "-1";
     },
@@ -97,7 +97,13 @@ export default {
           "ClearApplicationRoute": definition
         }
       }
-      websocket.send_command(command);
+      websocket.send_command(command).catch(error => alert(`${error}`));
+    },
+
+    routeTitle(app) {
+      return this.isSource
+        ? `Where ${app} plays. Mixyard remembers your choice and sends it there every time.`
+        : `What ${app} records. Mixyard remembers your choice and gives it that mix every time.`;
     },
 
     on_app_click(e, index) {
@@ -367,7 +373,7 @@ export default {
       <div :class="{ 'selected': this.get_application_target(app) === '-1' }"
            :style="{ 'min-width': `calc(${maxDeviceNameWidth} + 3px)` }" class="entry"
            @click="set_application_target(app, index, '-1')">
-        <span class="title">Default</span>
+        <span class="title">System default</span>
       </div>
 
       <div v-for="device in get_devices()">
@@ -384,12 +390,11 @@ export default {
     <div class="app">
       <div class="name">{{ app }}</div>
       <div :style="{ width: `calc(${maxDeviceNameWidth} + 25px)` }" class="selector">
-        <!-- Mixyard does not move applications yet; the daemon refuses it. -->
-        <div class="inner read-only"
-             title="Moving applications is not available in this Mixyard version; choose a Mixyard device in your system's sound settings">
-          <span v-if="this.get_application_target(app) === '-1'">Default</span>
+        <button class="inner" :title="routeTitle(app)" @click="e => open_selector(e, app, index)">
+          <span v-if="this.get_application_target(app) === '-1'">System default</span>
           <span v-else>{{ this.get_application_target_name(app) }}</span>
-        </div>
+          <font-awesome-icon :icon="['fas', 'angle-down']"/>
+        </button>
       </div>
       <div class="settings">
         <button v-if="!hasPending(app)" ref="app_icon" :title="'Open'" class="settings-btn"
@@ -423,12 +428,6 @@ export default {
 </template>
 
 <style scoped>
-.app .selector .inner.read-only,
-.app .selector .inner.read-only:hover {
-  cursor: default;
-  background-color: transparent;
-}
-
 .app {
   display: flex;
   flex-direction: row;
