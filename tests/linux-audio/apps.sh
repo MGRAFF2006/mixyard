@@ -27,6 +27,16 @@ app_start() {
 }
 app_stop() { kill -INT "$1"; wait "$1" 2> /dev/null || true; }
 
+# app_route APPLICATION CHANNEL: once Mixyard lists it, a moment after its start.
+app_route() {
+  local _
+  for _ in $(seq 25); do
+    mixyard_json apps route "$@" 2> /dev/null && return 0
+    sleep 0.2
+  done
+  mixyard_json apps route "$@"
+}
+
 # app_linked FROM TO: within 5 s both channels of FROM go to TO and nowhere else.
 app_linked() {
   local _
@@ -81,7 +91,7 @@ apps_cases() {
   app_start tunebox Tunebox play; player=$APP_PID
   app_start chatter Chatter play; other=$APP_PID
   check "an application nobody chose a channel for plays into the default device" app_linked harness.tunebox ci_hw_sink
-  check "mixyard apps route moves it" mixyard_json apps route Tunebox Tunes
+  check "mixyard apps route moves it" app_route Tunebox Tunes
   check "its stream goes to the channel" app_linked harness.tunebox mixyard_tunes
   check "another application stays where it was" app_linked harness.chatter ci_hw_sink
   # Both play with the role "Music", under which WirePlumber keeps one target for all of them.
@@ -108,7 +118,7 @@ apps_cases() {
   # A recorder that never picked a device gets the recording mix.
   app_start tapedeck Tapedeck record; recorder=$APP_PID
   check "a recorder starts on the default microphone" app_linked ci_hw_source harness.tapedeck
-  check "mixyard apps route gives it the mix" mixyard_json apps route tapedeck Taped
+  check "mixyard apps route gives it the mix" app_route tapedeck Taped
   check "the recorder records the mix" app_linked mixyard_taped harness.tapedeck
   app_stop "$recorder"
   app_start tapedeck Tapedeck record; recorder=$APP_PID
@@ -124,7 +134,7 @@ apps_cases() {
   check "it plays into the default device again" app_linked harness.tunebox ci_hw_sink
 
   # A channel that is removed takes its applications' choice with it.
-  mixyard_json apps route Tunebox Tunes || fail "the second route was refused"
+  app_route Tunebox Tunes || fail "the second route was refused"
   check "routed again" app_linked harness.tunebox mixyard_tunes
   cli node edit Tunes remove
   check "without its channel it plays into the default device" app_linked harness.tunebox ci_hw_sink
@@ -149,7 +159,7 @@ apps_cases() {
   wait_node ci_other_sink > /dev/null || fail "ci_other_sink did not appear"
   move_stream harness.chatter ci_other_sink
   check "a player is moved to other speakers by hand" app_linked harness.chatter ci_other_sink
-  mixyard_json apps route Tunebox Tunes || fail "the third route was refused"
+  app_route Tunebox Tunes || fail "the third route was refused"
   app_stop "$player"
   for n in 1 2 3 4 5; do
     app_start tunebox Tunebox play; player=$APP_PID
@@ -187,7 +197,7 @@ sys.exit([a["streams"] for a in apps if a["application"] == "Tunebox"] != [[{"ch
   pw-metadata -d "$(pw_id harness.chatter)" target.object > /dev/null
   pw-metadata -d "$(pw_id harness.chatter)" target.node > /dev/null
   check "the other player is back on the default device" app_linked harness.chatter ci_hw_sink
-  mixyard_json apps route Tunebox Melodies || fail "the fourth route was refused"
+  app_route Tunebox Melodies || fail "the fourth route was refused"
   app_stop "$other"
   app_start chatter Chatter play; other=$APP_PID
   sleep 1
