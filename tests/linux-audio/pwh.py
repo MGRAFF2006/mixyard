@@ -627,9 +627,9 @@ def cmd_steady(args):
                 last = i
                 wrong.add(i // block)
         # How long it is not the tone at a stretch, in blocks of 10 ms: silence, or a constant, has no
-        # jumps inside. Only asked if there is a jump to excuse.
+        # jumps inside. On every channel, as one may fade away while the other has the jump.
         stretch = 0
-        for b in range(len(x) // block if args.stalls and wrong else 0):
+        for b in range(len(x) // block if args.stalls else 0):
             good = b not in wrong and abs(level(x[b * block:(b + 1) * block]) / args.amplitude - 1) <= 0.1
             stretch = 0 if good else stretch + 1
             longest = max(longest, stretch)
