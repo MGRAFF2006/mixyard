@@ -40,7 +40,7 @@ pub const COMMANDS: [&str; 9] = [
     "apply", "status", "set", "mute", "unmute", "stop", "consent", "arm", "disarm",
 ];
 
-fn usage() -> CliError {
+pub fn usage() -> CliError {
     CliError::new("usage", crate::USAGE, 2)
 }
 
@@ -91,11 +91,11 @@ fn keeps_changing(revision: u64) -> CliError {
     ))
 }
 
-fn rejected(message: String) -> CliError {
+pub fn rejected(message: String) -> CliError {
     CliError::new("engine-rejected", message, 6)
 }
 
-fn text(arg: &OsString) -> Result<&str, CliError> {
+pub fn text(arg: &OsString) -> Result<&str, CliError> {
     arg.to_str()
         .ok_or_else(|| CliError::new("usage", "Arguments must be UTF-8", 2))
 }
