@@ -519,6 +519,14 @@ fn coming_back_on_never_passes_the_ceiling() {
 }
 
 #[test]
+fn a_limiter_that_just_started_reports_no_limiting() {
+    let v = values(&[(id::LIMITER_ON, 1.0), (id::LIMITER_CEILING, -12.0)]);
+    let mut rack = Rack::new(RATE, v);
+    run(&mut rack, &sine(440.0, 0.001, 1024));
+    assert_eq!(rack.take_levels().limiter_reduction, 0.0);
+}
+
+#[test]
 fn a_falling_ceiling_holds_for_every_frame() {
     let mut rack = Rack::new(
         RATE,

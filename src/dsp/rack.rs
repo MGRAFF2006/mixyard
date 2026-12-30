@@ -1433,7 +1433,10 @@ impl Rack {
             // what the ceiling has come down since, the whole sound comes down:
             // that holds it, and unlike cutting off peaks it makes no edge.
             let gain = gain * (ceiling / limiter.ceilings[oldest]).min(1.0);
-            self.levels.limiter_gain_loss = self.levels.limiter_gain_loss.max(1.0 - gain);
+            // What leaves right after a reset is no sound yet.
+            if limiter.frame > limiter.latency() as u64 {
+                self.levels.limiter_gain_loss = self.levels.limiter_gain_loss.max(1.0 - gain);
+            }
             for (index, channel) in block.iter_mut().enumerate().take(channels) {
                 channel[frame] = limiter.line[oldest][index] * gain;
             }
