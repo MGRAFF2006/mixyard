@@ -181,8 +181,9 @@ pub fn fit(id: usize, value: f32) -> f32 {
     }
 }
 
-/// A complete setting. Applying it leaves the input gain alone, which depends
-/// on the microphone and not on the sound wanted.
+/// A complete setting. Applying it leaves alone what depends on the microphone
+/// and the room and not on the sound wanted: the input gain, and the gate's
+/// threshold once it is one that no preset has.
 #[derive(Clone, Copy, Debug)]
 pub struct Preset {
     pub id: &'static str,
@@ -198,9 +199,18 @@ impl Preset {
     /// The values after applying this to `current`.
     pub fn apply(&self, current: &Values) -> Values {
         let mut values = Values::default();
-        values.set(id::INPUT_GAIN, current.get(id::INPUT_GAIN));
         for &(id, value) in self.changes {
             values.set(id, value);
+        }
+        values.set(id::INPUT_GAIN, current.get(id::INPUT_GAIN));
+        let threshold = current.get(id::GATE_THRESHOLD);
+        let stock = threshold == PARAMS[id::GATE_THRESHOLD].default
+            || PRESETS
+                .iter()
+                .flat_map(|preset| preset.changes)
+                .any(|&(id, value)| id == id::GATE_THRESHOLD && value == threshold);
+        if !stock {
+            values.set(id::GATE_THRESHOLD, threshold);
         }
         values
     }

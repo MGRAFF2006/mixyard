@@ -39,10 +39,11 @@ export default {
   },
 
   methods: {
-    open() {
+    open(opener) {
       this.search = "";
-      this.$refs.modal.openModal(undefined, undefined);
+      this.$refs.modal.openModal(this.$refs.search, opener);
     },
+
 
     selectFilter(type, uri) {
       this.$emit("select", type, uri);
@@ -64,9 +65,11 @@ export default {
     <div class="add-filter-modal">
       <input
         v-model="search"
+        ref="search"
         class="filter-search"
+        aria-label="Search filters"
+        @keydown.enter.prevent="filteredFilters[0] && selectFilter(filteredFilters[0].type, filteredFilters[0].uri)"
         placeholder="Search filters..."
-        autofocus
       />
 
       <div class="filter-list">

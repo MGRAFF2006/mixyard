@@ -22,9 +22,9 @@ Click **Effects** on a channel and choose a starting point:
 
 For a microphone, first press **Set gain from my voice** and speak as you
 would in a call, then **Measure my room** and stay silent. The first sets the
-input gain so that your voice peaks near −10 dB, the second sets the gate just
-above the noise of your room. A preset never changes the input gain, but it
-does set the gate, so measure the room after choosing one.
+input gain so that your voice peaks near −10 dB, the second sets the gate a few
+dB above the noise of your room. Changing the gain later moves the gate along.
+Neither is lost when you choose another preset.
 
 The meters show what each stage gets and how far it turns down. The white
 lines in the gate's and the compressor's meter are their thresholds and can be
@@ -58,7 +58,8 @@ image stays where it is.
   gate. It opens at the threshold and closes 3 dB below it after the hold
   time, so it does not flutter.
 - **Equalizer:** low shelf, three bells, high shelf, ±18 dB each. In the
-  curve, drag a point; the mouse wheel changes how narrow the selected bell is.
+  curve, drag a point; the mouse wheel on a point changes how wide it reaches.
+  With the keyboard: arrow keys, Page Up and Page Down, Home for 0 dB.
 - **Compressor:** feed-forward, on sample peaks, with an optional soft knee and
   make-up gain.
 - **Delay:** 1 ms to 1 s. At 100 % delayed it only holds the sound back, to

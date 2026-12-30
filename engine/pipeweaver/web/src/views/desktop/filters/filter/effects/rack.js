@@ -38,6 +38,22 @@ export function roundedFor(symbol, value) {
   return /_q$/.test(symbol) ? Math.round(value * 100) / 100 : rounded(value);
 }
 
+/** The number someone typed: "2,5k", "1.500 Hz", "−5 dB", "1 s", "4:1"; undefined if it is none. */
+export function parseValue(typed, unit) {
+  const text = typed.trim().toLowerCase().replace("−", "-");
+  const match = /^([+-]?\d+(?:[.,]\d+)?)\s*(k|khz|hz|ms|s|db|%|:\s*1)?$/.exec(text);
+  if (!match) return undefined;
+  const [, number, suffix] = match;
+  // "1.500" is fifteen hundred where that can be meant.
+  if (/^\d{1,3}[.,]\d{3}$/.test(number) && !suffix?.startsWith("k") && suffix !== "s"
+    && (unit === "Hz" || unit === "ms")) {
+    return Number(number.replace(/[.,]/, ""));
+  }
+  const value = Number(number.replace(",", "."));
+  const thousands = (unit === "Hz" && suffix?.startsWith("k")) || (unit === "ms" && suffix === "s");
+  return thousands ? value * 1000 : value;
+}
+
 export const BANDS = [
   {label: 'Low', shape: 'low', freq: 'eq_low_freq', gain: 'eq_low_gain'},
   {label: '1', shape: 'bell', freq: 'eq_1_freq', gain: 'eq_1_gain', q: 'eq_1_q'},
@@ -101,17 +117,25 @@ export function response(value, frequencies) {
   });
 }
 
+const STAGES = ["lowcut_on", "gate_on", "eq_on", "comp_on", "delay_on", "limiter_on"];
+/** They fit the room and the microphone, not the sound. */
+const OF_THE_ROOM = ["enabled", "gate_threshold"];
+
 /**
  * The preset these values are, or the one they came from (`changed`) while most values are still
- * its own. A preset does not set the input gain, and nobody hears the values of a stage that is off.
+ * its own. Nobody hears the values of a stage that is off.
  */
 export function matchPreset(presets, value) {
+  if (!STAGES.some((stage) => value(stage))) return undefined;
   const stage = (symbol) => symbol.split('_')[0];
   let best;
   for (const preset of presets) {
+    // Another set of stages is another sound, but for one switched by hand.
+    const switched = STAGES.filter((stage) => value(stage) !== Object.values(preset.values[stage])[0]);
+    if (switched.length > 1) continue;
     let differs = 0;
     for (const [symbol, typed] of Object.entries(preset.values)) {
-      if (symbol === 'enabled') continue;
+      if (OF_THE_ROOM.includes(symbol)) continue;
       const wanted = Object.values(typed)[0];
       const own = value(symbol);
       if (typeof wanted === 'boolean') {

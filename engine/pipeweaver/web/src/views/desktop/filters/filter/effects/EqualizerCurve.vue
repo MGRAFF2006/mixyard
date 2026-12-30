@@ -72,6 +72,9 @@ export default {
     },
     grab(event, index) {
       this.dragging = index;
+      const band = BANDS[index];
+      this.before = {[band.freq]: this.value(band.freq), [band.gain]: this.value(band.gain)};
+      event.currentTarget.focus();
       this.$emit("select", index);
       this.$refs.plot.setPointerCapture(event.pointerId);
     },
@@ -84,6 +87,23 @@ export default {
     },
     key(event, index) {
       const band = BANDS[index];
+      if (event.key === "Escape" && this.dragging !== undefined) {
+        // Takes the drag back; the window stays.
+        this.dragging = undefined;
+        this.escaped = true;
+        this.$emit("change", this.before);
+        return;
+      }
+      if (event.key === "PageUp" || event.key === "PageDown") {
+        event.preventDefault();
+        this.widen(index, event.key === "PageDown" ? 1 : -1);
+        return;
+      }
+      if (event.key === "Home") {
+        event.preventDefault();
+        this.$emit("change", {[band.gain]: 0});
+        return;
+      }
       const [across, up] = {
         ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1],
       }[event.key] ?? [];
@@ -91,15 +111,20 @@ export default {
       event.preventDefault();
       this.move(index, this.value(band.freq) * 2 ** (across / 12), this.value(band.gain) + up * 0.5);
     },
-    widen(event) {
-      const {q} = BANDS[this.selected];
+    dropped(event) {
+      if (this.escaped) event.stopPropagation();
+      this.escaped = false;
+    },
+    widen(index, direction) {
+      this.$emit("select", index);
+      const {q} = BANDS[index];
       if (!q) return;
-      const next = this.value(q) * (event.deltaY > 0 ? 1.1 : 1 / 1.1);
+      const next = this.value(q) * (direction > 0 ? 1.1 : 1 / 1.1);
       this.$emit("change", {[q]: Math.round(this.clamp(q, next) * 100) / 100});
     },
     describe(handle) {
       const band = BANDS[handle.index];
-      return `Band ${band.label}: ${this.value(band.gain)} dB at ${Math.round(this.value(band.freq))} Hz`;
+      return `Band ${band.label}: ${this.value(band.gain)} dB at ${Math.round(this.value(band.freq))} Hz. Arrow keys move it, Page Up and Page Down change its width, Home sets 0 dB.`;
     },
   },
 };
@@ -108,7 +133,7 @@ export default {
 <template>
   <svg ref="plot" class="plot" :class="{inactive: !active}" :viewBox="`0 0 ${size.width} ${size.height}`"
        role="group" aria-label="Equalizer curve" @pointermove="drag" @pointerup="dragging = undefined"
-       @pointercancel="dragging = undefined" @wheel.prevent="widen">
+       @pointercancel="dragging = undefined">
     <g class="grid">
       <template v-for="line of grid.frequencies" :key="line.text">
         <line :x1="line.x" :x2="line.x" y1="0" :y2="size.height"/>
@@ -124,7 +149,8 @@ export default {
     <g v-for="handle of handles" :key="handle.index" class="handle" tabindex="0" role="button"
        :class="{selected: handle.index === selected}" :aria-label="describe(handle)"
        :transform="`translate(${handle.x},${handle.y})`" @pointerdown.prevent="grab($event, handle.index)"
-       @focus="$emit('select', handle.index)" @keydown="key($event, handle.index)">
+       @focus="$emit('select', handle.index)" @keydown="key($event, handle.index)"
+       @keyup.esc="dropped" @wheel.prevent="widen(handle.index, $event.deltaY)">
       <circle class="reach" r="20"/>
       <circle class="dot" r="11"/>
       <text dy="4">{{ handle.label[0] }}</text>

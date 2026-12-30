@@ -1,5 +1,5 @@
 <script>
-import {fromPosition, isLogarithmic, roundedFor, toPosition, unitOf} from "./rack.js";
+import {fromPosition, isLogarithmic, parseValue, roundedFor, toPosition, unitOf} from "./rack.js";
 
 const STEPS = 1000;
 
@@ -12,6 +12,8 @@ export default {
     label: {type: String, required: true},
     hint: {type: String, default: undefined},
     disabled: {type: Boolean, default: false},
+    /** For a parameter the rack does not know: its unit, on a linear scale. */
+    unitText: {type: String, default: undefined},
   },
 
   computed: {
@@ -19,14 +21,14 @@ export default {
       return {
         min: this.param.min,
         max: this.param.max,
-        logarithmic: isLogarithmic(this.param.symbol),
+        logarithmic: this.unitText === undefined && isLogarithmic(this.param.symbol),
       };
     },
     unit() {
-      return unitOf(this.param.symbol);
+      return this.unitText ?? unitOf(this.param.symbol);
     },
     shown() {
-      return roundedFor(this.param.symbol, this.value);
+      return this.round(this.value);
     },
     position() {
       return Math.round(toPosition(this.value, this.range) * STEPS);
@@ -37,16 +39,34 @@ export default {
   },
 
   methods: {
+    round(value) {
+      // A range of one, such as a share, needs two digits.
+      if (this.param.max <= 1) return Math.round(value * 100) / 100;
+      return roundedFor(this.param.symbol, value);
+    },
     slide(event) {
       const value = fromPosition(event.target.value / STEPS, this.range);
-      this.$emit("change", roundedFor(this.param.symbol, value));
+      this.$emit("change", this.round(value));
     },
     type(event) {
-      const value = Number.parseFloat(event.target.value.replace(",", "."));
-      if (Number.isFinite(value)) {
+      const value = parseValue(event.target.value, this.unit);
+      if (value !== undefined) {
         this.$emit("change", Math.min(this.param.max, Math.max(this.param.min, value)));
       }
+      this.$nextTick(() => {
+        event.target.value = this.shown;
+      });
+    },
+    /** The first Escape takes back what was typed; the next one is the window's. */
+    cancel(event) {
+      this.cancelled = event.target.value !== `${this.shown}`;
+      if (!this.cancelled) return;
       event.target.value = this.shown;
+      event.target.select();
+    },
+    cancelledKey(event) {
+      if (this.cancelled) event.stopPropagation();
+      this.cancelled = false;
     },
   },
 };
@@ -58,7 +78,8 @@ export default {
     <span class="entry">
       <input class="number" type="text" inputmode="decimal" :value="shown" :disabled="disabled"
              :aria-label="`${label}, ${unit}`" @change="type" @keyup.enter="$event.target.blur()"
-             @focus="$event.target.select()"/>
+             @focus="$event.target.select()"
+             @keydown.esc="cancel" @keyup.esc="cancelledKey"/>
       <span class="unit">{{ unit }}</span>
     </span>
     <input class="slide" type="range" min="0" :max="steps" :value="position" :disabled="disabled"

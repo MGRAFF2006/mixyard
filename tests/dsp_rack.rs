@@ -487,6 +487,16 @@ fn presets_keep_the_input_gain_and_tame_a_voice() {
 }
 
 #[test]
+fn a_preset_keeps_a_measured_gate_but_not_another_presets() {
+    let podcast = preset("podcast").unwrap();
+    let measured = values(&[(id::GATE_ON, 1.0), (id::GATE_THRESHOLD, -41.0)]);
+    assert_eq!(podcast.apply(&measured).get(id::GATE_THRESHOLD), -41.0);
+    let from_calls = preset("clear-voice").unwrap().apply(&Values::default());
+    let own = podcast.apply(&Values::default()).get(id::GATE_THRESHOLD);
+    assert_eq!(podcast.apply(&from_calls).get(id::GATE_THRESHOLD), own);
+}
+
+#[test]
 fn neither_processing_nor_a_change_touches_the_heap() {
     let mut rack = Rack::new(RATE, Values::default());
     let input = sine(500.0, 0.9, 1024);

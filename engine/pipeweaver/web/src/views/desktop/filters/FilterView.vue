@@ -213,13 +213,13 @@ export default {
       return {state: state, message: null};
     },
 
-    show() {
+    show(event) {
       // Mixyard: straight to the effects, or to what else the channel has.
       const effects = this.filters.find(f => this.getFilterInfo(f).identifier === "Effects");
       const first = effects ?? this.filters[0];
       if (this.activeFilter === undefined && first) this.setActiveFilter(first);
       this.shown = true;
-      this.$refs.filterModal.openModal(undefined, undefined);
+      this.$refs.filterModal.openModal(undefined, event?.currentTarget ?? undefined);
     },
 
     getName() {
@@ -244,6 +244,7 @@ export default {
         }]
       };
       this.problem = undefined;
+      this.adding = plugin;
       websocket.send_command(command).catch(error => this.problem = `${error}`);
     },
 
@@ -426,6 +427,8 @@ export default {
 
   watch: {
     filterIds(newIds, oldIds) {
+      // Removed, perhaps in another window or on the command line.
+      if (this.activeFilter && !newIds.includes(this.activeFilter.id)) this.activeFilter = undefined;
       if (!oldIds) return;
 
       const addedId = newIds.find(id => !oldIds.includes(id));
@@ -437,6 +440,12 @@ export default {
 
       if (filter) {
         this.setActiveFilter(filter);
+        // Noise has to go before a compressor makes it louder.
+        const info = this.getFilterInfo(filter);
+        if (this.adding === "RNNoise" && info.identifier === "RNNoise" && newIds[0] !== addedId) {
+          websocket.send_command({"MoveFilter": [addedId, 0]});
+        }
+        this.adding = undefined;
       }
     }
   },
@@ -446,14 +455,16 @@ export default {
 
 <template>
   <ModalOverlay body-padding="0" :show_footer="false" ref="filterModal" id="filterViewModal"
-                fullWindow window-padding="32px" @modal-close="shown = false">
+                fullWindow window-padding="min(32px, 2vw)" @modal-close="shown = false">
     <template v-slot:title>Effects: {{ getName() }}</template>
     <template v-slot:default>
       <AddFilterModal ref="addFilterModal" :filters="offered" @select="addFilter"/>
 
       <div class="filter-wrapper">
         <div class="filter-list">
-          <div class="add-filter" @click="$refs.addFilterModal.open()">Add another filter</div>
+          <button ref="add" class="add-filter" @click="$refs.addFilterModal.open($refs.add)">
+            Add {{ filters.length === 0 ? "a" : "another" }} filter
+          </button>
 
           <div ref="filters">
             <FilterListItem
@@ -465,6 +476,7 @@ export default {
               :filter-info="item.info"
               :filter-name="item.name"
               :filter-enabled="item.enabled"
+              :active="item.id === activeFilter?.id"
               @select="setActiveFilter"
               @remove="removeFilter"
               @enable="setFilterEnabled"
@@ -572,7 +584,22 @@ export default {
   border-radius: 8px;
 }
 
+@media (max-width: 760px) {
+  .filter-wrapper {
+    flex-direction: column;
+  }
+
+  .filter-wrapper .filter-list {
+    flex: 0 0 auto;
+    max-height: 30%;
+    overflow-y: auto;
+  }
+}
+
 .add-filter {
+  font: inherit;
+  color: inherit;
+  border: 0;
   flex-shrink: 0;
   margin: 0;
   padding: 10px;

@@ -21,6 +21,8 @@ const VOICE = [-18, -6];
 const VOICE_PEAK = -10;
 /** How far above the room's noise the gate opens. */
 const ABOVE_NOISE = 6;
+/** Noise stays within this range; what swings more was a voice or a bang. */
+const STEADY_DB = 10;
 const LISTEN_MS = {room: 4000, voice: 6000};
 
 export default {
@@ -58,11 +60,17 @@ export default {
     },
     presets() {
       // Those for this kind of channel, and one of the others only if it is in use.
-      return (store.getAudio().effect_presets ?? []).filter(
+      return this.allPresets.filter(
         (preset) => preset.microphone === this.isMicrophone || preset.id === this.current?.preset.id);
     },
+    allPresets() {
+      return store.getAudio().effect_presets ?? [];
+    },
     current() {
-      return matchPreset(store.getAudio().effect_presets ?? [], this.value);
+      // One made for the other kind of channel only if it is exactly that one.
+      const other = matchPreset(this.allPresets, this.value);
+      if (other && !other.changed) return other;
+      return matchPreset(this.allPresets.filter((p) => p.microphone === this.isMicrophone), this.value);
     },
     activeBand() {
       return BANDS[this.band];
@@ -133,12 +141,29 @@ export default {
       this.busy = false;
     },
     setOne(symbol, value) {
+      if (symbol === "gate_threshold") this.gateFits = undefined;
       this.set({[symbol]: value});
+    },
+    /** The room gets louder with the gain, so the gate's threshold goes along. */
+    setGain(gain) {
+      if (!this.value("gate_on")) {
+        this.set({input_gain: gain});
+        return;
+      }
+      this.gateFits ??= {gain: this.value("input_gain"), threshold: this.value("gate_threshold")};
+      const {min, max} = this.param("gate_threshold");
+      const threshold = this.gateFits.threshold + gain - this.gateFits.gain;
+      this.set({
+        input_gain: gain,
+        gate_threshold: Math.round(Math.min(max, Math.max(min, threshold)) * 10) / 10,
+      });
+      if (this.note?.what === "room") this.note = undefined;
     },
 
     async choose(preset) {
       this.error = undefined;
       this.note = undefined;
+      this.gateFits = undefined;
       try {
         this.sent = {};
         await websocket.send_command({SetEffectPreset: [this.deviceId, preset.id]});
@@ -169,25 +194,34 @@ export default {
       if (levels.input > -100) this.lastSound = Date.now();
       if (this.listening && Date.now() > this.listening.from) {
         const level = this.listening.what === "room" ? levels.gate : levels.input;
-        this.listening.highest = Math.max(this.listening.highest, level);
+        this.listening.heard.push(level);
       }
     },
 
     async listen(what) {
       this.note = undefined;
+      if (this.listening) {
+        this.listening = undefined;
+        return;
+      }
+      const session = this.meter;
       // The gate measures after the low cut, and only while it is on.
       if (what === "room") await this.set({gate_on: true, enabled: true});
+      if (this.meter !== session) return; // closed meanwhile
       const from = Date.now() + 500;
-      this.listening = {what, from, ends: from + LISTEN_MS[what], highest: SILENT};
+      this.listening = {what, from, ends: from + LISTEN_MS[what], heard: []};
     },
     heard() {
-      const {what, highest} = this.listening;
+      const {what, heard} = this.listening;
       this.listening = undefined;
+      heard.sort((a, b) => a - b);
+      const highest = heard.at(-1) ?? SILENT;
+      const usual = heard[Math.floor(heard.length / 4)] ?? SILENT;
       if (what === "room") {
         if (highest <= -100) {
           this.note = {what, text: "No sound arrived, so there was nothing to measure."};
-        } else if (highest > -30) {
-          this.note = {what, text: "That was too loud for a quiet moment. Try again without speaking."};
+        } else if (highest > -25 || highest - usual > STEADY_DB) {
+          this.note = {what, text: "That was not a quiet moment: a voice or another sound came through. Try again and stay silent until it is done."};
         } else {
           const threshold = Math.max(this.param("gate_threshold").min, Math.ceil(highest) + ABOVE_NOISE);
           this.setOne("gate_threshold", threshold);
@@ -201,7 +235,7 @@ export default {
       }
       const {min, max} = this.param("input_gain");
       const gain = Math.round(Math.min(max, Math.max(min, this.value("input_gain") + VOICE_PEAK - highest)));
-      this.setOne("input_gain", gain);
+      this.setGain(gain);
       this.note = {what, text: `Input gain set to ${gain > 0 ? "+" : ""}${gain} dB, so that your voice peaks near ${VOICE_PEAK} dB.`};
     },
     secondsLeft() {
@@ -241,10 +275,10 @@ export default {
         <header><h4>Input</h4></header>
         <LevelMeter label="Level" :level="levels.input" :zone="voiceZone"/>
         <EffectSlider label="Gain" :param="param('input_gain')" :value="value('input_gain')"
-                      @change="setOne('input_gain', $event)"/>
+                      @change="setGain($event)"/>
         <template v-if="isMicrophone">
-          <button class="action" :disabled="listening !== undefined" @click="listen('voice')">
-            {{ listening?.what === "voice" ? `Speak normally… ${secondsLeft()}` : "Set gain from my voice" }}
+          <button class="action" :disabled="listening?.what === 'room'" @click="listen('voice')">
+            {{ listening?.what === "voice" ? `Speak normally… ${secondsLeft()} (stop)` : "1. Set gain from my voice" }}
           </button>
           <p class="note" aria-live="polite">
             {{ noteFor("voice") ?? "Speech should peak inside the marked zone." }}</p>
@@ -269,11 +303,11 @@ export default {
         <LevelMeter label="Turned down by" reduction :level="levels.gate_reduction"
                     :active="value('gate_on')"/>
         <template v-if="isMicrophone">
-          <button class="action" :disabled="listening !== undefined" @click="listen('room')">
-            {{ listening?.what === "room" ? `Stay silent… ${secondsLeft()}` : "Measure my room" }}
+          <button class="action" :disabled="listening?.what === 'voice'" @click="listen('room')">
+            {{ listening?.what === "room" ? `Stay silent… ${secondsLeft()} (stop)` : "2. Measure my room" }}
           </button>
           <p class="note" aria-live="polite">
-            {{ noteFor("room") ?? "Turns the channel down while nobody speaks." }}</p>
+            {{ noteFor("room") ?? "Turns the channel down while nobody speaks. Set the gain first, then measure." }}</p>
         </template>
         <p v-else class="note">Turns the channel down while it is quiet.</p>
         <EffectSlider label="Opens at" :param="param('gate_threshold')" :value="value('gate_threshold')"
@@ -300,6 +334,7 @@ export default {
         </header>
         <EqualizerCurve :value="value" :param="param" :selected="band" @select="band = $event"
                         :active="value('eq_on') || value('lowcut_on')" @change="set"/>
+        <p class="note">Drag a point. The wheel on a point makes it wider or narrower.</p>
         <div class="band">
           <EffectSlider :label="`Band ${activeBand.label} gain`" :param="param(activeBand.gain)"
                         :value="value(activeBand.gain)" @change="setOne(activeBand.gain, $event)"/>
@@ -320,7 +355,8 @@ export default {
                     @threshold="setOne('comp_threshold', Math.max(-60, $event))"/>
         <LevelMeter label="Turned down by" reduction :level="levels.compressor_reduction"
                     :active="value('comp_on')"/>
-        <p class="note">Evens out quiet and loud. 3 to 8 dB on loud words sounds natural.</p>
+        <p class="note">Evens out quiet and loud.
+          {{ isMicrophone ? "3 to 8 dB on loud words sounds natural." : "The more it turns down, the closer they get." }}</p>
         <EffectSlider label="Works above" :param="param('comp_threshold')" :value="value('comp_threshold')"
                       @change="setOne('comp_threshold', $event)"/>
         <EffectSlider label="Ratio" :param="param('comp_ratio')" :value="value('comp_ratio')"
@@ -447,7 +483,7 @@ button:focus-visible, summary:focus-visible {
 .stages {
   max-width: 1380px;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr));
   gap: 12px;
   align-items: start;
 }
@@ -504,6 +540,11 @@ button:focus-visible, summary:focus-visible {
   border: 1px solid #3f7f9c;
   border-radius: 4px;
   cursor: pointer;
+}
+
+.action:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .action:hover:enabled {

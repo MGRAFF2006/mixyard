@@ -1,7 +1,7 @@
 <script>
 // A horizontal level in dBFS, or with `reduction` how much an effect turns down. A threshold on it
 // can be dragged where the level shows it belongs.
-const FLOOR = -72;
+const FLOOR = -80;
 
 export default {
   name: "LevelMeter",

@@ -2,9 +2,9 @@
 //! profile, not to the Mixyard profile that `apply` brings it to, so `apply` leaves them alone.
 
 use crate::daemon::Engine;
-use crate::engine::{not_reachable, rejected, text, transport, usage};
+use crate::engine::{not_reachable, rejected, text, transport};
 use crate::offline::{CliError, write_json};
-use mixyard::dsp::rack::{Kind, PARAMS, PRESETS, param_id, preset};
+use mixyard::dsp::rack::{Kind, PARAMS, PRESETS, Preset, param_id, preset};
 use pipeweaver_ipc::commands::{APICommand, DaemonStatus};
 use pipeweaver_profile::{Filter, FilterType, PWVFilter, PWVFilters};
 use pipeweaver_shared::{FilterConfig, FilterState, FilterValue, FilterValueSet};
@@ -125,6 +125,12 @@ fn describe(strip: &Strip, status: &DaemonStatus) -> Value {
     })
 }
 
+/// By id, or by the name the UI shows.
+fn find_preset(wanted: &str) -> Option<&'static Preset> {
+    preset(wanted)
+        .or_else(|| (PRESETS.iter()).find(|preset| preset.name.eq_ignore_ascii_case(wanted)))
+}
+
 /// `VALUE` for a parameter: a number in its range, or on/off for a switch.
 fn parse(symbol: &str, value: &str) -> Result<FilterValueSet, CliError> {
     let invalid = |message: String| CliError::new("invalid-value", message, 3);
@@ -143,7 +149,7 @@ fn parse(symbol: &str, value: &str) -> Result<FilterValueSet, CliError> {
             _ => return Err(invalid(format!("{symbol} is on or off, not {value:?}"))),
         })
     } else {
-        match value.parse::<f32>() {
+        match value.replace(',', ".").parse::<f32>() {
             Ok(number) if (param.min..=param.max).contains(&number) => FilterValue::Float32(number),
             _ => {
                 return Err(invalid(format!(
@@ -186,8 +192,34 @@ fn parameters() -> Value {
         .collect()
 }
 
+const USAGE: &str = "\
+Usage:
+  mixyard effects                                every source and output with its effects
+  mixyard effects presets                        ready-made settings, and every parameter with its range
+  mixyard effects preset CHANNEL PRESET          use a preset; adds effects if there are none
+  mixyard effects set CHANNEL PARAMETER VALUE [PARAMETER VALUE ...]
+  mixyard effects levels CHANNEL [SECONDS]       listen (3 s, at most 60) and tell the levels
+  mixyard effects show|on|off|remove CHANNEL
+
+CHANNEL is the name of a source or output. Changes are heard at once.
+
+For a microphone:
+  mixyard effects preset mic clear-voice
+  mixyard effects levels mic 5                   speak; the input should reach about -10 dB
+  mixyard effects set mic input_gain 6
+  mixyard effects levels mic 5                   stay silent; set the gate a few dB above `gate`
+  mixyard effects set mic gate_threshold -45";
+
+/// What is wrong, then how it goes.
+fn wrong(what: &str) -> CliError {
+    CliError::new("usage", format!("{what}\n{USAGE}"), 2)
+}
+
 pub fn run(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
     let args = args.iter().map(text).collect::<Result<Vec<_>, _>>()?;
+    if let ["help" | "--help" | "-h", ..] | [_, "--help" | "-h", ..] = args.as_slice() {
+        return writeln!(output, "{USAGE}").map_err(CliError::io);
+    }
     // Everything that can be wrong without an engine comes first.
     let mut changes = vec![];
     let mut seconds = LISTEN_SECONDS;
@@ -201,7 +233,7 @@ pub fn run(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
             );
         }
         ["preset", _, name] => {
-            if preset(name).is_none() {
+            if find_preset(name).is_none() {
                 let known: Vec<_> = PRESETS.iter().map(|preset| preset.id).collect();
                 return Err(CliError::new(
                     "no-such-preset",
@@ -219,11 +251,24 @@ pub fn run(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
             }
         }
         ["levels", _, duration] => {
-            seconds = (duration.parse().ok())
+            seconds = (duration.replace(',', ".").parse().ok())
                 .filter(|seconds| (0.1..=LISTEN_AT_MOST).contains(seconds))
-                .ok_or_else(usage)?;
+                .ok_or_else(|| {
+                    wrong(&format!(
+                        "`levels` listens for 0.1 to 60 seconds, not {duration:?}."
+                    ))
+                })?;
         }
-        _ => return Err(usage()),
+        ["set", ..] => {
+            return Err(wrong(
+                "`set` takes a channel and pairs of parameter and value.",
+            ));
+        }
+        ["preset", ..] => return Err(wrong("`preset` takes a channel and a preset.")),
+        ["show" | "on" | "off" | "remove" | "levels", ..] => {
+            return Err(wrong(&format!("`{}` takes a channel.", args[0])));
+        }
+        [other, ..] => return Err(wrong(&format!("There is no `effects {other}`."))),
     }
 
     let mut engine = Engine::connect().map_err(not_reachable)?;
@@ -266,7 +311,12 @@ pub fn run(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
                     "limiter": round(levels.limiter_reduction)}}),
             );
         }
-        "preset" => Some(APICommand::SetEffectPreset(strip.id, args[2].into())),
+        "preset" => Some(APICommand::SetEffectPreset(
+            strip.id,
+            find_preset(args[2])
+                .map_or(args[2], |preset| preset.id)
+                .into(),
+        )),
         "set" => Some(APICommand::SetFilterValues(strip.needed()?, changes)),
         "remove" => strip.effects().map(APICommand::RemoveFilter),
         "on" if strip.effects().is_none() => Some(APICommand::AddFilterToNode(
