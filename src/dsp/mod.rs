@@ -5,6 +5,7 @@
 
 mod filters;
 pub mod live;
+pub mod rack;
 
 use serde::{Deserialize, Serialize};
 use std::mem::size_of;
