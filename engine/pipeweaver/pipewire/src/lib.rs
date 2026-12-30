@@ -11,7 +11,7 @@ use anyhow::{Result, anyhow, bail};
 use enum_map::{Enum, EnumMap};
 use log::{info, trace, warn};
 use oneshot::TryRecvError;
-use pipeweaver_shared::{FilterProperty, FilterValue, ForeignLinkReport};
+use pipeweaver_shared::{DeviceHardware, FilterProperty, FilterValue, ForeignLinkReport};
 use std::fmt::Debug;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
@@ -813,6 +813,7 @@ pub struct DeviceNode {
     pub name: Option<String>,
     pub nickname: Option<String>,
     pub description: Option<String>,
+    pub hardware: DeviceHardware,
 
     pub volume: u8,
     pub muted: bool,
@@ -840,6 +841,8 @@ pub struct ApplicationNode {
     pub title: Option<String>,
 
     pub process_name: String,
+    /// Mixyard: as the program says: behind pipewire-pulse the connection is not its own.
+    pub process_id: Option<u32>,
     pub name: String,
 }
 

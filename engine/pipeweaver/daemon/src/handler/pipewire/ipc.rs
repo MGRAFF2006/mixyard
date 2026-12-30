@@ -6,6 +6,7 @@ use crate::handler::pipewire::components::matrix::MatrixManagement;
 use crate::handler::pipewire::components::mute::MuteManager;
 use crate::handler::pipewire::components::node::NodeManagement;
 use crate::handler::pipewire::components::physical::PhysicalDevices;
+use crate::handler::pipewire::components::profile::ProfileManagement;
 use crate::handler::pipewire::components::session::SessionGrants;
 use crate::handler::pipewire::components::volume::VolumeManager;
 use crate::handler::pipewire::manager::PipewireManager;
@@ -137,6 +138,12 @@ impl IPCHandlerLocal for PipewireManager {
                 .set_target_volume(id, volume, true)
                 .await
                 .map(|_| Resp::Ok),
+            Cmd::SetTargetMediaKeys(id, keys) => {
+                let target = self.get_physical_target_mut(id);
+                let target = target.ok_or_else(|| anyhow!("Only a real output has buttons"))?;
+                target.media_keys = keys;
+                Ok(Resp::Ok)
+            }
             Cmd::SetTargetKeepLevel(id, keep) => {
                 self.set_target_keep_level(id, keep).await.map(|_| Resp::Ok)
             }

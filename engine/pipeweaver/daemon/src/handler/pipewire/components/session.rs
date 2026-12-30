@@ -641,6 +641,7 @@ mod tests {
             name: name.map(String::from),
             nickname: None,
             description: Some(String::from("USB Microphone")),
+            hardware: Default::default(),
             volume: 100,
             muted: false,
             ports: EnumMap::default(),

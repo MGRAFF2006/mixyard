@@ -1865,6 +1865,7 @@ dependencies = [
  "strum",
  "tokio",
  "ulid",
+ "zbus",
 ]
 
 [[package]]

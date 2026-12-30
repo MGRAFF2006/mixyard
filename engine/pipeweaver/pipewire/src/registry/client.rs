@@ -3,8 +3,8 @@ use anyhow::anyhow;
 use log::debug;
 use pipewire::client::{Client, ClientChangeMask, ClientListener};
 use pipewire::keys::{
-    ACCESS, APP_NAME, APP_PROCESS_BINARY, MODULE_ID, OBJECT_SERIAL, PROTOCOL, SEC_GID, SEC_PID,
-    SEC_UID,
+    ACCESS, APP_NAME, APP_PROCESS_BINARY, APP_PROCESS_ID, MODULE_ID, OBJECT_SERIAL, PROTOCOL,
+    SEC_GID, SEC_PID, SEC_UID,
 };
 use pipewire::registry::{GlobalObject, RegistryRc};
 use pipewire::spa::utils::dict::DictRef;
@@ -40,9 +40,12 @@ pub fn handle_client(
                                 && let Some(process) = props.get(*APP_PROCESS_BINARY)
                                 && let Some(info_local) = info_local.upgrade()
                             {
-                                info_local
-                                    .borrow_mut()
-                                    .unmanaged_client_set_binary(id, String::from(process));
+                                let pid = props.get(*APP_PROCESS_ID).and_then(|p| p.parse().ok());
+                                info_local.borrow_mut().unmanaged_client_set_process(
+                                    id,
+                                    String::from(process),
+                                    pid,
+                                );
                             }
                         }
                     })
@@ -81,6 +84,7 @@ pub(crate) struct RegistryClient {
     access: String,
     pub(crate) application_name: String,
     pub(crate) application_binary: Option<String>,
+    pub(crate) application_pid: Option<u32>,
 
     pub(crate) _proxy: Option<Client>,
     pub(crate) _listener: Option<ClientListener>,
@@ -143,6 +147,7 @@ impl TryFrom<&DictRef> for RegistryClient {
 
             application_name,
             application_binary: None,
+            application_pid: None,
 
             _proxy: None,
             _listener: None,

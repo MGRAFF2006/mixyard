@@ -365,6 +365,7 @@ impl RegistryClientNode {
 
             // We can safely panic! here, is_usable_unamanged_client_node checks this.
             process_name: parent.application_binary.clone().expect("NO BINARY"),
+            process_id: parent.application_pid,
         }
     }
 }

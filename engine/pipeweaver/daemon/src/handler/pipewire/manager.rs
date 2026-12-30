@@ -307,6 +307,7 @@ impl PipewireManager {
                         muted: application.muted,
                         title: application.title.clone(),
                         dont_move: application.dont_move,
+                        process_id: application.process_id,
 
                         target: match application.media_target {
                             None => None,
@@ -637,6 +638,7 @@ impl PipewireManager {
                                 name: node.name.clone(),
                                 description: node.description.clone(),
                                 is_usable: node.is_usable,
+                                hardware: node.hardware.clone(),
                                 volume: node.volume,
                                 muted: node.muted,
 
@@ -790,6 +792,7 @@ impl PipewireManager {
                                     name: dev.name.clone(),
                                     description: dev.description.clone(),
                                     is_usable: usable,
+                                    hardware: dev.hardware.clone(),
 
                                     volume: dev.volume,
                                     muted: false,
