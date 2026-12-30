@@ -488,6 +488,27 @@ fn presets_keep_the_input_gain_and_tame_a_voice() {
 }
 
 #[test]
+fn the_voice_presets_do_what_the_panel_calls_natural() {
+    // A voice at the level "Set gain from my voice" aims at, -10 dB.
+    for preset in PRESETS.iter().filter(|preset| preset.microphone) {
+        let mut rack = Rack::new(RATE, preset.apply(&Values::default()));
+        let voice = sine(1000.0, 10f64.powf(-0.5), RATE as usize);
+        run(&mut rack, &voice);
+        rack.take_levels(); // without the attack's first milliseconds
+        run(&mut rack, &voice);
+        let levels = rack.take_levels();
+        let down = levels.compressor_reduction;
+        assert!((3.0..=9.0).contains(&down), "{}: {down} dB", preset.id);
+        assert!(
+            (-14.0..=-6.0).contains(&levels.output),
+            "{}: {}",
+            preset.id,
+            levels.output
+        );
+    }
+}
+
+#[test]
 fn a_preset_keeps_the_users_gate_even_at_a_stock_value() {
     let podcast = preset("podcast").unwrap();
     let own = values(&[(id::GATE_THRESHOLD, -48.0), (id::GATE_OWN, 1.0)]);
