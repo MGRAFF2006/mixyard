@@ -592,7 +592,9 @@ def cmd_steady(args):
     """A tone that goes on without a gap or a jump, on every channel, from half a second after its
     onset to the end. A sine's next sample follows from the last two; a sample off that by more
     than 2 % of the amplitude is a jump. A pitch off by a part in a thousand, as while a clock is
-    corrected, stays far below that."""
+    corrected, stays far below that.
+    With --stalls, what rt-late printed, and --clock, a frame and when it was recorded: `stalled` is
+    true if the jumps are all that is wrong and the machine was late just before each of them."""
     rate, ch, samp = read_wav(args.captured)
     frames = len(samp) // ch
     onset = first_sound(frames_of(samp, ch))
@@ -616,7 +618,18 @@ def cmd_steady(args):
     peak = min(max((abs(v) for v in samp[start * ch + c::ch]), default=0.0) for c in range(ch))
     seconds = (frames - start) / rate
     res.update(seconds=round(seconds, 2), jumps=len(jumps), first=jumps[:10], worst=worst, peak=peak)
-    return out(res, not jumps and seconds >= args.min_seconds and peak >= 0.9 * args.amplitude)
+    sound = seconds >= args.min_seconds and peak >= 0.9 * args.amplitude
+    if args.stalls:
+        frame, now = float(args.clock[0]), float(args.clock[1])
+        stalls = [(float(end) - float(late) / 1000, float(end))
+                  for end, late, _ in (line.split() for line in open(args.stalls))]
+        # A stall is heard up to three cycles of 43 ms and the bridge's reserve later. The clock is read
+        # up to a cycle after its frame.
+        times = [now - (frame - jump["s"] * rate) / rate for jump in jumps]
+        alone = [round(jump["s"], 3) for jump, t in zip(jumps, times)
+                 if not any(begin - 0.1 <= t <= end + 0.25 for begin, end in stalls)]
+        res.update(stalls=len(stalls), without_stall=alone[:10], stalled=bool(jumps) and sound and not alone)
+    return out(res, not jumps and sound)
 
 
 def cmd_mutate(args):
@@ -2126,6 +2139,8 @@ def main():
     p.add_argument("--freq", type=float, required=True)
     p.add_argument("--amplitude", type=float, required=True)
     p.add_argument("--min-seconds", type=float, required=True)
+    p.add_argument("--stalls", help="what rt-late printed meanwhile")
+    p.add_argument("--clock", nargs=2, metavar=("FRAME", "TIME"), help="what record_clock printed")
     p.set_defaults(fn=cmd_steady)
 
     p = sub.add_parser("smooth", help="a changing low tone has no sharp corner")

@@ -547,20 +547,6 @@ print(next(n["id"] for n in json.load(sys.stdin)["nodes"] if str(n["id"]) != sys
   for sink in ci_hw_decoy ci_hw_victim; do pw-cli destroy "$(pw_id "$sink")" > /dev/null; done
 }
 
-# c_late_cycles FILE: how often the nodes on the slow microphone's side were not done in time, by what
-# `pw-top -b` printed into FILE. Its first two looks may have no counts yet; the third has all until
-# then, and comes before the recording.
-c_late_cycles() {
-  python3 -c '
-import sys
-seen = {}
-for line in open(sys.argv[1]):
-    word = line.split()
-    if len(word) > 9 and word[8].isdigit() and word[-1] in ("ci_slow_clock", "ci_slow_mic", "mixyard.bridge-put.ci_slow_mic"):
-        seen.setdefault(word[-1], []).append(int(word[8]))
-print(sum(counts[-1] - counts[2] for counts in seen.values() if len(counts) > 2))' "$1"
-}
-
 # own_clock_case: a microphone whose clock runs slower than the graph Mixyard plays in, on a driver
 # and cycle length of its own (#170). PipeWire runs its driver at RATE - 20 Hz, 417 ppm off at
 # 48 kHz, which is more than real devices are; without correction the capture bridge runs dry every
@@ -590,23 +576,27 @@ own_clock_case() {
   cli node edit Smic attach-physical-node "$(pw_id ci_slow_mic)"
   cli consent grant ci_slow_mic
   sleep 1
-  # A machine that stalls makes a jump too: a cycle on the microphone's side comes too late, often
-  # before it reaches Mixyard. PipeWire counts those. So a jump without one is a fault, and a
-  # recording with both is made again.
-  local try top judged=0 late
+  # A machine that stalls makes a jump too. rt-late tells: it depends on nothing of Mixyard's. So a jump
+  # without a stall is a fault, and a recording whose every jump comes with one is made again.
+  local try late judged=0 clock
   for try in 1 2 3; do
-    pw-top -b -n $((seconds + 4)) > "$CASE_OUT/slow-mic-top.txt" 2> /dev/null &
-    top=$!
-    sleep 3
+    "$RT_LATE" 3 > "$CASE_OUT/slow-mic-stalls-$try.txt" 2> "$CASE_OUT/slow-mic-stalls.log" &
+    late=$!
     record_start mixyard_stap "$CASE_OUT/slow-mic.wav" --monitor
-    record_stop $((seconds * RATE))
-    wait "$top" || true
+    sleep 2
+    pw-top -b -n 5 > "$CASE_OUT/slow-mic-top.txt" || true # the first ones may miss a driver's cycles
     check "the microphone runs on its own clock" \
       grep -Eq "^R +[0-9]+ +256 +$rate .* ci_slow_clock\$" "$CASE_OUT/slow-mic-top.txt"
+    record_wait $((seconds * RATE))
+    clock=$(record_clock)
+    record_stop $((seconds * RATE))
+    check "the watch for stalls ran all the time" kill -INT "$late"
+    wait "$late" 2> /dev/null || true
+    # shellcheck disable=SC2086
     pwh_ok "slow-mic-$try" steady --captured "$CASE_OUT/slow-mic.wav" --freq 1000 --amplitude "$AMP" \
-      --min-seconds $((seconds - 2)) && { judged=1; break; }
-    late=$(c_late_cycles "$CASE_OUT/slow-mic-top.txt")
-    check "recording $try has a jump, and the machine was late $late times on the microphone's side" test "$late" -gt 0
+      --min-seconds $((seconds - 2)) --stalls "$CASE_OUT/slow-mic-stalls-$try.txt" --clock $clock && { judged=1; break; }
+    check "every jump in recording $try comes with a stall of the machine" \
+      test "$(json_get stalled < "$CASE_OUT/slow-mic-$try.json")" = True
   done
   if [ $judged = 1 ]; then
     note "ok: its tone goes on for $seconds s without a gap or a jump"
