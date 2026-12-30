@@ -119,7 +119,7 @@ export function response(value, frequencies) {
 
 const STAGES = ["lowcut_on", "gate_on", "eq_on", "comp_on", "delay_on", "limiter_on"];
 /** They fit the room and the microphone, not the sound. */
-const OF_THE_ROOM = ["enabled", "gate_threshold"];
+const OF_THE_ROOM = ["enabled", "gate_threshold", "gate_own"];
 
 /**
  * The preset these values are, or the one they came from (`changed`) while most values are still

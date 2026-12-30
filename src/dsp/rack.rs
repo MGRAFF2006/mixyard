@@ -18,6 +18,11 @@ use std::f64::consts::PI;
 /// Frames between two parameter updates. Values in between are interpolated.
 const CHUNK: usize = 16;
 const MAX_CHANNELS: usize = 2;
+/// The highest rate the delay and the look-ahead have room for; at a higher one
+/// they are shorter than set.
+const MAX_RATE: f64 = 384_000.0;
+/// +120 dBFS. No sound is louder; what is would overflow further on.
+const MAX_SAMPLE: f64 = 1e6;
 /// Time constant of a parameter's glide to its new value.
 const GLIDE_MS: f64 = 12.0;
 /// How long a stage or the rack takes to fade in or out.
@@ -132,6 +137,9 @@ params! {
     LIMITER_ON "limiter_on" "Limiter" Switch 0.0 1.0 0.0;
     LIMITER_CEILING "limiter_ceiling" "Limiter ceiling" Decibel -24.0 0.0 -1.0;
     LIMITER_RELEASE "limiter_release" "Limiter release" Millisecond 10.0 1000.0 100.0;
+
+    // Set with the threshold by whoever measures or chooses it; presets then keep it.
+    GATE_OWN "gate_own" "Gate threshold is your own" Switch 0.0 1.0 0.0;
 }
 
 /// The id of the parameter with this symbol.
@@ -183,7 +191,7 @@ pub fn fit(id: usize, value: f32) -> f32 {
 
 /// A complete setting. Applying it leaves alone what depends on the microphone
 /// and the room and not on the sound wanted: the input gain, and the gate's
-/// threshold once it is one that no preset has.
+/// threshold once the user has set it.
 #[derive(Clone, Copy, Debug)]
 pub struct Preset {
     pub id: &'static str,
@@ -203,14 +211,9 @@ impl Preset {
             values.set(id, value);
         }
         values.set(id::INPUT_GAIN, current.get(id::INPUT_GAIN));
-        let threshold = current.get(id::GATE_THRESHOLD);
-        let stock = threshold == PARAMS[id::GATE_THRESHOLD].default
-            || PRESETS
-                .iter()
-                .flat_map(|preset| preset.changes)
-                .any(|&(id, value)| id == id::GATE_THRESHOLD && value == threshold);
-        if !stock {
-            values.set(id::GATE_THRESHOLD, threshold);
+        if current.is_on(id::GATE_OWN) {
+            values.set(id::GATE_OWN, 1.0);
+            values.set(id::GATE_THRESHOLD, current.get(id::GATE_THRESHOLD));
         }
         values
     }
@@ -505,10 +508,22 @@ impl Fade {
     }
 
     fn advance(&mut self) -> f64 {
+        // Within half a step of the end counts as there, whatever rounding left.
+        let half = self.step / 2.0;
         self.value = if self.on {
-            (self.value + self.step).min(1.0)
+            let value = self.value + self.step;
+            if value > 1.0 - half {
+                1.0
+            } else {
+                value
+            }
         } else {
-            (self.value - self.step).max(0.0)
+            let value = self.value - self.step;
+            if value < half {
+                0.0
+            } else {
+                value
+            }
         };
         self.value
     }
@@ -653,6 +668,8 @@ struct Compressor {
 }
 
 struct Limiter {
+    /// The frames in use of each of the rings below, one more than the look-ahead.
+    size: usize,
     /// The sound, delayed by the look-ahead.
     line: Box<[[f64; MAX_CHANNELS]]>,
     /// (frame, gain) candidates for the lowest gain in the window, rising.
@@ -670,29 +687,46 @@ struct Limiter {
 
 impl Limiter {
     fn new(rate: f64) -> Self {
-        let frames = ((LOOK_AHEAD_MS * rate / 1000.0).round() as usize).max(1) + 1;
-        Self {
+        let frames = Self::frames(rate.max(MAX_RATE));
+        let mut limiter = Self {
+            size: Self::frames(rate),
             line: vec![[0.0; MAX_CHANNELS]; frames].into(),
             window: vec![(0, 1.0); frames].into(),
             first: 0,
             len: 0,
             gains: vec![1.0; frames].into(),
-            sum: frames as f64,
-            ones: frames,
+            sum: 0.0,
+            ones: 0,
             released: 1.0,
             frame: 0,
-        }
+        };
+        limiter.reset();
+        limiter
+    }
+
+    fn frames(rate: f64) -> usize {
+        ((LOOK_AHEAD_MS * rate / 1000.0).round() as usize).max(1) + 1
+    }
+
+    fn set_rate(&mut self, rate: f64) {
+        self.size = Self::frames(rate).min(self.line.len());
+        self.reset();
     }
 
     fn latency(&self) -> usize {
-        self.line.len() - 1
+        self.size - 1
+    }
+
+    /// Whether the look-ahead holds sound since the last reset.
+    fn ready(&self) -> bool {
+        self.frame >= self.latency() as u64
     }
 
     fn reset(&mut self) {
         self.line.fill([0.0; MAX_CHANNELS]);
         self.gains.fill(1.0);
-        self.sum = self.gains.len() as f64;
-        self.ones = self.gains.len();
+        self.sum = self.size as f64;
+        self.ones = self.size;
         self.first = 0;
         self.len = 0;
         self.released = 1.0;
@@ -703,7 +737,7 @@ impl Limiter {
     /// gain the newest frame needs. Every gain in the average is at most what
     /// the leaving frame needs, so the average is too.
     fn gain(&mut self, wanted: f64, keep: f64) -> f64 {
-        let size = self.window.len();
+        let size = self.size;
         while self.len > 0 && self.window[(self.first + self.len - 1) % size].1 >= wanted {
             self.len -= 1;
         }
@@ -739,6 +773,8 @@ impl Limiter {
 
 struct Delay {
     line: Box<[[f32; MAX_CHANNELS]]>,
+    /// The frames in use of the line, more than the longest delay.
+    size: usize,
     at: usize,
     /// Frames written since the delay was turned on; older ones are silence.
     filled: usize,
@@ -753,9 +789,14 @@ struct Delay {
 
 impl Delay {
     fn new(rate: f64) -> Self {
-        let longest = f64::from(PARAMS[id::DELAY_TIME].max);
+        // Memory for every rate. The system provides what is touched, and what
+        // this rate uses is touched here and not first in the callback.
+        let mut line = vec![[0.0; MAX_CHANNELS]; Self::frames(rate.max(MAX_RATE))];
+        let size = Self::frames(rate);
+        line[..size].fill(std::hint::black_box([0.0; MAX_CHANNELS]));
         Self {
-            line: vec![[0.0; MAX_CHANNELS]; (longest * rate / 1000.0).ceil() as usize + 1].into(),
+            line: line.into(),
+            size,
             at: 0,
             filled: 0,
             rise: 1.0,
@@ -765,11 +806,29 @@ impl Delay {
         }
     }
 
+    fn frames(rate: f64) -> usize {
+        (f64::from(PARAMS[id::DELAY_TIME].max) * rate / 1000.0).ceil() as usize + 1
+    }
+
+    /// Forgets the sound it holds.
+    fn clear(&mut self) {
+        self.at = 0;
+        self.filled = 0;
+        self.rise = 0.0;
+        self.fade = 1.0;
+        self.current = self.next;
+    }
+
+    fn set_rate(&mut self, rate: f64) {
+        self.size = Self::frames(rate).min(self.line.len());
+        self.clear();
+    }
+
     fn tap(&self, frames: usize, channel: usize) -> f64 {
         if frames > self.filled {
             return 0.0;
         }
-        let size = self.line.len();
+        let size = self.size;
         f64::from(self.line[(self.at + size - frames) % size][channel])
     }
 }
@@ -790,6 +849,9 @@ pub struct Rack {
     gate_fade: Fade,
     gate: Gate,
     gate_params: [Glide; 3],
+    /// The logarithms of the gate's attack and release and the compressor's: a
+    /// jump would jerk an envelope that is on its way.
+    times: [Glide; 4],
 
     eq_fade: Fade,
     eq: [Filter; 5],
@@ -854,6 +916,16 @@ fn gate_targets(values: &Values) -> [f64; 3] {
     ]
 }
 
+fn time_targets(values: &Values) -> [f64; 4] {
+    [
+        id::GATE_ATTACK,
+        id::GATE_RELEASE,
+        id::COMP_ATTACK,
+        id::COMP_RELEASE,
+    ]
+    .map(|id| values.at(id).ln())
+}
+
 fn comp_targets(values: &Values) -> [f64; 4] {
     [
         values.at(id::COMP_THRESHOLD),
@@ -896,6 +968,7 @@ impl Rack {
             gate_fade: fade(id::GATE_ON),
             gate: Gate::new(),
             gate_params: gate_targets(&values).map(Glide::new),
+            times: time_targets(&values).map(Glide::new),
             eq_fade: fade(id::EQ_ON),
             eq: [
                 Shape::LowShelf,
@@ -937,8 +1010,15 @@ impl Rack {
         }
     }
 
-    /// Follows the stream to another sample rate. The memory stays that of the
-    /// first rate, so at a higher one the longest delay gets shorter.
+    /// Forgets the sound the delay and the look-ahead hold, for when what comes
+    /// next must not be mixed with what came before.
+    pub fn flush(&mut self) {
+        self.delay.clear();
+        self.limiter.reset();
+    }
+
+    /// Follows the stream to another sample rate, whose sound has nothing to do
+    /// with what the delay and the look-ahead hold.
     pub fn set_rate(&mut self, sample_rate: u32) {
         let rate = f64::from(sample_rate.max(8000));
         if rate == self.rate {
@@ -960,6 +1040,10 @@ impl Rack {
         for filter in self.low_cut.iter_mut().chain(&mut self.eq) {
             filter.fresh = true;
         }
+        self.limiter.set_rate(rate);
+        self.delay.set_rate(rate);
+        self.delay.next = delay_frames(&self.values, rate).min(self.delay.size - 1);
+        self.delay.current = self.delay.next;
     }
 
     fn glides(&mut self) -> impl Iterator<Item = &mut Glide> {
@@ -974,6 +1058,7 @@ impl Rack {
         .chain(&mut self.gate_params)
         .chain(self.eq_params.iter_mut().flatten())
         .chain(&mut self.comp_params)
+        .chain(&mut self.times)
     }
 
     /// Glides and fades to new values from the next frame.
@@ -989,7 +1074,8 @@ impl Rack {
         self.ceiling.target = db_to_linear(values.at(id::LIMITER_CEILING));
         let curves = (gate_targets(&values).into_iter())
             .chain(eq_targets(&values).into_iter().flatten())
-            .chain(comp_targets(&values));
+            .chain(comp_targets(&values))
+            .chain(time_targets(&values));
         for (glide, target) in self.glides().skip(5).zip(curves) {
             glide.target = target;
         }
@@ -1004,7 +1090,7 @@ impl Rack {
                 fade.value = 0.0;
             }
             let fresh = fade.set(values.is_on(id));
-            if starts && fresh && id != id::LIMITER_ON {
+            if starts && fresh {
                 // The rack's own fade is enough.
                 fade.value = 1.0;
             }
@@ -1024,11 +1110,8 @@ impl Rack {
             self.comp.reduction = 0.0;
         }
         if start(&mut self.delay_fade, id::DELAY_ON) {
-            self.delay.filled = 0;
-            self.delay.rise = 0.0;
-            self.delay.current = delay_frames(&values, self.rate).min(self.delay.line.len() - 1);
-            self.delay.next = self.delay.current;
-            self.delay.fade = 1.0;
+            self.delay.next = delay_frames(&values, self.rate).min(self.delay.size - 1);
+            self.delay.clear();
         }
         if start(&mut self.limiter_fade, id::LIMITER_ON) {
             self.limiter.reset();
@@ -1084,15 +1167,22 @@ impl Rack {
                 for (sample, &input) in block.iter_mut().zip(&input[range.clone()]) {
                     // One infinity or NaN would stay in the filters for ever.
                     *sample = if input.is_finite() {
-                        f64::from(input)
+                        f64::from(input).clamp(-MAX_SAMPLE, MAX_SAMPLE)
                     } else {
                         0.0
                     };
                 }
             }
             let mut block = dry;
+            // A rack that comes back waits until its limiter holds sound.
+            let waits =
+                self.rack.value == 0.0 && !self.limiter_fade.silent() && !self.limiter.ready();
             self.chunk(&mut block, count, channels);
-            self.rack.mix(&dry, &mut block, count, channels);
+            if waits {
+                block = dry;
+            } else {
+                self.rack.mix(&dry, &mut block, count, channels);
+            }
             for (block, output) in block.iter().zip(outputs.iter_mut()).take(channels) {
                 for (sample, output) in block.iter().zip(&mut output[range.clone()]) {
                     *output = *sample as f32;
@@ -1105,7 +1195,11 @@ impl Rack {
 
     fn chunk(&mut self, block: &mut Block, frames: usize, channels: usize) {
         // Glides run on while their stage is off, so it starts where it should.
-        let keep = self.keep;
+        let keep = if frames == CHUNK {
+            self.keep
+        } else {
+            self.keep.powf(frames as f64 / CHUNK as f64)
+        };
         for glide in self.glides() {
             glide.step(keep);
         }
@@ -1175,7 +1269,7 @@ impl Rack {
         if !self.limiter_fade.silent() {
             let dry = *block;
             // Its look-ahead must hold sound before it can fade in.
-            let ready = self.limiter.frame >= self.limiter.latency() as u64;
+            let ready = self.limiter.ready();
             self.run_limiter(block, frames, channels);
             if ready || self.limiter_fade.value == 1.0 {
                 self.limiter_fade.mix(&dry, block, frames, channels);
@@ -1186,11 +1280,10 @@ impl Rack {
     }
 
     fn run_gate(&mut self, block: &mut Block, frames: usize, channels: usize) {
-        let v = &self.values;
-        let hold = v.at(id::GATE_HOLD) * self.rate / 1000.0;
+        let hold = self.values.at(id::GATE_HOLD) * self.rate / 1000.0;
         let fall = decay(GATE_DETECTOR_MS, self.rate);
-        let opening = decay(v.at(id::GATE_ATTACK), self.rate);
-        let closing = decay(v.at(id::GATE_RELEASE), self.rate);
+        let opening = decay(self.times[0].to.exp(), self.rate);
+        let closing = decay(self.times[1].to.exp(), self.rate);
         let gate = &mut self.gate;
         for frame in 0..frames {
             gate.detector = peak(block, frame, channels).max(gate.detector * fall);
@@ -1232,8 +1325,8 @@ impl Rack {
     }
 
     fn run_compressor(&mut self, block: &mut Block, frames: usize, channels: usize) {
-        let attack = decay(self.values.at(id::COMP_ATTACK), self.rate);
-        let release = decay(self.values.at(id::COMP_RELEASE), self.rate);
+        let attack = decay(self.times[2].to.exp(), self.rate);
+        let release = decay(self.times[3].to.exp(), self.rate);
         let comp = &mut self.comp;
         for frame in 0..frames {
             let peak = peak(block, frame, channels);
@@ -1261,7 +1354,7 @@ impl Rack {
     fn run_delay(&mut self, block: &mut Block, frames: usize, channels: usize) {
         let delay = &mut self.delay;
         let step = 1000.0 / (DELAY_FADE_MS * self.rate);
-        let size = delay.line.len();
+        let size = delay.size;
         let wanted = delay_frames(&self.values, self.rate).min(size - 1);
         for frame in 0..frames {
             if delay.fade >= 1.0 {
@@ -1305,7 +1398,7 @@ impl Rack {
     fn run_limiter(&mut self, block: &mut Block, frames: usize, channels: usize) {
         let keep = decay(self.values.at(id::LIMITER_RELEASE), self.rate);
         let limiter = &mut self.limiter;
-        let size = limiter.line.len();
+        let size = limiter.size;
         for frame in 0..frames {
             let ceiling = self.ceiling.at(frame, frames);
             let peak = peak(block, frame, channels);
@@ -1317,6 +1410,15 @@ impl Rack {
             let gain = limiter.gain(wanted, keep);
             let oldest = (slot + 1) % size;
             limiter.frame += 1;
+            // The gain fits the ceiling as it was when this frame came in. One
+            // that has come down since holds, too.
+            let leaving = (limiter.line[oldest].iter().take(channels))
+                .fold(0.0f64, |peak, sample| peak.max(sample.abs()));
+            let gain = if leaving * gain > ceiling {
+                ceiling / leaving
+            } else {
+                gain
+            };
             self.levels.limiter_gain_loss = self.levels.limiter_gain_loss.max(1.0 - gain);
             for (index, channel) in block.iter_mut().enumerate().take(channels) {
                 channel[frame] = limiter.line[oldest][index] * gain;

@@ -147,13 +147,29 @@ impl LevelStore {
     }
 
     pub(crate) fn take(&self) -> Option<EffectLevels> {
-        let mut levels = [0.0; 7];
-        for (held, level) in self.held.iter().zip(&mut levels) {
-            let bits = held.swap(0, Ordering::Relaxed);
-            if bits == 0 {
-                return None;
+        // The callback may be half way through a reading: what it has not stored yet comes with
+        // the next one, and what it has is not lost.
+        let bits = self
+            .held
+            .each_ref()
+            .map(|held| held.swap(0, Ordering::Relaxed));
+        if bits == [0; 7] {
+            return None;
+        }
+        let nothing = EffectLevels::default();
+        let mut levels = [
+            nothing.input,
+            nothing.gate,
+            nothing.compressor,
+            nothing.output,
+            nothing.gate_reduction,
+            nothing.compressor_reduction,
+            nothing.limiter_reduction,
+        ];
+        for (level, bits) in levels.iter_mut().zip(bits) {
+            if bits != 0 {
+                *level = f32::from_bits(bits) - Self::OFFSET;
             }
-            *level = f32::from_bits(bits) - Self::OFFSET;
         }
         let [
             input,
@@ -176,16 +192,26 @@ impl LevelStore {
     }
 }
 
-/// The levels for the meter sockets and, apart from those, for whoever asks with a command.
+/// What the daemon shares with a running rack besides its values: the levels for the meter sockets
+/// and, apart from those, for whoever asks with a command, and the order to forget held sound.
 #[derive(Default)]
-pub(crate) struct EffectMeters {
+pub(crate) struct EffectHandle {
+    /// Counts the orders to forget the sound the delay and the look-ahead hold.
+    flushes: AtomicU32,
     published: LevelStore,
     pub(crate) asked: LevelStore,
 }
 
+impl EffectHandle {
+    /// From its next cycle the rack plays nothing it heard before.
+    pub(crate) fn flush(&self) {
+        self.flushes.fetch_add(1, Ordering::Release);
+    }
+}
+
 /// Sends the levels to the meter sockets, while there are any, until the filter is gone.
 pub(crate) async fn publish(
-    meters: Weak<EffectMeters>,
+    meters: Weak<EffectHandle>,
     id: Ulid,
     sender: broadcast::Sender<MeterEvent>,
 ) {
@@ -259,7 +285,8 @@ struct EffectsProcessor {
     shared: Arc<EffectsShared>,
     seen: u32,
     rack: Rack,
-    meters: Arc<EffectMeters>,
+    meters: Arc<EffectHandle>,
+    flushes: u32,
 }
 
 impl FilterProcessor for EffectsProcessor {
@@ -278,6 +305,11 @@ impl FilterProcessor for EffectsProcessor {
         }) {
             self.rack.set(values);
         }
+        let flushes = self.meters.flushes.load(Ordering::Acquire);
+        if flushes != self.flushes {
+            self.flushes = flushes;
+            self.rack.flush();
+        }
         self.rack.process(inputs, outputs);
         let levels = self.rack.take_levels();
         self.meters.published.raise(&levels);
@@ -290,7 +322,7 @@ pub(crate) fn filter_effects(
     name: String,
     saved: HashMap<String, FilterValue>,
     rate: u32,
-    meters: Arc<EffectMeters>,
+    meters: Arc<EffectHandle>,
 ) -> Result<(String, FilterProperties), FilterState> {
     let (callback, processor) = create(&from_profile(&saved), rate, meters);
     let props = FilterProperties {
@@ -312,7 +344,7 @@ pub(crate) fn filter_effects(
 fn create(
     values: &Values,
     rate: u32,
-    meters: Arc<EffectMeters>,
+    meters: Arc<EffectHandle>,
 ) -> (EffectsFilter, EffectsProcessor) {
     let shared = Arc::new(EffectsShared {
         seq: ParamSeq::default(),
@@ -327,6 +359,7 @@ fn create(
             seen: 0,
             rack: Rack::new(rate, *values),
             meters,
+            flushes: 0,
         },
     )
 }
@@ -382,8 +415,36 @@ mod tests {
     }
 
     #[test]
+    fn a_half_stored_reading_is_not_lost() {
+        let store = LevelStore::default();
+        store.held[0].store((-6.0 + LevelStore::OFFSET).to_bits(), Ordering::Relaxed);
+        let levels = store.take().unwrap();
+        assert_eq!((levels.input, levels.output), (-6.0, -120.0));
+    }
+
+    #[test]
+    fn a_flushed_rack_plays_nothing_it_heard_before() {
+        let mut values = Values::default();
+        values.set(id::DELAY_ON, 1.0);
+        values.set(id::DELAY_TIME, 5.0);
+        values.set(id::DELAY_FEEDBACK, 90.0);
+        let handle = Arc::<EffectHandle>::default();
+        let (_filter, mut processor) = create(&values, 48_000, handle.clone());
+        let mut run = |sample: f32| {
+            let input = [sample; 1024];
+            let (mut left, mut right) = ([0.0_f32; 1024], [0.0_f32; 1024]);
+            processor.process_samples(&[&input, &input], &mut [&mut left, &mut right]);
+            left.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()))
+        };
+        run(0.5);
+        assert!(run(0.0) > 0.1, "the repeats go on");
+        handle.flush();
+        assert_eq!(run(0.0), 0.0);
+    }
+
+    #[test]
     fn the_callback_takes_a_preset_as_one_set() {
-        let meters = Arc::<EffectMeters>::default();
+        let meters = Arc::<EffectHandle>::default();
         let (mut filter, mut processor) = create(&Values::default(), 48_000, meters);
         let input = [0.5_f32; 512];
         let mut left = [0.0_f32; 512];

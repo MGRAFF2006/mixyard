@@ -33,8 +33,18 @@ impl IPCHandler for PipewireManager {
         if waits {
             self.matrix_wait_fade().await?;
         }
+        // Nor of the sound its effects hold from before (a delay's repeats): it goes before the
+        // output can be heard, and again once the new sound comes in, as the old one may have
+        // played on for a cycle.
+        let flushed = match command {
+            Cmd::SetTargetMix(target, _) if waits => vec![target],
+            Cmd::AttachPhysicalNode(..) | Cmd::SetOutputArmed(_, _, true) => self.target_ids(),
+            _ => vec![],
+        };
+        self.effects_flush(&flushed);
         let muted_before = self.synced_device_mutes();
         let response = self.handle_command_inner(command).await;
+        self.effects_flush(&flushed);
         // Sends, levels and mutes live in the profile; push them to the matrix
         // after every command, failed ones too: a command can fail after part
         // of its change (or its rollback) is in the profile. The matrix

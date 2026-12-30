@@ -1,7 +1,7 @@
 use crate::handler::pipewire::components::application::{
     ApplicationManagement, get_application_type,
 };
-use crate::handler::pipewire::components::audio_filters::pwv::effects::{self, EffectMeters};
+use crate::handler::pipewire::components::audio_filters::pwv::effects::{self, EffectHandle};
 use crate::handler::pipewire::components::defaults::DefaultHandlers;
 use crate::handler::pipewire::components::filters::FilterManagement;
 use crate::handler::pipewire::components::links::LinkManagement;
@@ -28,7 +28,7 @@ use pipeweaver_pipewire::{
 };
 use pipeweaver_profile::Profile;
 use pipeweaver_shared::{AppTarget, DeviceType, FilterConfig, ForeignLinkReport, PortDirection};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::Weak;
 use std::thread;
@@ -133,7 +133,9 @@ pub(crate) struct PipewireManager {
     // Custom filter configs
     pub(crate) filter_config: HashMap<Ulid, FilterConfig>,
     /// The running effects' meters, which their filters own.
-    pub(crate) effect_meters: HashMap<Ulid, Weak<EffectMeters>>,
+    pub(crate) effect_handles: HashMap<Ulid, Weak<EffectHandle>>,
+    /// Strips whose filter chain has a gap PipeWire refused to close.
+    pub(crate) broken_chains: HashSet<Ulid>,
 
     // These two define which nodes should be considered the start / end points for
     // a route, this is so we can keep filter management isolated.
@@ -194,7 +196,8 @@ impl PipewireManager {
             meter_broadcast: config.meter_sender,
 
             filter_config: Default::default(),
-            effect_meters: Default::default(),
+            effect_handles: Default::default(),
+            broken_chains: Default::default(),
             source_filter_end: Default::default(),
             target_filter_start: Default::default(),
 
@@ -900,6 +903,7 @@ impl PipewireManager {
                             // revoked consent for or disarmed meanwhile (#153).
                             if !self.matrix_link_wanted(&source, &target)
                                 || !self.device_link_wanted(&source, &target)
+                                || !self.chain_link_wanted(&source, &target)
                             {
                                 debug!("Dropped link is no longer wanted, not reestablishing");
                                 continue;

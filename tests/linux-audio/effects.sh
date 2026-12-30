@@ -186,6 +186,18 @@ sys.exit(not (near(r["highestDbfs"]["input"], 20) and near(r["highestDbfs"]["out
   level_check "without them the source is as before" \
     capture_level mixyard_voiceout effects-removed --rel-tol "$M_TOL" --floor "$M_FLOOR" --expect "$FX_LOW=$(fx_amplitude -26)"
 
+  # Nothing of one mix is heard in another, not even as a repeat in an output's delay.
+  cli mix create Hush
+  fx_do on VoiceOut
+  fx_do set VoiceOut delay_on on delay_time 700 delay_feedback 90
+  sleep 2
+  cli node edit VoiceOut set-target-mix Hush
+  record_frames mixyard_voiceout "$CASE_OUT/effects-switched.wav" $((2 * RATE)) --monitor
+  check "an output switched to a silent mix repeats nothing of the old one" \
+    pwh_ok effects-switched sound-frames --captured "$CASE_OUT/effects-switched.wav" --max-frames 0
+  cli node edit VoiceOut set-target-mix VoiceOut
+  fx_do remove VoiceOut
+  cli mix delete Hush
   # On an output, next to another filter, in either order, and across an engine reset.
   fx_do on VoiceOut
   fx_do set VoiceOut input_gain -6
@@ -214,6 +226,12 @@ sys.exit(not (near(r["highestDbfs"]["input"], 20) and near(r["highestDbfs"]["out
   cli node edit VoiceOut remove
   cli node edit Voice remove
   sleep 1
+  check "and from the status" sh -c '"$1/mixyard-client" --status | python3 -c "
+import json, sys
+audio = json.load(sys.stdin)[\"audio\"]
+strips = [d for side in (\"sources\", \"targets\") for kind in (\"physical_devices\", \"virtual_devices\")
+          for d in audio[\"profile\"][\"devices\"][side][kind]]
+sys.exit(set(audio[\"filter_config\"]) != {f[\"id\"] for d in strips for f in d[\"filters\"]})"' - "$BIN"
   check "removing the channels removes their effects from the graph" \
     sh -c '! python3 -I "$1/pwh.py" node-names | grep -qi "voice\|effects"' - "$MIXYARD_HARNESS"
 }

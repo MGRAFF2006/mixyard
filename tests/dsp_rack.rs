@@ -456,6 +456,7 @@ fn bad_samples_leave_no_trace_and_silence_ends_in_zeros() {
     let mut input = sine(300.0, 0.3, 4800);
     input[100] = f32::NAN;
     input[200] = f32::INFINITY;
+    input[300] = f32::MAX;
     assert!(run(&mut rack, &input)[0].iter().all(|s| s.is_finite()));
     let quiet = run(&mut rack, &vec![0.0; RATE as usize * 2]);
     assert_eq!(peak(&quiet[0][RATE as usize..]), 0.0);
@@ -487,13 +488,183 @@ fn presets_keep_the_input_gain_and_tame_a_voice() {
 }
 
 #[test]
-fn a_preset_keeps_a_measured_gate_but_not_another_presets() {
+fn a_preset_keeps_the_users_gate_even_at_a_stock_value() {
     let podcast = preset("podcast").unwrap();
-    let measured = values(&[(id::GATE_ON, 1.0), (id::GATE_THRESHOLD, -41.0)]);
-    assert_eq!(podcast.apply(&measured).get(id::GATE_THRESHOLD), -41.0);
+    let own = values(&[(id::GATE_THRESHOLD, -48.0), (id::GATE_OWN, 1.0)]);
+    let applied = podcast.apply(&own);
+    assert_eq!(applied.get(id::GATE_THRESHOLD), -48.0);
+    assert!(applied.is_on(id::GATE_OWN));
     let from_calls = preset("clear-voice").unwrap().apply(&Values::default());
-    let own = podcast.apply(&Values::default()).get(id::GATE_THRESHOLD);
-    assert_eq!(podcast.apply(&from_calls).get(id::GATE_THRESHOLD), own);
+    let stock = podcast.apply(&Values::default()).get(id::GATE_THRESHOLD);
+    assert_eq!(podcast.apply(&from_calls).get(id::GATE_THRESHOLD), stock);
+}
+
+#[test]
+fn coming_back_on_never_passes_the_ceiling() {
+    let on = values(&[
+        (id::INPUT_GAIN, 36.0),
+        (id::LIMITER_ON, 1.0),
+        (id::LIMITER_CEILING, -12.0),
+    ]);
+    let mut off = on;
+    off.set(id::ENABLED, 0.0);
+    let mut rack = Rack::new(RATE, off);
+    let input = sine(200.0, 0.1, 9600);
+    run(&mut rack, &input);
+    rack.set(on);
+    let ceiling = 10f64.powf(-12.0 / 20.0);
+    let [left, _] = run(&mut rack, &input);
+    assert!(peak(&left) <= ceiling + 1e-6, "{}", peak(&left));
+    assert!(peak(&left[4800..]) > 0.99 * ceiling);
+}
+
+#[test]
+fn a_falling_ceiling_holds_for_every_frame() {
+    let mut rack = Rack::new(
+        RATE,
+        values(&[(id::LIMITER_ON, 1.0), (id::LIMITER_CEILING, 0.0)]),
+    );
+    let one = [1.0f32];
+    let (mut l, mut r) = ([0.0f32], [0.0f32]);
+    for _ in 0..500 {
+        rack.process(&[&one, &one], &mut [&mut l, &mut r]);
+    }
+    assert_eq!(l[0], 1.0);
+    rack.set(values(&[
+        (id::LIMITER_ON, 1.0),
+        (id::LIMITER_CEILING, -24.0),
+    ]));
+    // The ceiling covers 1 - 1/e of its way in 12 ms.
+    let bound = |ms: f64| {
+        let end = 10f64.powf(-24.0 / 20.0);
+        end + (1.0 - end) * (-ms / 12.0).exp()
+    };
+    for frame in 1..4800 {
+        rack.process(&[&one, &one], &mut [&mut l, &mut r]);
+        let ms = f64::from(frame) * 1000.0 / f64::from(RATE);
+        assert!(
+            f64::from(l[0]) <= bound(ms) + 1e-4,
+            "{ms} ms: {} over {}",
+            l[0],
+            bound(ms)
+        );
+    }
+}
+
+#[test]
+fn a_gain_change_takes_the_same_time_in_blocks_of_any_size() {
+    let after = |block: usize| {
+        let mut rack = Rack::new(RATE, Values::default());
+        rack.set(values(&[(id::INPUT_GAIN, 12.0)]));
+        let input = vec![0.2f32; block];
+        let (mut l, mut r) = (vec![0.0f32; block], vec![0.0f32; block]);
+        for _ in 0..576 / block {
+            rack.process(&[&input, &input], &mut [&mut l, &mut r]);
+        }
+        f64::from(l[block - 1])
+    };
+    for block in [1, 3, 8, 24, 64] {
+        assert!(
+            (after(block) - after(16)).abs() < 1e-3,
+            "{block}: {} {}",
+            after(block),
+            after(16)
+        );
+    }
+}
+
+#[test]
+fn times_stay_right_at_another_rate_and_old_sound_goes() {
+    let v = values(&[
+        (id::DELAY_ON, 1.0),
+        (id::DELAY_TIME, 1000.0),
+        (id::LIMITER_ON, 1.0),
+    ]);
+    for rate in [8_000u32, 44_100, 96_000, 384_000] {
+        let mut rack = Rack::new(RATE, v);
+        run(&mut rack, &sine(300.0, 0.5, RATE as usize));
+        rack.set_rate(rate);
+        assert_eq!(
+            rack.latency_frames(),
+            (0.0015 * f64::from(rate)).round() as usize,
+            "{rate}"
+        );
+        // Past the delay's own rise after a restart, or the pulse would be faded.
+        let start = rate as usize / 20;
+        let mut input = vec![0.0f32; rate as usize * 5 / 4];
+        input[start] = 0.5;
+        let [left, _] = run(&mut rack, &input);
+        let hits: Vec<usize> = (0..left.len()).filter(|&n| left[n].abs() > 1e-6).collect();
+        assert_eq!(
+            hits,
+            [start + rate as usize + rack.latency_frames()],
+            "{rate}"
+        );
+    }
+}
+
+#[test]
+fn a_flush_forgets_the_repeats() {
+    let mut rack = Rack::new(
+        RATE,
+        values(&[
+            (id::DELAY_ON, 1.0),
+            (id::DELAY_TIME, 300.0),
+            (id::DELAY_FEEDBACK, 90.0),
+            (id::LIMITER_ON, 1.0),
+        ]),
+    );
+    run(&mut rack, &sine(300.0, 0.5, RATE as usize));
+    rack.flush();
+    assert_eq!(peak(&run(&mut rack, &vec![0.0; RATE as usize * 2])[0]), 0.0);
+}
+
+#[test]
+fn off_for_exactly_the_fade_is_off() {
+    for rate in [44_100u32, 48_000, 96_000, 192_000] {
+        let on = values(&[(id::DELAY_ON, 1.0), (id::DELAY_TIME, 100.0)]);
+        let mut off = on;
+        off.set(id::ENABLED, 0.0);
+        let mut rack = Rack::new(rate, on);
+        run(&mut rack, &sine(300.0, 0.4, rate as usize));
+        rack.set(off);
+        run(&mut rack, &vec![0.0; rate as usize / 50]);
+        rack.set(on);
+        assert_eq!(
+            peak(&run(&mut rack, &vec![0.0; rate as usize])[0]),
+            0.0,
+            "{rate}"
+        );
+    }
+}
+
+#[test]
+fn an_attack_that_changes_while_it_works_makes_no_click() {
+    let slow = values(&[
+        (id::COMP_ON, 1.0),
+        (id::COMP_THRESHOLD, -40.0),
+        (id::COMP_RATIO, 10.0),
+        (id::COMP_ATTACK, 200.0),
+    ]);
+    let mut fast = slow;
+    fast.set(id::COMP_ATTACK, 0.1);
+    let mut rack = Rack::new(RATE, slow);
+    let input = sine(200.0, 0.5, 9600);
+    let mut out = run(&mut rack, &input[..2460])[0].clone();
+    rack.set(fast);
+    out.extend_from_slice(&run(&mut rack, &input[2460..])[0]);
+    let step = |s: &[f32]| {
+        s.windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max)
+    };
+    // No step larger than the tone itself makes.
+    assert!(
+        step(&out[2400..]) <= step(&input) * 1.05,
+        "{} {}",
+        step(&out[2400..]),
+        step(&input)
+    );
 }
 
 #[test]

@@ -6,7 +6,7 @@ use crate::handler::pipewire::components::audio_filters::internal::pass_through:
 use crate::handler::pipewire::components::audio_filters::internal::volume::VolumeFilter;
 use crate::handler::pipewire::components::audio_filters::pwv::bleep::filter_bleep;
 use crate::handler::pipewire::components::audio_filters::pwv::effects::{
-    self, EFFECTS, EffectMeters, filter_effects, publish,
+    self, EFFECTS, EffectHandle, filter_effects, publish,
 };
 use crate::handler::pipewire::components::audio_filters::pwv::gain::filter_gain;
 use crate::handler::pipewire::components::audio_filters::pwv::rnnoise::filter_rnnoise;
@@ -25,8 +25,8 @@ use pipeweaver_shared::{
     EffectLevels, FilterConfig, FilterState, FilterValue, FilterValueSet, NodeType,
 };
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 use ulid::Ulid;
 
 static FILTER_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -68,6 +68,12 @@ pub(crate) trait FilterManagement {
     async fn effects_preset(&mut self, target: Ulid, preset: &str) -> Result<()>;
     /// The largest levels in the strip's effects since this was last asked.
     fn effects_levels(&self, target: Ulid) -> Result<EffectLevels>;
+    /// The strips' effects forget the sound they hold.
+    fn effects_flush(&self, strips: &[Ulid]);
+    fn target_ids(&self) -> Vec<Ulid>;
+    /// Whether a link that was dropped is still part of a strip's chain. True for every link that
+    /// has nothing to do with one.
+    fn chain_link_wanted(&self, source: &LinkType, target: &LinkType) -> bool;
 
     async fn filter_set_value(&mut self, filter: Ulid, id: u32, value: FilterValue) -> Result<()>;
     async fn filter_set_values(&mut self, filter: Ulid, values: Vec<FilterValueSet>) -> Result<()>;
@@ -380,6 +386,10 @@ impl FilterManagement for PipewireManager {
         let Some(node_type) = self.get_node_type(id) else {
             bail!("Failed to find node type");
         };
+        // Mixyard: their entries go with them, or the status would grow with every channel.
+        for filter in self.get_device_filters(id)?.clone() {
+            self.filter_config.remove(&filter.id);
+        }
 
         // Only do stuff if we actually have running filters. We can't use filters.is_empty because
         // there may also be a pass-through in play.
@@ -494,12 +504,54 @@ impl FilterManagement for PipewireManager {
 
     fn effects_levels(&self, target: Ulid) -> Result<EffectLevels> {
         (self.effects_of(target)?)
-            .and_then(|id| self.effect_meters.get(&id)?.upgrade())
+            .and_then(|id| self.effect_handles.get(&id)?.upgrade())
             .map(|meters| meters.asked.take().unwrap_or_default())
             .ok_or_else(|| anyhow!("This channel has no effects"))
     }
 
+    fn effects_flush(&self, strips: &[Ulid]) {
+        for &strip in strips {
+            if let Ok(Some(id)) = self.effects_of(strip)
+                && let Some(handle) = self.effect_handles.get(&id).and_then(Weak::upgrade)
+            {
+                handle.flush();
+            }
+        }
+    }
+
+    fn target_ids(&self) -> Vec<Ulid> {
+        let targets = &self.profile.devices.targets;
+        (targets.physical_devices.iter().map(|d| d.description.id))
+            .chain(targets.virtual_devices.iter().map(|d| d.description.id))
+            .collect()
+    }
+
+    fn chain_link_wanted(&self, source: &LinkType, target: &LinkType) -> bool {
+        let strips = self
+            .source_filter_end
+            .keys()
+            .chain(self.target_filter_start.keys());
+        for &strip in strips {
+            let Ok(links) = self.chain_links(strip) else {
+                continue;
+            };
+            let part = |end: &LinkType| links.iter().any(|(from, to)| from == end || to == end);
+            if part(source) && part(target) {
+                return links
+                    .iter()
+                    .any(|(from, to)| from == source && to == target);
+            }
+        }
+        true
+    }
+
     async fn filter_set_value(&mut self, filter: Ulid, id: u32, value: FilterValue) -> Result<()> {
+        if id == rack::id::GATE_THRESHOLD as u32 && self.is_effects_id(filter) {
+            // Two values: see `filter_set_values`.
+            return self
+                .filter_set_values(filter, vec![FilterValueSet { id, value }])
+                .await;
+        }
         let value = self.filter_checked(filter, id, value)?;
         let (tx, rx) = oneshot::channel();
         let message = PipewireMessage::SetFilterValue(filter, id, value.clone(), tx);
@@ -541,6 +593,15 @@ impl FilterManagement for PipewireManager {
     ) -> Result<()> {
         for set in &mut values {
             set.value = self.filter_checked(filter, set.id, set.value.clone())?;
+        }
+        // A threshold someone sets is their own, which presets keep. (A preset says itself whose
+        // its threshold is.)
+        let has = |id: usize| values.iter().any(|set| set.id == id as u32);
+        if self.is_effects_id(filter) && has(rack::id::GATE_THRESHOLD) && !has(rack::id::GATE_OWN) {
+            values.push(FilterValueSet {
+                id: rack::id::GATE_OWN as u32,
+                value: FilterValue::Bool(true),
+            });
         }
         debug!("Setting filter values: {filter} {values:?}");
         let forward = values.iter().map(|f| (f.id, f.value.clone())).collect();
@@ -615,14 +676,22 @@ trait FilterManagementLocal {
     async fn filter_insert(&mut self, target: Ulid, filter: Filter) -> Result<()>;
     /// The value as an effects rack takes it, or why it does not. Other filters check their own.
     fn filter_checked(&self, filter: Ulid, id: u32, value: FilterValue) -> Result<FilterValue>;
+    fn is_effects_id(&self, filter: Ulid) -> bool;
     /// The strip's effects rack, if it has one.
     fn effects_of(&self, target: Ulid) -> Result<Option<Ulid>>;
     /// The links of a strip's chain of running filters, from the device to the pass-through (a
     /// source) or from the pass-through to the device (a target). None without a pass-through:
     /// nothing in the chain runs.
     fn chain_links(&self, device: Ulid) -> Result<Vec<ChainLink>>;
-    /// Makes the links in `after` and drops those only in `before`, or puts `before` back.
-    async fn chain_relink(&self, before: Vec<ChainLink>, after: Vec<ChainLink>) -> Result<()>;
+    /// Makes the links in `after` and drops those only in `before`, or puts `before` back. If that
+    /// fails too, the strip is cut off from the matrix, which the status shows, and the next change
+    /// of its chain makes every link anew.
+    async fn chain_relink(
+        &mut self,
+        strip: Ulid,
+        before: Vec<ChainLink>,
+        after: Vec<ChainLink>,
+    ) -> Result<()>;
     /// `chain_relink`; a source fades out of its mixes before and back in with the matrix state
     /// that follows every command.
     async fn with_source_faded(
@@ -927,7 +996,14 @@ impl FilterManagementLocal for PipewireManager {
         if !self.source_filter_end.contains_key(&device_id)
             && !self.target_filter_start.contains_key(&device_id)
         {
-            let pass_id = self.filter_pass_create(String::from("FilterTree")).await?;
+            let pass_id = match self.filter_pass_create(String::from("FilterTree")).await {
+                Ok(pass_id) => pass_id,
+                Err(e) => {
+                    self.filter_config.remove(&filter.id);
+                    let _ = self.filter_remove(filter.id).await;
+                    return Err(e);
+                }
+            };
             match node_type {
                 NodeType::PhysicalSource | NodeType::VirtualSource => {
                     self.source_filter_end.insert(device_id, pass_id);
@@ -936,7 +1012,12 @@ impl FilterManagementLocal for PipewireManager {
                     let meter = self.meter_map[&target];
 
                     if self.meter_enabled
-                        && let Err(e) = self.link_create_filter_to_filter(pass_id, meter).await
+                        && let Err(e) = self
+                            .link_create_type_to_type_checked(
+                                LinkType::Filter(pass_id),
+                                LinkType::Filter(meter),
+                            )
+                            .await
                     {
                         // Mixyard: nothing was rewired yet; drop what was created.
                         self.source_filter_end.remove(&device_id);
@@ -1005,7 +1086,7 @@ impl FilterManagementLocal for PipewireManager {
         let filter_id = filter.id;
         self.add_filter_to_profile(target, filter)?;
         let relinked = match self.chain_links(device_id) {
-            Ok(after) => self.chain_relink(before, after).await,
+            Ok(after) => self.chain_relink(device_id, before, after).await,
             Err(e) => Err(e),
         };
         if let Err(e) = relinked {
@@ -1020,10 +1101,15 @@ impl FilterManagementLocal for PipewireManager {
     }
 
     fn filter_checked(&self, filter: Ulid, id: u32, value: FilterValue) -> Result<FilterValue> {
-        match self.filter_config.get(&filter) {
-            Some(config) if config.identifier == EFFECTS => effects::check(id, &value),
-            _ => Ok(value),
+        if self.is_effects_id(filter) {
+            effects::check(id, &value)
+        } else {
+            Ok(value)
         }
+    }
+
+    fn is_effects_id(&self, filter: Ulid) -> bool {
+        (self.filter_config.get(&filter)).is_some_and(|config| config.identifier == EFFECTS)
     }
 
     fn effects_of(&self, target: Ulid) -> Result<Option<Ulid>> {
@@ -1068,9 +1154,19 @@ impl FilterManagementLocal for PipewireManager {
             .collect())
     }
 
-    async fn chain_relink(&self, before: Vec<ChainLink>, after: Vec<ChainLink>) -> Result<()> {
-        let gone: Vec<_> = before.iter().filter(|link| !after.contains(link)).collect();
-        let new: Vec<_> = after.iter().filter(|link| !before.contains(link)).collect();
+    async fn chain_relink(
+        &mut self,
+        strip: Ulid,
+        before: Vec<ChainLink>,
+        after: Vec<ChainLink>,
+    ) -> Result<()> {
+        let broken = self.broken_chains.contains(&strip);
+        let gone: Vec<_> = (before.iter())
+            .filter(|link| broken || !after.contains(link))
+            .collect();
+        let new: Vec<_> = (after.iter())
+            .filter(|link| broken || !before.contains(link))
+            .collect();
         for (from, to) in &gone {
             self.link_remove_type_to_type(from.clone(), to.clone())
                 .await?;
@@ -1093,9 +1189,22 @@ impl FilterManagementLocal for PipewireManager {
                     .await
                 {
                     warn!("Could not restore the link {from:?} to {to:?}: {restore}");
+                    self.broken_chains.insert(strip);
                 }
             }
+            if self.broken_chains.contains(&strip) {
+                let _ = self.matrix_detach_source(strip, false).await;
+                let _ = self.matrix_detach_target(strip).await;
+                return Err(e.context("the channel is not connected; change its effects again"));
+            }
             return Err(e);
+        }
+        if self.broken_chains.remove(&strip) {
+            if self.source_filter_end.contains_key(&strip) {
+                self.matrix_attach_source(strip).await?;
+            } else {
+                self.matrix_attach_target(strip).await?;
+            }
         }
         Ok(())
     }
@@ -1110,7 +1219,7 @@ impl FilterManagementLocal for PipewireManager {
             return Ok(());
         }
         self.matrix_fade_out_source(device).await;
-        let result = self.chain_relink(before, after).await;
+        let result = self.chain_relink(device, before, after).await;
         self.matrix.faded_out = None;
         result
     }
@@ -1208,10 +1317,10 @@ impl FilterManagementLocal for PipewireManager {
                     PWVFilters::Bleep => filter_bleep(id, name, defaults, rate),
                     PWVFilters::RNNoise => filter_rnnoise(id, name, defaults, rate, 2),
                     PWVFilters::Effects => {
-                        let meters = Arc::<EffectMeters>::default();
-                        self.effect_meters
+                        let meters = Arc::<EffectHandle>::default();
+                        self.effect_handles
                             .retain(|_, meters| meters.strong_count() > 0);
-                        self.effect_meters.insert(id, Arc::downgrade(&meters));
+                        self.effect_handles.insert(id, Arc::downgrade(&meters));
                         tokio::spawn(publish(
                             Arc::downgrade(&meters),
                             id,
