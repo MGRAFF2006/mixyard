@@ -831,6 +831,8 @@ pub struct ApplicationNode {
     pub node_id: u32,
     pub node_class: MediaClass,
     pub media_target: Option<Option<NodeTarget>>,
+    /// Mixyard: its program forbids to move it; a route does not reach it.
+    pub dont_move: bool,
 
     pub volume: u8,
     pub muted: bool,

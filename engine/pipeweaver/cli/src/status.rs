@@ -335,6 +335,15 @@ fn warnings(status: &DaemonStatus) -> Vec<Warning> {
             });
         }
     }
+    for application in crate::apps::unmoved(status) {
+        out.push(Warning {
+            code: "application-not-moved",
+            subject: application,
+            message: "it does not let itself be moved, so its channel does not get it: choose \
+                      the device in its own settings"
+                .into(),
+        });
+    }
     let sources = &profile.devices.sources;
     let buttons = sources
         .physical_devices

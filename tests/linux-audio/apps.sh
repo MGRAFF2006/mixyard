@@ -12,7 +12,7 @@ mixyard_json() {
     { echo "mixyard $*: $(cat "$CASE_OUT/mixyard.err")" >&2; return 1; }
 }
 
-# app_start BINARY NAME play|record: a program whose stream WirePlumber links. Sets APP_PID.
+# app_start BINARY NAME play|record [PROPERTY]: a program whose stream WirePlumber links. Sets APP_PID.
 app_start() {
   [ -x "$FAKE_APPS/$1" ] || cp "$(command -v pw-cat)" "$FAKE_APPS/$1"
   if [ "$3" = play ]; then
@@ -20,7 +20,7 @@ app_start() {
       "$CASE_OUT/tone-apps.wav" > "$CASE_OUT/app-$1.log" 2>&1 &
   else
     "$FAKE_APPS/$1" --record --rate "$RATE" --channels 2 --format f32 \
-      -P "{ application.name=\"$2\" node.name=harness.$1 }" "$CASE_OUT/$1.wav" > "$CASE_OUT/app-$1.log" 2>&1 &
+      -P "{ application.name=\"$2\" node.name=harness.$1 ${4:-} }" "$CASE_OUT/$1.wav" > "$CASE_OUT/app-$1.log" 2>&1 &
   fi
   APP_PID=$!
   wait_node "harness.$1" > /dev/null || fail "$2 did not appear"
@@ -149,6 +149,21 @@ apps_cases() {
   sleep 1
   check "the recorder is back on the default microphone" app_linked ci_hw_source harness.tapedeck
   app_stop "$recorder"
+  # A recorder that forbids to be moved: Mixyard must not say that it records the mix.
+  app_start studio Studio record "node.dont-move=true"; recorder=$APP_PID
+  app_route Studio Taped || fail "the route of Studio was refused"
+  sleep 1
+  check "a recorder that forbids to be moved stays on its microphone" app_linked ci_hw_source harness.studio
+  mixyard_json apps
+  check "and mixyard apps does not claim the mix for it" python3 -c '
+import json, sys
+apps = json.load(open(sys.argv[1]))["applications"]
+app = next(a for a in apps if a["application"] == "Studio")
+sys.exit(app["streams"] != [{"channel": None}] or not app["refusesToMove"])' "$CASE_OUT/mixyard.json"
+  mixyard_json status
+  check "mixyard status says so" grep -q '"application-not-moved"' "$CASE_OUT/mixyard.json"
+  app_stop "$recorder"
+  mixyard_json apps release Studio
   check "a channel that does not exist is refused by name" \
     sh -c '! "$1" apps route Tunebox Nowhere 2> "$2" && grep -q Tunes "$2"' - "$BIN/mixyard" "$CASE_OUT/apps-nowhere.err"
 
@@ -202,6 +217,18 @@ sys.exit([a["streams"] for a in apps if a["application"] == "Tunebox"] != [[{"ch
   app_start chatter Chatter play; other=$APP_PID
   sleep 1
   check "and starts there after another one was routed" app_linked harness.chatter ci_hw_sink
+  # The routed player still runs, and the daemon that starts finds only what that one carries.
+  move_stream harness.chatter ci_other_sink
+  sleep 0.5
+  pw-metadata -d "$(pw_id harness.chatter)" target.object > /dev/null
+  sleep 0.5
+  daemon_stop apps-reset
+  daemon_start apps
+  app_route Tunebox Melodies || fail "the fifth route was refused"
+  app_stop "$other"
+  app_start chatter Chatter play; other=$APP_PID
+  sleep 1
+  check "nor does a restart bring the speakers again" app_linked harness.chatter ci_hw_sink
 
   # WirePlumber starts again, as after an update. (0.4 links nothing at all after that, also
   # without Mixyard.)

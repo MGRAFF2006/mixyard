@@ -102,9 +102,11 @@ pub fn handle_client_node(
                             && let Some(props) = info.props()
                             && let Some(info_local) = info_local.upgrade()
                         {
-                            info_local
-                                .borrow_mut()
-                                .unmanaged_client_node_set_keys(id, memory_keys(props));
+                            info_local.borrow_mut().unmanaged_client_node_set_props(
+                                id,
+                                memory_keys(props),
+                                matches!(props.get("node.dont-move"), Some("true" | "1")),
+                            );
                         }
                         if change == NodeChangeMask::PROPS
                             && let Some(props) = info.props()
@@ -162,6 +164,8 @@ pub(crate) struct RegistryClientNode {
     /// Mixyard: what WirePlumber remembers this stream's target under ([`memory_keys`]), once all
     /// its properties are known.
     pub(crate) memory_keys: Option<[String; 2]>,
+    /// Mixyard: its program forbids to move it (`node.dont-move`).
+    pub(crate) dont_move: bool,
     /// Mixyard: its own changes to the target that PipeWire has not reported yet, oldest first.
     pub(crate) own_changes: Vec<(TargetKey, Option<String>)>,
     /// Mixyard: `Source` plays, `Sink` records; other streams carry no audio.
@@ -264,6 +268,7 @@ impl TryFrom<&DictRef> for RegistryClientNode {
             target_object: None,
             target_node: None,
             memory_keys: None,
+            dont_move: false,
             own_changes: vec![],
             stream_class,
             announced: false,
@@ -342,6 +347,7 @@ impl RegistryClientNode {
             node_id: id,
             node_class: class,
             media_target: self.media_target,
+            dont_move: self.dont_move,
 
             volume: self.volume,
             muted: self.is_muted,

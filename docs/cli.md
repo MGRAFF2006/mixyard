@@ -38,7 +38,7 @@ control API.
 | `apps` | Lists the applications that play or record, where they are, and their routes. The commands below take an application's name, its process, or both as `PROCESS/NAME` where several share one |
 | `apps route APPLICATION CHANNEL` | Sends an application to a virtual source (it plays into it) or gives it a virtual output (it records it), now and every time it runs |
 | `apps release APPLICATION [plays\|records]` | Takes that back: it uses the system's default device again |
-| `keep-level OUTPUT on\|off` | Whether a virtual output keeps its level when a program that records it changes it (on by default) |
+| `keep-level OUTPUT on\|off` | Whether a virtual output keeps its level when a program that records it changes its volume or balance (on by default) |
 | `stop` | Stops the daemon as SIGTERM does and waits until its process has ended: its devices are gone and a new daemon can start. (A daemon from before 2026-12-25 does not tell when it has ended: `stopped` is `null` then.) A daemon that ended without a clean stop gives `stop-failed` |
 
 `apply`, `status`, `set`, `mute` and `unmute` take `--store DIRECTORY` for the

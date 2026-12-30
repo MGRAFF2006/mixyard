@@ -28,6 +28,8 @@ struct App {
     name: String,
     /// Where each running stream goes, by channel; `None` is a device outside Mixyard.
     streams: Vec<Option<Ulid>>,
+    /// Its program forbids to move one of them.
+    dont_move: bool,
     route: Option<Ulid>,
 }
 
@@ -40,6 +42,7 @@ fn apps(status: &DaemonStatus) -> Vec<App> {
             process: process.clone(),
             name: name.clone(),
             streams: vec![],
+            dont_move: false,
             route: None,
         });
         key
@@ -53,6 +56,7 @@ fn apps(status: &DaemonStatus) -> Vec<App> {
                 streams.push((
                     key,
                     nodes.iter().map(|node| node.target_id).collect::<Vec<_>>(),
+                    nodes.iter().any(|node| node.dont_move),
                 ));
             }
         }
@@ -62,8 +66,9 @@ fn apps(status: &DaemonStatus) -> Vec<App> {
             }
         }
     }
-    for (key, targets) in streams {
+    for (key, targets, dont_move) in streams {
         if let Some(app) = found.get_mut(&key) {
+            app.dont_move = dont_move;
             app.streams = targets;
         }
     }
@@ -85,6 +90,14 @@ fn channels(status: &DaemonStatus) -> Vec<(DeviceType, Ulid, &str)> {
     sources.chain(targets).collect()
 }
 
+/// Applications with a route that their programs do not let Mixyard follow, by name.
+pub fn unmoved(status: &DaemonStatus) -> Vec<String> {
+    (apps(status).into_iter())
+        .filter(|app| app.dont_move && app.route.is_some())
+        .map(|app| app.name)
+        .collect()
+}
+
 fn describe(app: &App, status: &DaemonStatus) -> Value {
     let name = |id: Ulid| {
         (channels(status).iter())
@@ -96,6 +109,7 @@ fn describe(app: &App, status: &DaemonStatus) -> Value {
         "process": app.process,
         "does": doing(app.side),
         "route": app.route.and_then(name),
+        "refusesToMove": app.dont_move,
         "streams": app.streams.iter().map(|to| json!({"channel": to.and_then(name)})).collect::<Vec<_>>(),
     })
 }
@@ -260,6 +274,7 @@ mod tests {
             process: process.into(),
             name: name.into(),
             streams: vec![],
+            dont_move: false,
             route: None,
         }
     }

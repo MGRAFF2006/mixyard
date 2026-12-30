@@ -306,6 +306,7 @@ impl PipewireManager {
                         volume: application.volume,
                         muted: application.muted,
                         title: application.title.clone(),
+                        dont_move: application.dont_move,
 
                         target: match application.media_target {
                             None => None,

@@ -9,6 +9,9 @@ use pipewire::keys::NODE_NAME;
 use pipewire::node::NodeState;
 use std::mem::discriminant;
 
+/// How the names of Mixyard's own nodes begin.
+const OWN_NAMES: &str = "mixyard_";
+
 impl Store {
     pub fn unmanaged_client_node_add(&mut self, id: u32, node: RegistryClientNode) {
         self.unmanaged_client_nodes.insert(id, node);
@@ -107,10 +110,12 @@ impl Store {
             TargetKey::Node => std::mem::replace(&mut client.target_node, value.clone()),
         };
         // What Mixyard changes keeps what WirePlumber remembers (`unmanaged_client_node_send`),
-        // also a name from before Mixyard was started again.
+        // also a name from before Mixyard was started again. Another name it does not remember.
         let is_name = |value: &String| value.parse::<i64>().is_err();
-        if own.is_none() && value != before && !value.as_ref().is_some_and(is_name) {
-            self.remember_target(id, key, value.as_deref());
+        let is_ours = |value: &String| value.starts_with(OWN_NAMES);
+        if own.is_none() && value != before && !value.as_ref().is_some_and(is_ours) {
+            let number = value.filter(|value| !is_name(value));
+            self.remember_target(id, key, number.as_deref());
         }
         self.unmanaged_client_node_target_update(id);
     }
@@ -132,13 +137,35 @@ impl Store {
                 None => targets.remove(&key),
             };
         }
+        self.repeat_remembered_target(id);
+    }
+
+    /// The streams Mixyard sent somewhere carry what WirePlumber remembers for them in
+    /// `target.node`. After a change at `id` it is another for all of its like: a Mixyard that
+    /// starts would else read the old one there.
+    fn repeat_remembered_target(&mut self, id: u32) {
+        let rule = usize::from(self.remembers_by_application);
+        let key = |node: &RegistryClientNode| node.memory_keys.as_ref().map(|k| k[rule].clone());
+        let changed = self.unmanaged_client_nodes.get(&id).and_then(key);
+        let sent = |node: &RegistryClientNode| {
+            (node.target_object.as_ref()).is_some_and(|object| object.starts_with(OWN_NAMES))
+        };
+        let like: Vec<u32> = (self.unmanaged_client_nodes.iter())
+            .filter(|(other, node)| **other != id && sent(node) && key(node) == changed)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in like {
+            let remembered = self.remembered_target(id).map(|node| node.to_string());
+            self.unmanaged_client_node_change(id, TargetKey::Node, remembered);
+        }
     }
 
     /// Mixyard: all of a stream's properties are known. Its target may have been before.
-    pub fn unmanaged_client_node_set_keys(&mut self, id: u32, keys: [String; 2]) {
+    pub fn unmanaged_client_node_set_props(&mut self, id: u32, keys: [String; 2], dont_move: bool) {
         let Some(client) = self.unmanaged_client_node_get(id) else {
             return;
         };
+        client.dont_move = dont_move;
         if client.memory_keys.replace(keys.clone()) == Some(keys) {
             return;
         }
@@ -148,6 +175,10 @@ impl Store {
         } else if let Some(node) = number(&client.target_node) {
             self.remember_target(id, TargetKey::Node, Some(&node));
         }
+        if self.unmanaged_client_nodes[&id].media_target.is_some() {
+            self.unmanaged_client_node_target_update(id);
+        }
+        self.unmanaged_client_node_check(id);
     }
 
     fn target_name(&self, target: NodeTarget) -> Option<String> {
@@ -177,10 +208,14 @@ impl Store {
         let Some(client) = self.unmanaged_client_nodes.get(&id) else {
             return;
         };
-        let result = self.find_target(
-            client.target_object.as_deref(),
-            client.target_node.as_deref(),
-        );
+        let result = match client.dont_move {
+            // WirePlumber does not follow the metadata for it.
+            true => None,
+            false => self.find_target(
+                client.target_object.as_deref(),
+                client.target_node.as_deref(),
+            ),
+        };
         if let Some(client) = self.unmanaged_client_node_get(id) {
             if client.media_target == Some(result) {
                 return;
@@ -202,7 +237,12 @@ impl Store {
     /// nothing for a name. So the device it remembered is written again, as `target.node`:
     /// WirePlumber remembers it, but follows `target.object` while that is there. (One that is
     /// unplugged at the moment cannot be written, and is forgotten.)
+    ///
+    /// A stream whose program forbids that stays where it is.
     pub fn unmanaged_client_node_send(&mut self, id: u32, name: Option<String>) {
+        if (self.unmanaged_client_nodes.get(&id)).is_none_or(|node| node.dont_move) {
+            return;
+        }
         let remembered = self.remembered_target(id).map(|node| node.to_string());
         self.unmanaged_client_node_change(id, TargetKey::Object, name);
         // Removed first, as PipeWire does not report a value that stays the same.
@@ -279,6 +319,7 @@ impl Store {
     fn unmanaged_client_node_announce(&mut self, id: u32) {
         if let Some(node) = self.unmanaged_client_nodes.get_mut(&id)
             && !node.announced
+            && node.memory_keys.is_some()
             && let Some(class) = node.stream_class
             && let Some(parent) = self.unmanaged_clients.get(&node.parent_id)
             && let Some(process) = &parent.application_binary

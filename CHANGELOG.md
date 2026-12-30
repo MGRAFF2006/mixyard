@@ -26,6 +26,8 @@ branch provides today.
   there every time it runs, so a recorder gets the recording mix by itself. Its
   first fraction of a second can still come from the default microphone.
   Nothing is moved before you choose, and `mixyard apps release` takes it back.
+  A program that does not let itself be moved stays where it is, and Mixyard
+  says so.
 - **Levels other programs cannot change.** A call app that turns its microphone
   up or down no longer changes the level of the mix; the UI and `mixyard
   status` say when one tried. `mixyard keep-level OUTPUT off` allows it.

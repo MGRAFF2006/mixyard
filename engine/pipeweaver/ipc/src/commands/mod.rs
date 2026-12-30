@@ -307,4 +307,8 @@ pub struct Application {
     // previous behaviour for backwards compatibility reasons, and to prevent deserialization
     // breaking in apps that inherit this.
     pub target_id: Option<Ulid>,
+
+    /// Mixyard: its program forbids to move it, so a route does not reach it.
+    #[serde(default)]
+    pub dont_move: bool,
 }

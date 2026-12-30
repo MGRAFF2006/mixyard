@@ -111,6 +111,12 @@ export default {
       websocket.send_command(command).catch(error => alert(`${error}`));
     },
 
+    /** It has a channel, which its program does not let Mixyard send it to. */
+    staysPut(app) {
+      return this.get_application_target(app) !== "-1"
+        && this.get_application_nodes(app).some(node => node.dont_move);
+    },
+
     routeTitle(app) {
       return this.isSource
         ? `Where ${app} plays. Mixyard remembers your choice and sends it there every time.`
@@ -388,7 +394,12 @@ export default {
     </PopupBox>
 
     <div class="app">
-      <div class="name">{{ app }}</div>
+      <div class="name">{{ app }}
+        <div v-if="staysPut(app)" class="stays"
+             title="This application does not let itself be moved. Choose the device in its own settings.">
+          can't be moved
+        </div>
+      </div>
       <div :style="{ width: `calc(${maxDeviceNameWidth} + 42px)` }" class="selector">
         <button class="inner" :title="routeTitle(app)" @click="e => open_selector(e, app)">
           <span v-if="this.get_application_target(app) === '-1'">System default</span>
@@ -397,7 +408,9 @@ export default {
         </button>
       </div>
       <div class="settings">
-        <button v-if="!hasPending(app)" :title="'Open'" class="settings-btn"
+        <!-- The controls of its streams, if it has any now. -->
+        <div v-if="!hasPending(app) && !get_application_nodes(app).length" class="settings-placeholder"></div>
+        <button v-else-if="!hasPending(app)" :title="'Open'" class="settings-btn"
                 @click="e => on_app_click(e, app)">
           <span :ref="el => keep('icon', app, el)" class="rotate">
             <font-awesome-icon :icon="['fas', 'angle-down']"/>
@@ -478,6 +491,11 @@ export default {
   padding-right: 5px;
 }
 
+
+.app .stays {
+  color: var(--orange);
+  font-weight: normal;
+}
 
 .app .settings {
   display: flex;
