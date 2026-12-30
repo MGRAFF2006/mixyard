@@ -79,6 +79,19 @@ level_is() {
   return 1
 }
 
+# studio_stays WHEN: Mixyard says that the recorder Studio, which forbids to be moved, does not get
+# its mix.
+studio_stays() {
+  mixyard_json apps
+  check "$1 mixyard apps does not claim the mix for it" python3 -c '
+import json, sys
+apps = json.load(open(sys.argv[1]))["applications"]
+app = next(a for a in apps if a["application"] == "Studio")
+sys.exit(app["streams"] != [{"channel": None}] or not app["refusesToMove"])' "$CASE_OUT/mixyard.json"
+  mixyard_json status
+  check "$1 mixyard status says so" grep -q '"application-not-moved"' "$CASE_OUT/mixyard.json"
+}
+
 apps_cases() {
   note "== 24. applications go to their channel by themselves; other programs cannot change a level"
   local n player other recorder
@@ -154,14 +167,12 @@ apps_cases() {
   app_route Studio Taped || fail "the route of Studio was refused"
   sleep 1
   check "a recorder that forbids to be moved stays on its microphone" app_linked ci_hw_source harness.studio
-  mixyard_json apps
-  check "and mixyard apps does not claim the mix for it" python3 -c '
-import json, sys
-apps = json.load(open(sys.argv[1]))["applications"]
-app = next(a for a in apps if a["application"] == "Studio")
-sys.exit(app["streams"] != [{"channel": None}] or not app["refusesToMove"])' "$CASE_OUT/mixyard.json"
-  mixyard_json status
-  check "mixyard status says so" grep -q '"application-not-moved"' "$CASE_OUT/mixyard.json"
+  studio_stays "and"
+  daemon_stop apps-studio
+  daemon_start apps
+  sleep 1
+  check "after a restart too it stays there" app_linked ci_hw_source harness.studio
+  studio_stays "after a restart too"
   app_stop "$recorder"
   mixyard_json apps release Studio
   check "a channel that does not exist is refused by name" \

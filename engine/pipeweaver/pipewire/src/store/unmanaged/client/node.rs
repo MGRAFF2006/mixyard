@@ -428,7 +428,9 @@ impl Store {
             return;
         }
 
+        // Mixyard: not before its properties say whether it lets itself be moved.
         if let Some(node) = self.unmanaged_client_nodes.get(&id)
+            && node.memory_keys.is_some()
             && let Some(parent) = self.unmanaged_clients.get(&node.parent_id)
             && let Some(media_type) = node.is_usable(parent)
         {
