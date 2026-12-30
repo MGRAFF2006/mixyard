@@ -136,6 +136,7 @@ nested_cases() {
   check "and taking the mix out" n_fades remove cli mix remove-mix-send Band Ear
   cli mix add-mix-send Band Ear -3
 
+  mixyard_json effects on Tape || fail "Tape got no effects"
   mixyard_json effects set Tape delay_on on delay_time 700 delay_feedback 90 || fail "Tape got no delay"
   sleep 2
   cli node edit Tape set-target-mute-state muted
