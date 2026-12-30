@@ -4,7 +4,7 @@
  * One that is woken MS milliseconds late or more could not have been held up by either: the machine
  * stalled, as a hosted runner does when its host is busy. Each time is one line, "END LATE CPU": when
  * it was woken, in seconds of CLOCK_MONOTONIC, by how many milliseconds too late, and where.
- * SIGINT ends it. The status is 1 if it may not have that priority. */
+ * SIGTERM ends it (a shell starts background programs deaf to SIGINT). The status is 1 if it may not have that priority. */
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <sched.h>

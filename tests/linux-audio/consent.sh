@@ -547,6 +547,15 @@ print(next(n["id"] for n in json.load(sys.stdin)["nodes"] if str(n["id"]) != sys
   for sink in ci_hw_decoy ci_hw_victim; do pw-cli destroy "$(pw_id "$sink")" > /dev/null; done
 }
 
+# c_excused SECONDS STALL TRUE_OR_FALSE DESCRIPTION: whether the jump in slow-mic-skip.wav counts as the
+# machine's, had rt-late printed STALL.
+c_excused() {
+  [ -z "$2" ] && : > "$CASE_OUT/slow-mic-excuse.txt" || echo "$2" > "$CASE_OUT/slow-mic-excuse.txt"
+  pwh steady --captured "$CASE_OUT/slow-mic-skip.wav" --freq 1000 --amplitude "$AMP" --min-seconds $(($1 - 2)) \
+    --stalls "$CASE_OUT/slow-mic-excuse.txt" --clock 0 1000 > "$CASE_OUT/slow-mic-excuse.json" || true
+  check "$4" test "$(json_get stalled < "$CASE_OUT/slow-mic-excuse.json")" = "$3"
+}
+
 # own_clock_case: a microphone whose clock runs slower than the graph Mixyard plays in, on a driver
 # and cycle length of its own (#170). PipeWire runs its driver at RATE - 20 Hz, 417 ppm off at
 # 48 kHz, which is more than real devices are; without correction the capture bridge runs dry every
@@ -590,7 +599,7 @@ own_clock_case() {
     record_wait $((seconds * RATE))
     clock=$(record_clock)
     record_stop $((seconds * RATE))
-    check "the watch for stalls ran all the time" kill -INT "$late"
+    check "the watch for stalls ran all the time" kill "$late"
     wait "$late" 2> /dev/null || true
     # shellcheck disable=SC2086
     pwh_ok "slow-mic-$try" steady --captured "$CASE_OUT/slow-mic.wav" --freq 1000 --amplitude "$AMP" \
@@ -604,6 +613,11 @@ own_clock_case() {
       --frame $((seconds * RATE / 2)) --frames $((RATE / 4000)) --skip
     expect_fail "steady detects a skipped quarter of a period" pwh_quiet negative-steady steady \
       --captured "$CASE_OUT/slow-mic-skip.wav" --freq 1000 --amplitude "$AMP" --min-seconds $((seconds - 2))
+    # That jump is 20 s in; frame 0 is taken to be at 1000 s.
+    c_excused "$seconds" "1020.010 12.0 1" True "a stall of the machine just before a jump excuses it"
+    c_excused "$seconds" "1019.500 12.0 1" False "one half a second before does not, as when only Mixyard is late"
+    c_excused "$seconds" "" False "nor does none"
+    AMP=$(python3 -c "print($AMP * 1.5)") c_excused "$seconds" "1020.010 12.0 1" False "nor any, if the tone is too quiet as well"
   else
     note "NOT JUDGED: this machine stalled during every recording"
     [ -z "${GITHUB_ACTIONS:-}" ] || echo "::warning::Case 21 (a microphone on a slower clock) was not judged: the machine stalled during every recording"
