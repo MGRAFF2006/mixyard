@@ -1,0 +1,61 @@
+// Mixes that go into other mixes, as the profile has them. The daemon refuses loops, so there are
+// none here.
+
+// For each mix (by id) the sources in it, each with the number of ways it gets there: its own
+// send and those of the mixes it is in. More than one adds up.
+export function contents(profile) {
+  const known = new Map();
+  const of = (mix) => {
+    if (known.has(mix)) return known.get(mix);
+    const sources = new Map();
+    known.set(mix, sources);
+    const add = (source, ways) => sources.set(source, (sources.get(source) || 0) + ways);
+    for (const send of profile.sends || []) {
+      if (send.mix === mix) add(send.source, 1);
+    }
+    for (const send of profile.submix_sends || []) {
+      if (send.into === mix) of(send.from).forEach((ways, source) => add(source, ways));
+    }
+    return sources;
+  };
+  (profile.mixes || []).forEach(mix => of(mix.id));
+  return known;
+}
+
+// The names of the mixes that a mix (by id) goes into itself.
+export function goesInto({mixes = [], submix_sends = []}, from) {
+  return mixes.filter(mix => submix_sends.some(send => send.from === from && send.into === mix.id))
+    .map(mix => mix.name).join(", ");
+}
+
+// The shortest way from one mix into another, both included, or null.
+export function route(profile, from, to) {
+  const lines = [[from]];
+  const seen = new Set([from]);
+  for (const line of lines) {
+    const end = line[line.length - 1];
+    if (end === to) return line;
+    for (const send of profile.submix_sends || []) {
+      if (send.from === end && !seen.has(send.into)) {
+        seen.add(send.into);
+        lines.push([...line, send.into]);
+      }
+    }
+  }
+  return null;
+}
+
+// Why one mix cannot go into another: a few words for the cell and a sentence, or null.
+export function refusal(profile, from, into) {
+  if (from.id === into.id) {
+    return {text: "–", reason: "A mix cannot go into itself"};
+  }
+  const way = route(profile, into.id, from.id);
+  if (!way) return null;
+  const name = id => profile.mixes.find(mix => mix.id === id)?.name;
+  return {
+    text: `gets ${into.name}`,
+    reason: `${from.name} cannot go into ${into.name}, which already goes into it `
+      + `(${way.map(name).join(" → ")}): a mix cannot feed itself`,
+  };
+}
