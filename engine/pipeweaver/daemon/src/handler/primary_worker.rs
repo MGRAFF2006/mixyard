@@ -10,7 +10,7 @@ use crate::servers::http_server::{MeterEvent, PatchEvent};
 use crate::settings::check_settings_path;
 use crate::stop::Stop;
 use crate::{APP_DAEMON_NAME, APP_ID};
-use crate::{APP_NAME_ID, BACKGROUND_PARAM, UI_URL};
+use crate::{APP_NAME_ID, BACKGROUND_PARAM, http_port, http_settings};
 use anyhow::bail;
 use anyhow::{Context, Result, anyhow};
 use ashpd::desktop::background::Background;
@@ -434,7 +434,9 @@ impl PrimaryWorker {
                     DaemonCommand::OpenInterface => {
                         // Mixyard has no native UI wrapper: never search the working directory or
                         // $PATH for one, always open the daemon's own loopback page.
-                        if let Err(e) = open::that_detached(UI_URL) {
+                        if let Err(e) =
+                            open::that_detached(format!("http://127.0.0.1:{}/", http_port()))
+                        {
                             warn!("Unable to open web interface: {}", e);
                         }
                     }
@@ -556,6 +558,7 @@ impl PrimaryWorker {
             false
         });
         status.config.global_settings = *self.settings.read().await;
+        status.config.http_settings = http_settings();
 
         let serial = self.last_status.as_ref().map_or(0, |s| s.serial);
         status.serial = serial + 1;
@@ -730,6 +733,7 @@ async fn set_autostart(enabled: bool) -> Result<()> {
             .command::<Vec<_>, String>(vec![
                 String::from(APP_DAEMON_NAME),
                 String::from(BACKGROUND_PARAM),
+                format!("--port={}", http_port()),
             ]);
 
         debug!("Requesting Background Access");
@@ -765,7 +769,10 @@ async fn set_autostart(enabled: bool) -> Result<()> {
                         .set("Name", "Mixyard")
                         .set("Comment", "Audio Control and Routing")
                         .set("Path", exe_path)
-                        .set("Exec", format!("{exe:?} {BACKGROUND_PARAM}"))
+                        .set(
+                            "Exec",
+                            format!("{exe:?} {BACKGROUND_PARAM} --port={}", http_port()),
+                        )
                         .set("Terminal", "false");
 
                     conf.write_to_file(path)?;

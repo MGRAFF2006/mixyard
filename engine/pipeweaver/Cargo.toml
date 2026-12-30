@@ -42,7 +42,7 @@ repository = "https://github.com/MGRAFF2006/mixyard"
 log = "0.4"
 
 ### Command Line Parsing ###
-clap = { version = "4.6", features = ["derive"] }
+clap = { version = "4.6", features = ["derive", "env"] }
 
 ### Error Handling ###
 anyhow = "1.0"

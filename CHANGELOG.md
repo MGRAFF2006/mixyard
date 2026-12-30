@@ -29,6 +29,10 @@ branch provides today.
 - **Levels other programs cannot change.** A call app that turns its microphone
   up or down no longer changes the level of the mix; the UI and `mixyard
   status` say when one tried. `mixyard keep-level OUTPUT off` allows it.
+- **The UI opens at `localhost` too**, with a readable page instead of a bare
+  "Forbidden" at any other address. `MIXYARD_PORT` or `mixyard-daemon --port`
+  chooses another port, and `scripts/preview.sh` says which program holds a
+  port that is taken.
 - **Live effects** on every source and output: input gain, low cut, gate,
   five-band equalizer, compressor, delay and look-ahead limiter, with six
   presets, meters, "set gain from my voice" and "measure my room", and

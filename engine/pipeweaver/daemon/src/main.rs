@@ -53,8 +53,22 @@ const ICON: &[u8] = include_bytes!("../resources/icons/mixyard-large.png");
 // loopback only and there is no option to change that (remote controllers will get a separate read-only status interface). 6498 sits
 // next to the Mixyard web console's 6499 and avoids Pipeweaver's 14565, so both can be installed.
 const HTTP_BIND_ADDRESS: &str = "127.0.0.1";
-const HTTP_PORT: u16 = 6498;
-const UI_URL: &str = "http://127.0.0.1:6498";
+const DEFAULT_HTTP_PORT: u16 = 6498;
+
+/// Mixyard: the port of the UI and its API, as `--port` or `MIXYARD_PORT` chose it.
+static HTTP_PORT: OnceLock<u16> = OnceLock::new();
+pub(crate) fn http_port() -> u16 {
+    *HTTP_PORT.get().unwrap_or(&DEFAULT_HTTP_PORT)
+}
+
+pub(crate) fn http_settings() -> HttpSettings {
+    HttpSettings {
+        enabled: true,
+        bind_address: HTTP_BIND_ADDRESS.to_string(),
+        cors_enabled: false,
+        port: http_port(),
+    }
+}
 
 #[derive(Parser, Debug)]
 #[command(about, version, author)]
@@ -62,11 +76,17 @@ pub struct Args {
     /// Launch without starting the UI
     #[arg(long, alias = "startup")]
     pub background: bool,
+
+    /// Port of the UI on 127.0.0.1, 1024 or higher
+    #[arg(long, env = "MIXYARD_PORT", default_value_t = DEFAULT_HTTP_PORT,
+        value_parser = clap::value_parser!(u16).range(1024..))]
+    pub port: u16,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
+    let _ = HTTP_PORT.set(args.port);
 
     let dirs = ProjectDirs::from("io", "mixyard", APP_DIRS_ID)
         .ok_or(anyhow!("Unable to locate project directory"))?;
@@ -162,13 +182,6 @@ async fn main() -> Result<()> {
     ));
 
     // Prepare the HTTP Server
-    let http_settings = HttpSettings {
-        enabled: true,
-        bind_address: HTTP_BIND_ADDRESS.to_string(),
-        cors_enabled: false,
-        port: HTTP_PORT,
-    };
-
     let (httpd_tx, httpd_rx) = tokio::sync::oneshot::channel();
     // Mixyard: room for a few readings of every strip and mix, which come in one go.
     let (meter_tx, meter_rx) = broadcast::channel(256);
@@ -181,7 +194,7 @@ async fn main() -> Result<()> {
         broadcast_tx.clone(),
         meter_tx.clone(),
         manager_alive_rx.clone(),
-        http_settings,
+        http_settings(),
     ));
     let http_server = httpd_rx.await??;
 
