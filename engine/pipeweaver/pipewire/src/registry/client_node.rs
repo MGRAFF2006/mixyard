@@ -105,7 +105,7 @@ pub fn handle_client_node(
                             info_local.borrow_mut().unmanaged_client_node_set_props(
                                 id,
                                 memory_keys(props),
-                                matches!(props.get("node.dont-move"), Some("true" | "1")),
+                                is_true(props.get("node.dont-move")),
                             );
                         }
                         if change == NodeChangeMask::PROPS
@@ -161,6 +161,7 @@ pub(crate) struct RegistryClientNode {
     /// Mixyard: the metadata behind `media_target`.
     pub(crate) target_object: Option<String>,
     pub(crate) target_node: Option<String>,
+    pub(crate) target_memory: Option<String>,
     /// Mixyard: what WirePlumber remembers this stream's target under ([`memory_keys`]), once all
     /// its properties are known.
     pub(crate) memory_keys: Option<[String; 2]>,
@@ -197,6 +198,11 @@ impl Debug for RegistryClientNode {
             .field("ports", &self.ports)
             .finish()
     }
+}
+
+/// As WirePlumber reads it.
+fn is_true(value: Option<&str>) -> bool {
+    value.is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
 }
 
 /// The names under which WirePlumber remembers a stream's target: before version 0.5.15, which goes
@@ -267,6 +273,7 @@ impl TryFrom<&DictRef> for RegistryClientNode {
             media_target: None,
             target_object: None,
             target_node: None,
+            target_memory: None,
             memory_keys: None,
             dont_move: false,
             own_changes: vec![],

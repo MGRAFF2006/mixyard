@@ -39,9 +39,9 @@ mod unmanaged;
 pub(crate) mod utils;
 
 pub(crate) use links::create_port_link;
-pub(crate) use types::TargetKey;
 pub use types::{ManagedFilter, ManagedLink, ManagedLinkMap, NodeStoreState, PendingLinkSync};
 pub(crate) use types::{ManagedNode, PortLocation, PortRef};
+pub(crate) use types::{NOTHING_REMEMBERED, TargetKey};
 
 use crate::PipewireReceiver;
 use crate::default_device::DefaultDevice;
@@ -55,6 +55,7 @@ use crate::registry::metadata::MetadataStore;
 use log::{debug, info, warn};
 use std::collections::HashMap;
 use std::sync::mpsc;
+use std::time::Instant;
 use ulid::Ulid;
 
 pub(crate) struct Store {
@@ -63,6 +64,8 @@ pub(crate) struct Store {
     /// Mixyard: the device WirePlumber remembers for streams, by either of their `memory_keys`.
     remembered_targets: [HashMap<String, String>; 2],
     pub(crate) remembers_by_application: bool,
+    /// Mixyard: when the session manager's metadata came, which then tells what it holds already.
+    session_since: Option<Instant>,
     settings_proxy: Option<MetadataStore>,
 
     // Pipewire Factories, helps us track types
@@ -130,6 +133,7 @@ impl Store {
             session_proxy: None,
             remembered_targets: Default::default(),
             remembers_by_application: false,
+            session_since: None,
             settings_proxy: None,
 
             factories: HashMap::new(),
@@ -179,6 +183,7 @@ impl Store {
         }
         info!("Session Proxy Found");
         self.session_proxy = Some(session);
+        self.session_since = Some(Instant::now());
         let _ = self.callback_tx.send(PipewireReceiver::SessionStarted);
     }
 
@@ -193,6 +198,7 @@ impl Store {
         for node in self.unmanaged_client_nodes.values_mut() {
             node.target_object = None;
             node.target_node = None;
+            node.target_memory = None;
             node.own_changes.clear();
         }
         self.unmanaged_client_nodes_target_update();

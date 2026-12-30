@@ -23,20 +23,26 @@ use strum::IntoEnumIterator;
 use strum_macros::EnumIter;
 use ulid::Ulid;
 
-/// A stream's metadata that says where it goes. `Object` wins, as in WirePlumber.
+/// A stream's metadata about where it goes. `Object` wins over `Node`, as in WirePlumber.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum TargetKey {
     /// `target.object`: an object serial, or (Mixyard) a node's name.
     Object,
     /// `target.node`: a node id.
     Node,
+    /// Mixyard's own note on a stream whose target it changed: the name of the device WirePlumber
+    /// remembers for it and its like, or [`NOTHING_REMEMBERED`]. WirePlumber does not read it.
+    Memory,
 }
+
+pub(crate) const NOTHING_REMEMBERED: &str = "-";
 
 impl TargetKey {
     pub(crate) fn name(self) -> &'static str {
         match self {
             TargetKey::Object => "target.object",
             TargetKey::Node => "target.node",
+            TargetKey::Memory => "mixyard.remembered-target",
         }
     }
 }

@@ -104,7 +104,8 @@ What differs from upstream at runtime:
   remembers nothing. It remembers serials and ids, before 0.5.15 under the
   stream's media role, so other programs would follow. The device it had remembered is written
   again as `target.node`, which it stores and does not follow while
-  `target.object` is there. Taking a route back removes the name. Two channels
+  `target.object` is there, and noted by name in `mixyard.remembered-target` for
+  a Mixyard that starts while the stream runs. Taking a route back removes the name. Two channels
   whose names PipeWire cannot tell apart are refused. Assignments from upstream profiles are dropped,
   and moving a single stream is refused.
 - **Levels:** a virtual output keeps the level set in Mixyard when another

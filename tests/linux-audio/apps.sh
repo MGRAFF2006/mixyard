@@ -150,7 +150,7 @@ apps_cases() {
   check "the recorder is back on the default microphone" app_linked ci_hw_source harness.tapedeck
   app_stop "$recorder"
   # A recorder that forbids to be moved: Mixyard must not say that it records the mix.
-  app_start studio Studio record "node.dont-move=true"; recorder=$APP_PID
+  app_start studio Studio record "node.dont-move=True"; recorder=$APP_PID
   app_route Studio Taped || fail "the route of Studio was refused"
   sleep 1
   check "a recorder that forbids to be moved stays on its microphone" app_linked ci_hw_source harness.studio
@@ -212,6 +212,10 @@ sys.exit([a["streams"] for a in apps if a["application"] == "Tunebox"] != [[{"ch
   pw-metadata -d "$(pw_id harness.chatter)" target.object > /dev/null
   pw-metadata -d "$(pw_id harness.chatter)" target.node > /dev/null
   check "the other player is back on the default device" app_linked harness.chatter ci_hw_sink
+  # Tunebox still runs and carries the speakers from its release.
+  sleep 0.5
+  daemon_stop apps-released
+  daemon_start apps
   app_route Tunebox Melodies || fail "the fourth route was refused"
   app_stop "$other"
   app_start chatter Chatter play; other=$APP_PID

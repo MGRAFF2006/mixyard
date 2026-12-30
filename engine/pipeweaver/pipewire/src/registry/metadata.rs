@@ -24,9 +24,10 @@ pub fn handle_metadata(
                     .add_listener_local()
                     .property(move |subject, key, _type, value| {
                         let target = match key {
-                            Some("target.object") => Some(TargetKey::Object),
-                            Some("target.node") => Some(TargetKey::Node),
-                            _ => None,
+                            Some(key) => [TargetKey::Object, TargetKey::Node, TargetKey::Memory]
+                                .into_iter()
+                                .find(|target| target.name() == key),
+                            None => None,
                         };
                         if let Some(target) = target
                             && let Some(listen_store) = listen_store.upgrade()
