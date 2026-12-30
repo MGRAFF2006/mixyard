@@ -221,7 +221,11 @@ async fn main() -> Result<()> {
         }
     }
 
-    let tray_icon = task::spawn(spawn_tray(shutdown.clone(), manager_send.clone()));
+    let tray_icon = task::spawn(spawn_tray(
+        shutdown.clone(),
+        manager_send.clone(),
+        broadcast_tx.subscribe(),
+    ));
 
     // Wait for a Shutdown Trigger
     let _ = shutdown.clone().recv().await;
