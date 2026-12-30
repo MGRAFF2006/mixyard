@@ -1,25 +1,28 @@
 use crate::handler::pipewire::components::audio_filters::pwv::effects::EFFECTS;
 use crate::{APP_NAME, ICON};
-use anyhow::Result;
+use anyhow::{Result, bail};
 use mixyard::dsp::rack;
 
 use image::GenericImageView;
 
-use crate::handler::packet::{Messenger, handle_packet};
+use crate::handler::messaging::DaemonMessage;
+use crate::handler::packet::{Messenger, device_cut_ahead, handle_packet};
 use crate::handler::primary_worker::last_status;
 use crate::servers::http_server::{PatchEvent, next_event};
 use crate::stop::Stop;
 use ksni::menu::{CheckmarkItem, StandardItem};
 use ksni::{Category, Icon, MenuItem, Status, ToolTip, Tray, TrayMethods};
 use log::{debug, warn};
-use pipeweaver_ipc::commands::{APICommand, DaemonCommand, DaemonRequest, DaemonStatus};
+use pipeweaver_ipc::commands::{
+    APICommand, DaemonCommand, DaemonRequest, DaemonStatus, PWCommandResponse,
+};
 
 use pipeweaver_profile::{ButtonMute, DeviceDescription, Filter};
 use pipeweaver_shared::{FilterState, FilterValue, MuteState};
 use std::sync::LazyLock;
 use std::time::Duration;
 use tokio::sync::mpsc::Sender;
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use ulid::Ulid;
 
 enum TrayMessages {
@@ -183,21 +186,47 @@ fn shown_channels(alive: &mut watch::Receiver<bool>) -> Vec<Channel> {
     }
 }
 
-/// Run the menu's requests. One for the engine is dropped while there is none, as the web UI's
-/// are: a microphone must not be unmuted whenever it comes back.
+/// Run the menu's requests. One for the engine is dropped while there is none, and one that waits
+/// when it stops is not kept for the next: a microphone must not be unmuted whenever that comes.
 async fn run_requests(
     mut requests: mpsc::Receiver<DaemonRequest>,
     sender: Messenger,
     alive: watch::Receiver<bool>,
 ) {
     while let Some(request) = requests.recv().await {
-        if matches!(request, DaemonRequest::Pipewire(_)) && !*alive.borrow() {
-            warn!("A change from the tray menu was dropped: the audio engine does not run");
-            continue;
-        }
-        if let Err(e) = handle_packet(request, &sender).await {
+        let result = match request {
+            DaemonRequest::Pipewire(command) => run_change(command, &sender, alive.clone()).await,
+            request => handle_packet(request, &sender).await.map(|_| ()),
+        };
+        if let Err(e) = result {
             warn!("A request from the tray menu failed: {e}");
         }
+    }
+}
+
+/// A change by the engine that runs now, or by none: the worker leaves out a command whose answer
+/// nobody waits for.
+async fn run_change(
+    command: APICommand,
+    sender: &Messenger,
+    mut alive: watch::Receiver<bool>,
+) -> Result<()> {
+    if !*alive.borrow_and_update() {
+        bail!("the audio engine does not run");
+    }
+    let _cut = device_cut_ahead(&command);
+    let (tx, rx) = oneshot::channel();
+    let answer = async {
+        sender.send(DaemonMessage::RunPipewire(command, tx)).await?;
+        anyhow::Ok(rx.await?)
+    };
+    tokio::select! {
+        answer = answer => match answer? {
+            PWCommandResponse::Err(e) => bail!(e),
+            _ => Ok(()),
+        },
+        // Any change: it stopped, even if the next one runs already.
+        _ = alive.changed() => bail!("the audio engine stopped"),
     }
 }
 
@@ -347,6 +376,29 @@ fn label(name: &str) -> String {
 mod tests {
     use super::*;
     use pipeweaver_profile::Profile;
+
+    #[tokio::test]
+    async fn a_change_that_waits_when_the_engine_stops_is_given_up() {
+        let (sender, mut queue) = mpsc::channel(4);
+        let (engine, alive) = watch::channel(true);
+        let command = || APICommand::SetTargetMuteState(Ulid::nil(), MuteState::Unmuted);
+        let change = tokio::spawn({
+            let alive = alive.clone();
+            let sender = sender.clone();
+            async move { run_change(command(), &sender, alive).await }
+        });
+        let Some(DaemonMessage::RunPipewire(_, answer)) = queue.recv().await else {
+            panic!("no command");
+        };
+        assert!(!answer.is_closed());
+        engine.send(false).unwrap();
+        engine.send(true).unwrap();
+        assert!(change.await.unwrap().is_err());
+        assert!(answer.is_closed(), "the worker sees that nobody waits");
+        engine.send(false).unwrap();
+        assert!(run_change(command(), &sender, alive).await.is_err());
+        assert!(queue.try_recv().is_err(), "nothing is asked of no engine");
+    }
 
     #[test]
     fn the_menu_has_a_mute_for_every_channel_that_says_what_it_does_next() {

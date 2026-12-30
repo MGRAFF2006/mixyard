@@ -329,15 +329,22 @@ PluginComponent {
                                 function follow() {
                                     if (!isDragging) value = line.channel.volume;
                                 }
+                                // The channel a drag began with: the line may get another meanwhile.
+                                property string held: ""
                                 Component.onCompleted: follow()
-                                onIsDraggingChanged: if (!isDragging) changed.start()
+                                onIsDraggingChanged: {
+                                    held = isDragging ? line.channel.id : "";
+                                    if (!isDragging) changed.start();
+                                }
                                 visible: line.channel.volume >= 0
                                 width: parent.width
                                 height: 32
                                 minimum: 0
                                 maximum: 100
                                 unit: "%"
-                                onSliderValueChanged: volume => root.setVolume(line.channel, volume)
+                                onSliderValueChanged: volume => {
+                                    if (!isDragging || held === line.channel.id) root.setVolume(line.channel, volume);
+                                }
                             }
                             onChannelChanged: slider.follow()
                             Connections {

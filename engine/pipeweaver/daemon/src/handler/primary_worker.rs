@@ -454,6 +454,11 @@ impl PrimaryWorker {
                 update = true;
             }
             DaemonMessage::RunPipewire(command, response) => {
+                // Mixyard: who asked has given up on it, as the tray does when the engine stops.
+                if response.is_closed() {
+                    warn!("A command was dropped: nobody waits for it any more");
+                    return MessageResult::None;
+                }
                 let (tx, rx) = oneshot::channel();
                 let result = match pw_tx.send(Execute(command, tx)).await {
                     Ok(()) => rx.await.map_err(|e| e.to_string()),
