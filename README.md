@@ -43,9 +43,11 @@ only after you arm it, again after every restart.
 
 - **Independent mixes.** Up to 32 mixes. Every source has its own level and
   mute in each mix, so you can leave a call out of what the call hears.
-- **Virtual devices.** Applications play into Mixyard inputs, and call or
-  recording apps pick a mix as their microphone. You choose the devices in your
-  sound settings; Mixyard does not move applications by itself yet.
+- **Applications stay where you put them.** Choose once which channel an
+  application plays into, or which mix a recorder or call app gets, and Mixyard
+  sends it there every time it runs. You can take that back at any time.
+- **Your levels are yours.** A call app that turns "its microphone" down cannot
+  change the level of your mix.
 - **Live effects.** Gate, equalizer, compressor, limiter, delay and more on any
   microphone, application or output, with presets for calls, podcasts and
   listening, and meters that help to set them ([effects](docs/effects.md)).

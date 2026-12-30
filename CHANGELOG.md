@@ -21,6 +21,13 @@ branch provides today.
 - **Local profiles and drafts.** `mixyard profiles` stores named routing
   profiles and a revisioned draft with undo, conflict detection and preview
   ([profiles](docs/profiles.md)).
+- **Applications go to their channel by themselves.** Choose a channel for an
+  application once, in the UI or with `mixyard apps route`; Mixyard sends it
+  there every time it runs, so a recorder always gets the recording mix.
+  Nothing is moved before you choose, and `mixyard apps release` takes it back.
+- **Levels other programs cannot change.** A call app that turns its microphone
+  up or down no longer changes the level of the mix; the UI and `mixyard
+  status` say when one tried. `mixyard keep-level OUTPUT off` allows it.
 - **Live effects** on every source and output: input gain, low cut, gate,
   five-band equalizer, compressor, delay and look-ahead limiter, with six
   presets, meters, "set gain from my voice" and "measure my room", and

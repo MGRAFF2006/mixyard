@@ -259,11 +259,12 @@ capturing)** and **Arm output (silent until armed)**.
 
 ### Listen
 
-- In your desktop's sound settings (or pavucontrol), set a music player's
-  output to **Mixyard music**. You hear it on your headphones through the
-  `monitor` mix.
-- In a call or recording app, choose **Mixyard stream-mic** as the
-  microphone. It hears your voice at −6 dB and the music at −12 dB.
+- Start your music player, open **Applications** in Mixyard's UI and choose
+  **music** for it. You hear it on your headphones through the `monitor` mix,
+  and it goes there every time from now on. **System default** takes that back.
+- Start a call or a recording and choose **stream-mic** for that application
+  in the same place (or **Mixyard stream-mic** as the microphone inside it). It
+  hears your voice at −6 dB and the music at −12 dB.
 - Without a GUI: `pw-play --target mixyard_music song.wav` plays into
   Mixyard, and `pw-record --target mixyard_stream-mic test.wav` records the
   stream mix.
@@ -463,8 +464,8 @@ the service `journalctl --user -u mixyard-daemon`.
   `127.0.0.1:6498` answers only the user who runs the daemon, but any program
   of that user can control Mixyard. On a computer you share, read the limits
   in [SECURITY.md](../SECURITY.md).
-- Mixyard cannot move applications into its devices for you (use your sound
-  settings).
+- An application must play or record once before you can choose its channel,
+  and all its streams go to the same one.
 - Not packaged: no published release, distribution package or desktop entry
   yet. The release archive will bring this guide's installer along, without
   the build.

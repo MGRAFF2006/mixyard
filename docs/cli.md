@@ -35,6 +35,10 @@ control API.
 | `consent grant\|revoke DEVICE` | Lets the engine capture a microphone, or stops it |
 | `arm`/`disarm DEVICE` | Lets an output device play, or stops it |
 | `effects ...` | Changes and measures the live effects of a source or output at once: `preset`, `set`, `on`, `off`, `show`, `levels`, `remove`, `presets` ([effects](effects.md)). They are the engine's own: `apply` and `status` leave them alone |
+| `apps` | Lists the applications that play or record, where they are, and their routes |
+| `apps route APPLICATION CHANNEL` | Sends an application to a virtual source (it plays into it) or gives it a virtual output (it records it), now and every time it runs |
+| `apps release APPLICATION [plays\|records]` | Takes that back: it uses the system's default device again |
+| `keep-level OUTPUT on\|off` | Whether a virtual output keeps its level when a program that records it changes it (on by default) |
 | `stop` | Stops the daemon as SIGTERM does and waits until its process has ended: its devices are gone and a new daemon can start. (A daemon from before 2026-12-25 does not tell when it has ended: `stopped` is `null` then.) A daemon that ended without a clean stop gives `stop-failed` |
 
 `apply`, `status`, `set`, `mute` and `unmute` take `--store DIRECTORY` for the
@@ -72,7 +76,7 @@ and the next `apply` undoes it.
 | Mixyard profile | Engine |
 | --- | --- |
 | source (`mic` selector) | physical source strip named after the source id; the device whose `node.name` is the selector's `deviceUid` is attached |
-| source (`app`, `call-return`) | virtual source strip. Applications are routed to it in the system's sound settings (note `application-routing-manual`) |
+| source (`app`, `call-return`) | virtual source strip. Applications are sent to it with `mixyard apps route` or in the UI (note `application-routing-manual`: a profile does not do it) |
 | mix | mix with the same name |
 | send | send at `20·log10(send gain × mix master gain)` dB, clamped to −90…+12; muted if the send or the mix master is muted |
 | output (`device`) | physical target strip playing its mix, with the device attached by `node.name` |
