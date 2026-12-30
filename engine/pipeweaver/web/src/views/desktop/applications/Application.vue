@@ -345,24 +345,20 @@ export default {
 
   computed: {
     maxDeviceNameWidth() {
-      const devices = this.get_devices();
-      if (!devices.length) return '95px';
+      const names = this.get_devices().map(device => device.description.name);
+
 
       const canvas = document.createElement('canvas');
       const ctx = canvas.getContext('2d');
       ctx.font = '14px sans-serif';
 
       let maxWidth = 0;
-      devices.forEach(device => {
-        const width = ctx.measureText(device.description.name).width + 5;
+      ["System default", ...names].forEach(name => {
+        const width = ctx.measureText(name).width + 5;
         maxWidth = Math.max(maxWidth, width);
       });
 
-      if (maxWidth + 10 > 95) {
-        return '95px';
-      }
-
-      return maxWidth + 'px';
+      return Math.min(maxWidth, 130) + 'px';
     }
   }
 }
@@ -393,7 +389,7 @@ export default {
 
     <div class="app">
       <div class="name">{{ app }}</div>
-      <div :style="{ width: `calc(${maxDeviceNameWidth} + 25px)` }" class="selector">
+      <div :style="{ width: `calc(${maxDeviceNameWidth} + 42px)` }" class="selector">
         <button class="inner" :title="routeTitle(app)" @click="e => open_selector(e, app)">
           <span v-if="this.get_application_target(app) === '-1'">System default</span>
           <span v-else>{{ this.get_application_target_name(app) }}</span>

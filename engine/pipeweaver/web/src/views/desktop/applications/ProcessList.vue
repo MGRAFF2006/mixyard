@@ -29,7 +29,7 @@ export default {
 
     get_apps(process) {
       const routed = Object.keys(this.get_routes()[process] || {});
-      return [...new Set([...(this.cached_apps[process] || []), ...routed])];
+      return [...new Set([...(this.cached_apps[process] || []), ...routed])].sort();
     },
 
     get_process_list() {
