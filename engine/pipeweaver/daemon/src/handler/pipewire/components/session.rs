@@ -241,6 +241,13 @@ impl SessionGrants for PipewireManager {
     }
 
     async fn playback_link(&mut self, strip: Ulid, node_id: u32) -> Result<()> {
+        // What the strip's effects hold is from before anyone could hear it, perhaps from a send
+        // that has gone since. (A strip that plays already, or that programs record from, goes on.)
+        let plays = (self.physical_target.get(&strip).into_iter().flatten())
+            .any(|&other| other != node_id && self.playback_allowed(other));
+        if self.get_node_type(strip) == Some(NodeType::PhysicalTarget) && !plays {
+            self.effects_flush(strip);
+        }
         if self.get_node_type(strip) == Some(NodeType::PhysicalTarget)
             && let Err(e) = self.output_track(strip, node_id)
         {

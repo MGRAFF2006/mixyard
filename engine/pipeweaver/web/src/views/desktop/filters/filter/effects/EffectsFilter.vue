@@ -37,6 +37,7 @@ export default {
       /** Values on their way to the engine: shown until its state has them. */
       sent: {},
       queued: {},
+      nextPreset: undefined,
       /** Which change each of them came with. */
       sentAt: {},
       changes: 0,
@@ -111,17 +112,29 @@ export default {
       return this.params[symbol];
     },
 
-    /** Sends the newest values, one request at a time: a fast hand must not build up a queue. */
+    /**
+     * Sends the newest values, one request at a time: a fast hand must not build up a queue. A
+     * preset goes before values set after it, and instead of those set before it.
+     */
     async set(values) {
       this.error = undefined;
       Object.assign(this.sent, values);
       this.changes += 1;
       for (const symbol of Object.keys(values)) this.sentAt[symbol] = this.changes;
       Object.assign(this.queued, values);
+      await this.send();
+    },
+    async send() {
       if (this.busy) return;
       this.busy = true;
       try {
-        while (Object.keys(this.queued).length > 0) {
+        while (this.nextPreset !== undefined || Object.keys(this.queued).length > 0) {
+          if (this.nextPreset !== undefined) {
+            const preset = this.nextPreset;
+            this.nextPreset = undefined;
+            await websocket.send_command({SetEffectPreset: [this.deviceId, preset]});
+            continue;
+          }
           const next = Object.entries(this.queued).map(([symbol, value]) => ({symbol, value}));
           this.queued = {};
           await setFilterValues(this.filterId, next);
@@ -138,6 +151,7 @@ export default {
         this.error = `${error}`;
         this.queued = {};
         this.sent = {};
+        this.nextPreset = undefined;
       }
       this.busy = false;
     },
@@ -165,12 +179,10 @@ export default {
       this.error = undefined;
       this.note = undefined;
       this.gateFits = undefined;
-      try {
-        this.sent = {};
-        await websocket.send_command({SetEffectPreset: [this.deviceId, preset.id]});
-      } catch (error) {
-        this.error = `${error}`;
-      }
+      this.sent = {};
+      this.queued = {};
+      this.nextPreset = preset.id;
+      await this.send();
     },
 
     startMeter() {

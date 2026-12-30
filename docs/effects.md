@@ -41,7 +41,8 @@ mixyard effects off mic                      # compare; `on` brings them back
 mixyard effects remove mic
 ```
 
-The channel is the source's or output's name. Everything is JSON
+Unlike the panel, `set` changes only what you name: after another input gain, set
+the gate's threshold too. The channel is the source's or output's name. Everything is JSON
 ([CLI guide](cli.md)). Effects belong to the engine's own profile: they are
 saved with it and survive a restart, and `mixyard apply` leaves them alone.
 

@@ -161,8 +161,9 @@ pub enum APICommand {
     /// Mixyard: source or target, the id of one of the presets (`GET /api/effect-presets`). Sets the
     /// strip's effects, all but the input gain, and gives it effects if it has none.
     SetEffectPreset(Ulid, String),
-    /// Mixyard: the largest levels in the strip's effects since this was last asked.
-    GetEffectLevels(Ulid),
+    /// Mixyard: the largest levels in the strip's effects over the last milliseconds, 60 seconds at
+    /// most.
+    GetEffectLevels(Ulid, u32),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

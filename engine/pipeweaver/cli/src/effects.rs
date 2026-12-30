@@ -296,15 +296,12 @@ pub fn run(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         "show" => None,
         "levels" => {
             strip.needed()?;
-            let ask = APICommand::GetEffectLevels(strip.id);
-            // What was held before now does not count.
-            engine
-                .effect_levels(ask.clone())
-                .map_err(transport)?
-                .map_err(rejected)?;
             std::thread::sleep(Duration::from_secs_f32(seconds));
             let levels = engine
-                .effect_levels(ask)
+                .effect_levels(APICommand::GetEffectLevels(
+                    strip.id,
+                    (seconds * 1000.0) as u32,
+                ))
                 .map_err(transport)?
                 .map_err(rejected)?;
             let round = |value: f32| (f64::from(value) * 10.0).round() / 10.0;

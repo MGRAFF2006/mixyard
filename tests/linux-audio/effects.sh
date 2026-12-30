@@ -193,7 +193,7 @@ sys.exit(not (near(r["highestDbfs"]["input"], 20) and near(r["highestDbfs"]["out
   # Nothing of one mix is heard in another, not even as a repeat in an output's delay.
   cli mix create Hush
   fx_do on VoiceOut
-  fx_do set VoiceOut delay_on on delay_time 700 delay_feedback 90
+  fx_do set VoiceOut delay_on on delay_time 700 delay_feedback 90 eq_on on eq_1_freq "$FX_LOW" eq_1_gain 18 eq_1_q 10
   sleep 2
   cli node edit VoiceOut set-target-mix Hush
   record_frames mixyard_voiceout "$CASE_OUT/effects-switched.wav" $((2 * RATE)) --monitor

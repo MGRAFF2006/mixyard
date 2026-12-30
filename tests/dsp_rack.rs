@@ -604,6 +604,25 @@ fn times_stay_right_at_another_rate_and_old_sound_goes() {
 }
 
 #[test]
+fn a_flush_leaves_nothing_ringing() {
+    let mut rack = Rack::new(
+        RATE,
+        values(&[
+            (id::LOWCUT_ON, 1.0),
+            (id::EQ_ON, 1.0),
+            (id::EQ_1_FREQ, 100.0),
+            (id::EQ_1_GAIN, 18.0),
+            (id::EQ_1_Q, 10.0),
+            (id::DELAY_ON, 1.0),
+            (id::DELAY_TIME, 700.0),
+        ]),
+    );
+    run(&mut rack, &sine(100.0, 0.05, RATE as usize));
+    rack.flush();
+    assert_eq!(peak(&run(&mut rack, &vec![0.0; RATE as usize * 2])[0]), 0.0);
+}
+
+#[test]
 fn a_flush_forgets_the_repeats() {
     let mut rack = Rack::new(
         RATE,

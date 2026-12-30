@@ -204,7 +204,7 @@ impl Engine {
         }
     }
 
-    /// The largest levels in a strip's effects since this was last asked.
+    /// The answer to [`APICommand::GetEffectLevels`].
     pub fn effect_levels(
         &mut self,
         command: APICommand,

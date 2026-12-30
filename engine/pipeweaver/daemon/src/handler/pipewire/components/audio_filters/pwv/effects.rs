@@ -12,10 +12,10 @@ use pipeweaver_pipewire::{
 use pipeweaver_shared::{
     EffectLevels, EffectPreset, FilterProperty, FilterState, FilterValue, FilterValueSet,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 use ulid::Ulid;
 
@@ -192,14 +192,18 @@ impl LevelStore {
     }
 }
 
-/// What the daemon shares with a running rack besides its values: the levels for the meter sockets
-/// and, apart from those, for whoever asks with a command, and the order to forget held sound.
+/// How far back a client can ask for levels.
+const HISTORY: Duration = Duration::from_secs(61);
+
+/// What the daemon shares with a running rack besides its values: its levels, and the order to
+/// forget held sound.
 #[derive(Default)]
 pub(crate) struct EffectHandle {
     /// Counts the orders to forget the sound the delay and the look-ahead hold.
     flushes: AtomicU32,
-    published: LevelStore,
-    pub(crate) asked: LevelStore,
+    measured: LevelStore,
+    /// The levels of each interval of [`PUBLISH_EVERY`]. The process callback never touches it.
+    history: Mutex<VecDeque<(Instant, EffectLevels)>>,
 }
 
 impl EffectHandle {
@@ -207,9 +211,36 @@ impl EffectHandle {
     pub(crate) fn flush(&self) {
         self.flushes.fetch_add(1, Ordering::Release);
     }
+
+    fn remember(&self, now: Instant, levels: EffectLevels) {
+        let mut history = self.history.lock().unwrap_or_else(PoisonError::into_inner);
+        history.push_back((now, levels));
+        while (history.front()).is_some_and(|(at, _)| now.duration_since(*at) > HISTORY) {
+            history.pop_front();
+        }
+    }
+
+    /// The largest of each level in the last `span`. Any number of clients can ask, each for its
+    /// own span.
+    pub(crate) fn highest(&self, span: Duration) -> EffectLevels {
+        let now = Instant::now();
+        let history = self.history.lock().unwrap_or_else(PoisonError::into_inner);
+        (history.iter().rev())
+            .take_while(|(at, _)| now.duration_since(*at) <= span)
+            .fold(EffectLevels::default(), |a, (_, b)| EffectLevels {
+                input: a.input.max(b.input),
+                gate: a.gate.max(b.gate),
+                compressor: a.compressor.max(b.compressor),
+                output: a.output.max(b.output),
+                gate_reduction: a.gate_reduction.max(b.gate_reduction),
+                compressor_reduction: a.compressor_reduction.max(b.compressor_reduction),
+                limiter_reduction: a.limiter_reduction.max(b.limiter_reduction),
+            })
+    }
 }
 
-/// Sends the levels to the meter sockets, while there are any, until the filter is gone.
+/// Keeps the levels, and sends them to the meter sockets while there are any, until the filter is
+/// gone.
 pub(crate) async fn publish(
     meters: Weak<EffectHandle>,
     id: Ulid,
@@ -222,10 +253,11 @@ pub(crate) async fn publish(
         let Some(meters) = meters.upgrade() else {
             break;
         };
-        if let Some(effects) = meters.published.take()
-            && sender.receiver_count() > 0
-        {
-            let _ = sender.send(MeterEvent::Effects { id, effects });
+        if let Some(effects) = meters.measured.take() {
+            meters.remember(Instant::now(), effects);
+            if sender.receiver_count() > 0 {
+                let _ = sender.send(MeterEvent::Effects { id, effects });
+            }
         }
     }
 }
@@ -312,8 +344,7 @@ impl FilterProcessor for EffectsProcessor {
         }
         self.rack.process(inputs, outputs);
         let levels = self.rack.take_levels();
-        self.meters.published.raise(&levels);
-        self.meters.asked.raise(&levels);
+        self.meters.measured.raise(&levels);
     }
 }
 
@@ -420,6 +451,27 @@ mod tests {
         store.held[0].store((-6.0 + LevelStore::OFFSET).to_bits(), Ordering::Relaxed);
         let levels = store.take().unwrap();
         assert_eq!((levels.input, levels.output), (-6.0, -120.0));
+    }
+
+    #[test]
+    fn every_client_gets_the_levels_of_its_own_span() {
+        let handle = EffectHandle::default();
+        let now = Instant::now();
+        let bang = |input| EffectLevels {
+            input,
+            ..EffectLevels::default()
+        };
+        let ago = |seconds| now.checked_sub(Duration::from_secs(seconds)).unwrap();
+        handle.remember(ago(20), bang(-3.0));
+        handle.remember(ago(2), bang(-20.0));
+        for _ in 0..2 {
+            assert_eq!(handle.highest(Duration::from_secs(30)).input, -3.0);
+            assert_eq!(handle.highest(Duration::from_secs(5)).input, -20.0);
+        }
+        assert_eq!(handle.highest(Duration::from_millis(10)).input, -120.0);
+        // Only what can be asked for is kept.
+        handle.remember(now + Duration::from_secs(50), bang(-30.0));
+        assert_eq!(handle.history.lock().unwrap().len(), 2);
     }
 
     #[test]

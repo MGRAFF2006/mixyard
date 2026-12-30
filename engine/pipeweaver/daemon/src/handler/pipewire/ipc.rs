@@ -33,18 +33,8 @@ impl IPCHandler for PipewireManager {
         if waits {
             self.matrix_wait_fade().await?;
         }
-        // Nor of the sound its effects hold from before (a delay's repeats): it goes before the
-        // output can be heard, and again once the new sound comes in, as the old one may have
-        // played on for a cycle.
-        let flushed = match command {
-            Cmd::SetTargetMix(target, _) if waits => vec![target],
-            Cmd::AttachPhysicalNode(..) | Cmd::SetOutputArmed(_, _, true) => self.target_ids(),
-            _ => vec![],
-        };
-        self.effects_flush(&flushed);
         let muted_before = self.synced_device_mutes();
         let response = self.handle_command_inner(command).await;
-        self.effects_flush(&flushed);
         // Sends, levels and mutes live in the profile; push them to the matrix
         // after every command, failed ones too: a command can fail after part
         // of its change (or its rollback) is in the profile. The matrix
@@ -96,6 +86,9 @@ impl IPCHandlerLocal for PipewireManager {
             bail!("Target has no mix");
         };
         self.matrix_detach_target(target).await?;
+        // Nor is anything of the old mix heard in the new one from the output's effects, such as a
+        // delay's repeats. Again below, as the old mix may have played on for a cycle.
+        self.effects_flush(target);
         self.profile
             .set_target_mix(target, mix)
             .map_err(profile_err)?;
@@ -112,6 +105,7 @@ impl IPCHandlerLocal for PipewireManager {
             }
             return Err(e);
         }
+        self.effects_flush(target);
         Ok(())
     }
 
@@ -317,7 +311,9 @@ impl IPCHandlerLocal for PipewireManager {
             Cmd::SetEffectPreset(id, preset) => {
                 self.effects_preset(id, &preset).await.map(|_| Resp::Ok)
             }
-            Cmd::GetEffectLevels(id) => self.effects_levels(id).map(Resp::EffectLevels),
+            Cmd::GetEffectLevels(id, millis) => {
+                self.effects_levels(id, millis).map(Resp::EffectLevels)
+            }
             Cmd::MoveFilter(id, position) => self
                 .filter_custom_move(id, position)
                 .await

@@ -27,6 +27,7 @@ use pipeweaver_shared::{
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 use ulid::Ulid;
 
 static FILTER_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -66,11 +67,10 @@ pub(crate) trait FilterManagement {
 
     /// Gives the strip's effects these settings, and the strip effects if it has none.
     async fn effects_preset(&mut self, target: Ulid, preset: &str) -> Result<()>;
-    /// The largest levels in the strip's effects since this was last asked.
-    fn effects_levels(&self, target: Ulid) -> Result<EffectLevels>;
-    /// The strips' effects forget the sound they hold.
-    fn effects_flush(&self, strips: &[Ulid]);
-    fn target_ids(&self) -> Vec<Ulid>;
+    /// The largest levels in the strip's effects over the last `millis`.
+    fn effects_levels(&self, target: Ulid, millis: u32) -> Result<EffectLevels>;
+    /// The strip's effects forget the sound they hold.
+    fn effects_flush(&self, strip: Ulid);
     /// Whether a link that was dropped is still part of a strip's chain. True for every link that
     /// has nothing to do with one.
     fn chain_link_wanted(&self, source: &LinkType, target: &LinkType) -> bool;
@@ -511,28 +511,19 @@ impl FilterManagement for PipewireManager {
         self.filter_set_values(id, values).await
     }
 
-    fn effects_levels(&self, target: Ulid) -> Result<EffectLevels> {
+    fn effects_levels(&self, target: Ulid, millis: u32) -> Result<EffectLevels> {
         (self.effects_of(target)?)
             .and_then(|id| self.effect_handles.get(&id)?.upgrade())
-            .map(|meters| meters.asked.take().unwrap_or_default())
+            .map(|meters| meters.highest(Duration::from_millis(millis.into())))
             .ok_or_else(|| anyhow!("This channel has no effects"))
     }
 
-    fn effects_flush(&self, strips: &[Ulid]) {
-        for &strip in strips {
-            if let Ok(Some(id)) = self.effects_of(strip)
-                && let Some(handle) = self.effect_handles.get(&id).and_then(Weak::upgrade)
-            {
-                handle.flush();
-            }
+    fn effects_flush(&self, strip: Ulid) {
+        if let Ok(Some(id)) = self.effects_of(strip)
+            && let Some(handle) = self.effect_handles.get(&id).and_then(Weak::upgrade)
+        {
+            handle.flush();
         }
-    }
-
-    fn target_ids(&self) -> Vec<Ulid> {
-        let targets = &self.profile.devices.targets;
-        (targets.physical_devices.iter().map(|d| d.description.id))
-            .chain(targets.virtual_devices.iter().map(|d| d.description.id))
-            .collect()
     }
 
     fn chain_link_wanted(&self, source: &LinkType, target: &LinkType) -> bool {
@@ -653,6 +644,9 @@ impl FilterManagement for PipewireManager {
     }
 }
 
+/// How long PipeWire gets to start a filter.
+const FILTER_READY_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// A link of a strip's filter chain: from, to.
 type ChainLink = (LinkType, LinkType);
 
@@ -723,12 +717,18 @@ impl FilterManagementLocal for PipewireManager {
     async fn filter_pw_create(&self, mut props: FilterProperties) -> Result<()> {
         let (send, recv) = oneshot::channel();
 
+        let id = props.filter_id;
         props.ready_sender = Some(send);
         self.pipewire()
             .send_message(PipewireMessage::CreateFilterNode(props))?;
-        recv.await?;
-
-        Ok(())
+        // Mixyard: PipeWire says only when a filter runs, not when it never will.
+        match tokio::time::timeout(FILTER_READY_TIMEOUT, recv).await {
+            Ok(ready) => Ok(ready?),
+            Err(_) => {
+                let _ = self.filter_pw_remove(id).await;
+                bail!("PipeWire did not start a filter within {FILTER_READY_TIMEOUT:?}");
+            }
+        }
     }
 
     async fn filter_pw_remove(&self, id: Ulid) -> Result<()> {
@@ -1208,12 +1208,22 @@ impl FilterManagementLocal for PipewireManager {
             }
             return Err(e);
         }
-        if self.broken_chains.remove(&strip) {
-            if self.source_filter_end.contains_key(&strip) {
-                self.matrix_attach_source(strip).await?;
+        if broken {
+            let attached = if self.source_filter_end.contains_key(&strip) {
+                self.matrix_attach_source(strip).await
             } else {
-                self.matrix_attach_target(strip).await?;
+                self.matrix_attach_target(strip).await
+            };
+            if let Err(e) = attached {
+                // Still marked: the next change starts from no link at all.
+                for (from, to) in &after {
+                    let _ = self
+                        .link_remove_type_to_type(from.clone(), to.clone())
+                        .await;
+                }
+                return Err(e);
             }
+            self.broken_chains.remove(&strip);
         }
         Ok(())
     }

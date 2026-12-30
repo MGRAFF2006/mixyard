@@ -1010,9 +1010,16 @@ impl Rack {
         }
     }
 
-    /// Forgets the sound the delay and the look-ahead hold, for when what comes
-    /// next must not be mixed with what came before.
+    /// Forgets all sound: what the delay and the look-ahead hold, and what still
+    /// rings in the filters. For when what comes next must not be mixed with what
+    /// came before.
     pub fn flush(&mut self) {
+        for filter in self.low_cut.iter_mut().chain(&mut self.eq) {
+            filter.reset();
+        }
+        self.gate = Gate::new();
+        self.comp.held = 0.0;
+        self.comp.reduction = 0.0;
         self.delay.clear();
         self.limiter.reset();
     }
