@@ -101,7 +101,8 @@ branch provides today.
   resume`, uses the same devices as last time and changes nothing else. With
   "Allow at every start" in a device's menu (`mixyard at-start`) it needs no
   click: on from the start for headphones and speakers, off for microphones until
-  you switch it on. Mixyard does it only for a device it recognises for certain;
+  you switch it on. Mixyard does it only for a device it recognises for certain,
+  so never for a USB microphone without a serial number of its own;
   a device that is not connected is used once it is. Revoking, disarming or
   detaching a device ends it. Devices allowed with an earlier version have to be
   allowed once more ([rules](docs/cli.md#your-devices-after-a-restart)).

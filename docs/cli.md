@@ -106,7 +106,8 @@ its own first. When the engine is full, outputs wait muted on one old mix
 until their own fits. This covers the engine's own graph: when `apply`
 removes an application strip, the system moves the applications that played
 into it, usually to the default output. An output strip set (in the web UI)
-to sync mute and volume with its devices mutes those devices too, and
+to sync mute and volume with its devices mutes those devices too while they are
+armed, and
 unmuting one of them on the desktop unmutes the strip (except for a device without
 routes, such as a card in the "Pro Audio" profile: unmute its strip). Filters, colours, order, mute buttons,
 input trim and application assignments are not part of a profile and stay
@@ -171,7 +172,9 @@ A profile that routes a microphone or feeds a recording input needs
   start without asking. `byItself`: it is in use now because of that, nobody
   allowed it since the audio engine started.
 - `resume`: the devices you allowed that are not in use, each with its `kind`,
-  its `strips`, a `message` with what to do, and its `state`: `waiting`
+  its `strips`, a `message` with what to do, `asksBecause` (why it can never come
+  back by itself, or null), `problem` (what went wrong when it was to, or null) and
+  its `state`: `waiting`
   (`mixyard resume` uses it), `unsure`, `different`, `missing`, `ambiguous` or
   `unusable` ([meaning](#your-devices-after-a-restart)).
 - `warnings`: `peak-above-full-scale` (a mix's unmuted sends add up to more
@@ -206,15 +209,22 @@ By itself Mixyard takes only a device it recognises for certain:
 | Device | Recognised by |
 | --- | --- |
 | Bluetooth | its address |
-| USB | the port it is plugged into, with its vendor, product and serial number |
+| USB | the port it is plugged into, with its vendor, product and the serial number in its hardware |
+| USB output without a serial number | the same without it: at that port, with these ids |
+| USB microphone without a serial number | nothing: it cannot be told from another of its kind, so Mixyard asks at every start and `at-start` refuses it |
 | Built in | its place in the computer |
+
+**Built-in sound** is one device to Mixyard: your desktop switches between the
+built-in microphone and one plugged into the jack, and between speakers and
+headphones. If you allow it at every start, Mixyard listens to whichever is in
+use, and plays through the speakers when no headphones are in the jack.
 
 Its name and direction must be the same too. Otherwise Mixyard asks:
 
 - `unsure`: it can be the same one, but also another of its kind: a USB device
-  at another port, or a device without any of the above. A device of the last
-  kind is asked for at every start. Allowed at its new port, it is recognised
-  there.
+  at another port, a USB microphone without a serial number, or a device without
+  any of the above. The last two are asked for at every start; `asksBecause`
+  says why. A device allowed at its new port is recognised there.
 - `different`: other hardware has the name now. `mixyard resume` leaves it;
   `mixyard resume DEVICE`, with its name, or **Use this one** in the UI takes it. A
   microphone's yes to every start does not carry over to it.
@@ -225,12 +235,28 @@ Its name and direction must be the same too. Otherwise Mixyard asks:
 
 What ends it:
 
-- `consent revoke` and `disarm`, also for a device that is not connected: it is not
-  used or offered any more. If you allow it again later, it is as the first time;
+- `consent revoke` and `disarm`, also for a device that is not connected or went
+  away just then: every device of that name stops, and it is not used or offered
+  any more. The command reports success only once that is saved; if it cannot be,
+  it exits with 6, however often you repeat it. If you allow it again later, it is as the first time;
   only an output's "off" stays off.
 - Detaching it from its channel, or removing the channel, forgets it there.
+- `at-start DEVICE on` needs the device in use: attached, allowed and connected.
+  `off` always works.
 - Switching "Allow at every start" off changes nothing now; the next start asks.
 - Unplugging it changes nothing.
+
+`mixyard resume` brings back what it can and says in `problems` what it could not
+(then it exits with 6). A device that keeps changing its connection while Mixyard
+uses it is taken three times, then Mixyard asks. If a name or number fits more
+than one remembered device, nothing is taken and the message names them; use the
+node id.
+
+An output strip that shares its volume and mute with its device gives the device
+its volume first and plays only once the device confirms it. If it does not
+within two seconds, it stays silent and disarmed, and Mixyard says so. A device
+that was muted on the desktop meanwhile comes back muted, and so does the strip;
+if you arm it yourself, it is unmuted.
 
 A device keeps one identity: if you use one headset at two docks, Mixyard asks
 each time you change. The list is part of the daemon's profile, but only for the

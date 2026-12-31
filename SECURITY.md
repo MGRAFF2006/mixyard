@@ -51,20 +51,35 @@ otherwise.
   - You allowed that device before, and "Allow at every start" is on for it.
     For outputs it is on from the first time you arm one. For microphones it is
     off until you switch it on; Mixyard then listens from every start on.
-  - It is for certain the same device: its node name and direction, and its
-    Bluetooth address or its USB port with vendor, product and serial number
-    (built-in cards: their place in the computer, and their ids if they have
-    any). Two devices of one name, other hardware under the name, a USB
-    device at another port and a device that tells nothing about itself are not
-    used until you say so.
+  - It is the same device as far as its hardware tells: its node name and
+    direction, and its Bluetooth address, or its USB port with vendor, product
+    and the serial number in the device (built-in cards: their place in the
+    computer, and their ids if they have any). Two devices of one name, other
+    hardware under the name, a USB device at another port and a device that
+    tells nothing about itself are not used until you say so.
+  - A USB microphone has a serial number in its hardware. Many have none, and
+    then another of its kind in the same port looks the same, so Mixyard asks at
+    every start. A USB output without one does come back, at its port only: a
+    second one of its kind plugged in there would play in its place.
   - It is the same computer. A profile copied to another one brings no device.
 
-  Revoking, disarming or detaching a device ends this for it, and is on disk
-  before the command answers; if saving fails, the answer says so. `mixyard
-  status` and the web UI name the devices in use without a question.
-  This protects from mix-ups, not from your own programs: PipeWire reports the
-  identity, any program of yours can make a node with the same one, and can
-  use the control API as you do.
+  Revoking, disarming or detaching a device ends this for it, whether it is
+  connected or not, and is on disk before the command reports success. If it
+  cannot be saved, the command fails and says so, each time: the device is
+  silent then, but could be used again after a restart. `mixyard status` and
+  the web UI name the devices in use without a question.
+
+  What this does not cover:
+  - **Built-in sound is one device.** The built-in microphone and one plugged
+    into the headset jack are usually the same device to PipeWire, and your
+    desktop switches between them. A yes to it is a yes to whichever is in
+    use, within a session and at every start. In the same way built-in
+    speakers play when no headphones are in the jack.
+  - A maker who gives all devices the same serial number. Mixyard takes only an
+    empty one or all zeros for none.
+  - Your own programs: PipeWire reports the identity, any program of yours can
+    make a node with the same one, and can use the control API as you do. This
+    protects from mix-ups.
 - Mixyard opens an input device only while you let it handle the buttons of an
   output (`mixyard media-keys`, off at first), only the one that belongs to the
   attached headset or speaker, and never one with letter keys. It logs which

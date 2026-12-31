@@ -319,7 +319,10 @@ start** below it in its channel's menu, or run
 mixyard at-start alsa_input.usb-Blue_Microphones_Yeti-00.analog-stereo on
 ```
 
-Mixyard then listens to it from every start on. `off` takes that back; for the
+Mixyard then listens to it from every start on. A USB microphone without a serial
+number of its own cannot be told from another of its kind, so Mixyard always asks for
+it. With built-in sound it listens to whichever is in use: the built-in microphone
+or one plugged into the jack. `off` takes that back; for the
 headphones it makes Mixyard ask, too. The [CLI guide](cli.md#your-devices-after-a-restart)
 says how a device is recognised and when Mixyard asks all the same.
 
@@ -450,7 +453,7 @@ missing, `differences` lists the steps and `mixyard apply --reviewed` attaches i
 
 **Mixyard asks for a device at every start although it should not.** `resume` in
 `mixyard status` says why: it was plugged into another USB port, another device
-has its name, or it tells nothing that would identify it.
+has its name, or it has no serial number or anything else that would identify it.
 
 **You hear nothing.** Check `mixyard status`: devices must be `active` (grant
 consent, arm outputs), and the application must play into a Mixyard input

@@ -103,16 +103,23 @@ What differs from upstream at runtime:
   user allowed: direction, node name, identity, strips, and whether it is allowed
   at every start (`profile/src/known.rs` has the rules). The identity is the
   Bluetooth address, or the card's sysfs path without its card and USB bus
-  numbers, with vendor id, product id and serial number. At each engine start
+  numbers, with vendor id, product id and serial number. PipeWire's
+  `device.serial` is there without a serial number too, so the PipeWire thread
+  reads the hardware's own from sysfs (`usb_serial`); a USB microphone without one
+  is never certain. A file that lists a device twice loses it. At each engine start
   and whenever a device appears, `components/known.rs` attaches and allows those
   with `at_start` whose identity is equal and whose name no other device has.
   The rest wait for `ResumeDevices` (`mixyard resume`, or the web UI's question),
   which names each device by the listing the user saw. Both take the way of a
   user's arm: the matrix's fades end first, the output's effects are emptied, and
-  the strip's volume and mute are set. The status lists `known_devices` with
+  the strip's volume and mute are set (`components/level.rs`: only once the device
+  is armed, the volume before the unmute, and no link before the device reports
+  it). `ResumeDevices` answers for each device. `WithdrawDevice` revokes or disarms by
+  name, so it reaches a device that has gone or got another node id. The status lists `known_devices` with
   their state and `by_itself`. A grant the engine withdraws, or an unplugged
   device, changes nothing here; only the user's revoke, disarm, detach or removal
-  of a strip does, and the profile is saved before the answer. The list belongs to one
+  of a strip does, and the profile is saved before the answer; until the file holds
+  it, each such command is an error and the daemon tries again every 5 s. The list belongs to one
   computer (a hash of its machine id) and is emptied on another.
 - **Foreign links:** a link another program made to a Mixyard node is removed
   when it closes a feedback loop (rules in the
