@@ -416,7 +416,7 @@ impl PipewireManager {
         let pipewire = task::block_in_place(|| PipewireRunner::new(send.clone()));
         self.pipewire = match pipewire {
             Ok(pipewire) => {
-                device_cuts_through(pipewire.device_cutter());
+                device_cuts_through(Some(pipewire.device_cutter()));
                 Some(pipewire)
             }
             Err(e) => {

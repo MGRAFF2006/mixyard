@@ -320,8 +320,10 @@ impl RegistryDeviceNode {
         }
     }
 
-    /// Mixyard: has PipeWire report `level` anew.
-    pub fn ask_level(&self) {
+    /// Mixyard: has PipeWire report `level` anew. Until it has, none is known.
+    pub fn ask_level(&mut self) {
+        self.level = DeviceLevel::default();
+        self.level_index = u32::MAX;
         if let Some(proxy) = &self._proxy {
             proxy.enum_params(0, Some(ParamType::Props), 0, u32::MAX);
         }

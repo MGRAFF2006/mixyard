@@ -13,14 +13,15 @@ use crate::mapping::{self, Desired, db_to_gain};
 use crate::offline::{CliError, read_json, write_json};
 use crate::reconcile::{self, Plan, Step};
 use crate::status;
+use anyhow::anyhow;
 use mixyard::Config;
 use mixyard::profiles::{self, Edit, Snapshot, Store};
 use pipeweaver_ipc::commands::{
-    APICommand, DaemonStatus, KnownDeviceState, KnownDeviceStatus, PhysicalDevice,
+    APICommand, DaemonStatus, ENGINE_STOPPED, KnownDeviceState, KnownDeviceStatus, PhysicalDevice,
 };
 use pipeweaver_profile::{MAX_SEND_DB, MIN_SEND_DB};
 use pipeweaver_shared::DeviceType;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{ErrorKind, Write};
@@ -47,12 +48,14 @@ pub fn usage() -> CliError {
     CliError::new("usage", crate::USAGE, 2)
 }
 
+const UNREACHABLE: &str = "daemon-unreachable";
+
 pub fn not_reachable(error: Unavailable) -> CliError {
     CliError::new(
         if matches!(error, Unavailable::NotRunning(_)) {
             "daemon-not-running"
         } else {
-            "daemon-unreachable"
+            UNREACHABLE
         },
         error.message(),
         4,
@@ -64,7 +67,7 @@ fn lock_failed(error: anyhow::Error) -> CliError {
 }
 
 pub fn transport(error: anyhow::Error) -> CliError {
-    CliError::new("daemon-unreachable", format!("{error:#}"), 4)
+    CliError::new(UNREACHABLE, format!("{error:#}"), 4)
 }
 
 /// A transport error after the draft was saved: the engine's state is not known.
@@ -941,7 +944,7 @@ pub fn device_command(
 ) -> Result<(), CliError> {
     let mut engine = Engine::connect().map_err(not_reachable)?;
     if !on {
-        return withdraw(&mut engine, side, device, mode, output);
+        return withdraw(engine, side, device, mode, output);
     }
     let status = engine.status().map_err(transport)?;
     let found = find_device(&status, side, device)?;
@@ -970,17 +973,42 @@ pub fn device_command(
 
 /// Revoke or disarm `device` by its name, whether it is connected or not.
 fn withdraw(
-    engine: &mut Engine,
+    mut engine: Engine,
     side: DeviceType,
     device: &str,
     mode: &'static str,
     output: &mut impl Write,
 ) -> Result<(), CliError> {
+    let report = match take_back(&mut engine, side, device, mode) {
+        // The daemon ends its connections when its audio engine stops, and takes this back also
+        // without one. Twice does no harm.
+        Err(e) if e.code == UNREACHABLE => {
+            let mut engine = Engine::connect().map_err(not_reachable)?;
+            take_back(&mut engine, side, device, mode)?
+        }
+        report => report?,
+    };
+    write_json(output, &report)
+}
+
+fn take_back(
+    engine: &mut Engine,
+    side: DeviceType,
+    device: &str,
+    mode: &'static str,
+) -> Result<Value, CliError> {
     // This does not wait for a command before it. The daemon may list a new device only once that
     // one is done.
-    let status = match engine.last_status() {
-        Ok(status) if find_device(&status, side, device).is_ok() => status,
-        _ => engine.status().map_err(transport)?,
+    let last = engine.last_status().map_err(transport)?;
+    let (status, engine_runs) = match find_device(&last, side, device) {
+        Ok(_) => (last, true),
+        Err(_) => match engine.status() {
+            Ok(status) => (status, true),
+            Err(e) if matches!(e.downcast_ref(), Some(Unavailable::EngineNotReady)) => {
+                (last, false)
+            }
+            Err(e) => return Err(transport(e)),
+        },
     };
     let (found, missing) = match find_device(&status, side, device) {
         Ok(found) => (Some(found), None),
@@ -993,18 +1021,18 @@ fn withdraw(
     let known = (status.audio.known_devices.iter()).any(|known| known.is(side, Some(name)));
     // Also for a name the daemon does not know: it may have failed to save that it forgot it.
     let command = APICommand::WithdrawDevice(side, name.into());
-    if let Err(message) = engine.run(command).map_err(transport)? {
-        return Err(rejected(message));
+    match engine.run(command).map_err(transport)? {
+        Ok(_) => {}
+        Err(message) if message == ENGINE_STOPPED => return Err(transport(anyhow!(message))),
+        Err(message) => return Err(rejected(message)),
     }
-    if let Some(missing) = missing.filter(|_| !known) {
+    // Before the engine has listed the devices, nobody can say that there is none of that name.
+    if let Some(missing) = missing.filter(|_| !known && engine_runs) {
         return Err(missing);
     }
-    write_json(
-        output,
-        &json!({"schemaVersion": 1, "mode": mode, "device": name,
+    Ok(json!({"schemaVersion": 1, "mode": mode, "device": name,
             "nodeId": found.map(|found| found.node_id), "serial": found.map(|found| found.serial),
-            "enabled": false, "atStart": false, "until": "you allow it again"}),
-    )
+            "enabled": false, "atStart": false, "until": "you allow it again"}))
 }
 
 /// The one known device by PipeWire node id or `node.name`.
@@ -1013,10 +1041,10 @@ fn known_device<'a>(
     device: &str,
 ) -> Result<&'a KnownDeviceStatus, CliError> {
     let id = device.parse::<u32>().ok();
+    // By the listing, not the name: another device of that name is not the known one.
     let with_id = |known: &KnownDeviceStatus| {
         let devices = &status.audio.devices[known.direction];
-        (devices.iter())
-            .any(|d| Some(d.node_id) == id && known.is(known.direction, d.name.as_deref()))
+        (devices.iter()).any(|d| Some(d.node_id) == id && Some(d.id) == known.listing)
     };
     let found: Vec<_> = (status.audio.known_devices.iter())
         .filter(|known| known.name == device || with_id(known))
@@ -1274,6 +1302,15 @@ mod tests {
         let error = known_device(&status, "42").unwrap_err();
         assert_eq!(error.code, "ambiguous-device");
         assert_eq!(known_device(&status, "43").unwrap().name, "headset");
+        // A second device of the name is not the one that is known.
+        status.audio.devices[DeviceType::Target].push(PhysicalDevice {
+            id: ulid::Ulid::generate(),
+            node_id: 45,
+            name: Some("headset".into()),
+            ..Default::default()
+        });
+        let error = known_device(&status, "45").unwrap_err();
+        assert_eq!(error.code, "no-such-device");
         assert_eq!(
             known_device(&status, "x").unwrap_err().code,
             "no-such-device"

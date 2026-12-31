@@ -97,6 +97,10 @@ impl PipewireManager {
                     return;
                 }
 
+                if store_ref.unmanaged_node_level_done(seq.raw()) {
+                    return;
+                }
+
                 // Pending Links
                 if let Some(parent) = store_ref.get_pending_link_parent_id_by_seq(seq.raw())
                     && let Some(link_id) = store_ref.get_next_pending_link(seq.raw())
@@ -475,8 +479,9 @@ pub fn run_pw_main_loop(
                 (manager.borrow().store.borrow_mut()).device_cut(cut, device, side);
             }
             PipewireInternalMessage::GetDeviceLevel(id, result) => {
-                let level = (manager.borrow().store.borrow()).unmanaged_node_level(id);
-                let _ = result.send(level);
+                let manager = manager.borrow();
+                let sync = || Ok(manager.core.sync(0)?.raw());
+                (manager.store.borrow_mut()).unmanaged_node_level_ask(id, sync, result);
             }
             PipewireInternalMessage::MarkDevice(id, result) => {
                 let _ = marks.send(PipewireReceiver::DeviceMarked(id));

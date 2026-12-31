@@ -25,6 +25,8 @@ pub(crate) struct Controls {
     pub(crate) level: DeviceLevel,
     /// It takes no volume.
     pub(crate) deaf: bool,
+    /// PipeWire never answers what its level is.
+    pub(crate) mum: bool,
     pub(crate) refuses_links: bool,
 }
 
@@ -186,6 +188,9 @@ pub(crate) fn usb(port: &str, serial: Option<&str>) -> DeviceHardware {
 fn answer(message: Message, devices: &mut HashMap<u32, Controls>, log: &Mutex<Vec<String>>) {
     let did = |what: String| log.lock().unwrap().push(what);
     match message {
+        Message::GetDeviceLevel(id, answer) if devices.get(&id).is_some_and(|d| d.mum) => {
+            std::mem::forget(answer);
+        }
         Message::GetDeviceLevel(id, answer) => {
             let level = devices.get(&id).map(|device| device.level);
             let _ = answer.send(level.ok_or_else(|| anyhow::anyhow!("the device has gone")));

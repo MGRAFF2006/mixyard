@@ -238,7 +238,8 @@ What ends it:
 - `consent revoke` and `disarm`, also for a device that is not connected or went
   away just then: every device of that name stops, and it is not used or offered
   any more. The command reports success only once that is saved; if it cannot be,
-  it exits with 6, however often you repeat it. If you allow it again later, it is as the first time;
+  it exits with 6, however often you repeat it. It works also while the audio engine
+  restarts. If you allow it again later, it is as the first time;
   only an output's "off" stays off.
 - Detaching it from its channel, or removing the channel, forgets it there.
 - `at-start DEVICE on` needs the device in use: attached, allowed and connected.

@@ -302,6 +302,8 @@ pub struct AudioConfiguration {
 
 /// Mixyard: the error for a request while the audio engine is down (starting, or starting again).
 pub const ENGINE_NOT_READY: &str = "PipeWire manager is not running";
+/// Mixyard: what a connection is told before it is closed because the audio engine stopped.
+pub const ENGINE_STOPPED: &str = "PipeWire manager stopped";
 
 /// Mixyard: whether an attached device is linked, and if not, why.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]

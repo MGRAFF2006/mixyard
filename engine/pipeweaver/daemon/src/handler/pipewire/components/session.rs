@@ -145,8 +145,8 @@ impl Grants {
 /// Cuts devices off in the engine running now. There is one engine per daemon.
 static CUTTER: Mutex<Option<DeviceCutter>> = Mutex::new(None);
 
-pub(crate) fn device_cuts_through(cutter: DeviceCutter) {
-    *CUTTER.lock().unwrap_or_else(PoisonError::into_inner) = Some(cutter);
+pub(crate) fn device_cuts_through(cutter: Option<DeviceCutter>) {
+    *CUTTER.lock().unwrap_or_else(PoisonError::into_inner) = cutter;
 }
 
 /// If `command` revokes consent or disarms, takes the device's audio away at once, before the

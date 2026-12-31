@@ -241,6 +241,18 @@ r_reset() {
   engine_up || fail "the engine did not come back"
   r_back
 }
+# r_reset_revoke DELAY: the same, and that long after it began the user revokes Voice.
+r_reset_revoke() {
+  local before
+  before=$(pw_serial mixyard_music)
+  r_music_stop
+  cli daemon reset-audio
+  sleep "$1"
+  mixyard_json consent revoke r_voice || fail "the revoke $1 s into a restart of the audio engine failed"
+  within 30 r_new_music "$before" || fail "the engine was not made anew"
+  engine_up || fail "the engine did not come back"
+  r_back
+}
 r_new_music() {
   local serial
   serial=$(pw_serial mixyard_music) || return 1
@@ -266,6 +278,15 @@ r_node() {
 import json, sys
 print(next(d["node_id"] for d in json.load(sys.stdin)["audio"]["devices"][sys.argv[1]] if d["name"] == sys.argv[2]))' "$1" "$2"
 }
+# r_twin NODE: the node id of the output r_phones that is not this one.
+r_twin() {
+  status_json | python3 -c '
+import json, sys
+twins = [d["node_id"] for d in json.load(sys.stdin)["audio"]["devices"]["Target"] if d["name"] == "r_phones" and d["node_id"] != int(sys.argv[1])]
+print(*twins)
+sys.exit(not twins)' "$1"
+}
+r_no_twin() { ! r_twin "$1" > /dev/null; }
 r_strip_muted() {
   status_json | python3 -c '
 import json, sys
@@ -382,6 +403,17 @@ resume_cases() {
   check "and none is taken" pwh_ok resume-twins links --from-owned --to r_phones --expect-count 0
   pw-cli destroy "$id" > /dev/null
   check "once the other one has gone, the right one plays" within 10 r_linked 0 2 2
+  # The other way round: a second one appears while the right one plays.
+  id=$(pw_id r_phones)
+  pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=r_phones media.class=Audio/Sink
+    priority.session=1 node.group=ci.resume audio.position=[FL FR] api.bluez5.address=\"80:C3:BA:00:00:0B\"
+    object.linger=true }" > /dev/null
+  within 10 r_twin "$id" || fail "the second r_phones is not listed"
+  check "the number of another device of the name does not change the remembered one" \
+    fx_refused "knows no device" "$BIN/mixyard" at-start "$(r_twin "$id")" off
+  pw-cli destroy "$(r_twin "$id")" > /dev/null
+  within 10 r_no_twin "$id" || fail "the second r_phones did not go"
+  check "it still comes back by itself" within 10 r_status 'used["r_phones"]["atStart"]'
   mixyard_json resume r_voice || fail "resume r_voice failed"
   check "a microphone taken by its name is used" r_linked 2 2 2
   check "but the yes to every start was for the one before" within 10 r_status 'not used["r_voice"]["atStart"]'
@@ -498,6 +530,13 @@ resume_cases() {
   check "and so is the strip" within 10 r_strip_muted Muted
   cli node edit Phones set-target-mute-state unmuted
   check "until the user unmutes it" within 10 r_controls unmuted 0.064 false
+  # Turned up on the desktop while Mixyard does not play there.
+  mixyard_json disarm r_phones || fail "disarm failed"
+  pw-cli set-param "$(pw_id r_phones)" Props '{ channelVolumes: [ 1.0, 1.0 ] }' > /dev/null
+  within 10 pwh_quiet resume-loud controls r_phones --expect-volume 1.0 || fail "r_phones was not turned up"
+  mixyard_json arm r_phones || fail "arm failed"
+  check "allowed again, they play at the strip's volume and not at the one set meanwhile" r_linked 2 0 2
+  check "which is set before the answer" r_controls rearmed 0.064 false
   r_stop unsynced
   cp "$SESSION_DIR/profile-unsynced.json" "$(r_settings)/mixyard-profile.json"
   r_unplug r_phones
@@ -543,6 +582,14 @@ resume_cases() {
   check "a microphone revoked as it went does not come back" r_linked 0 2 2
   mixyard_json consent grant r_voice || fail "r_voice was not allowed"
   mixyard_json at-start r_voice on || fail "at-start on was refused"
+  # While the audio engine stops, while there is none, and while the next one starts.
+  for n in 0 1 2.1; do
+    r_reset_revoke "$n"
+    check "revoked $n s into a restart of the audio engine, the microphone stays away" within 10 r_linked 0 0 2
+    check "and is forgotten" r_forgotten r_voice
+    mixyard_json consent grant r_voice || fail "r_voice was not allowed"
+    mixyard_json at-start r_voice on || fail "at-start on was refused"
+  done
   mixyard_json consent revoke r_voice || fail "revoke failed"
   r_crash # nothing but the answer to the revoke lies between
   r_start

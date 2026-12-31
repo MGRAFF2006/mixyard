@@ -196,10 +196,16 @@ fn usb_serial(sysfs: &Path, card: &str) -> Option<String> {
     if !card.starts_with("devices") || card.components().any(|part| part == Component::ParentDir) {
         return None;
     }
-    // The nearest one: above it are the hubs it is plugged into, which can have a number too.
-    let device = (card.ancestors())
-        .map(|at| sysfs.join(at))
-        .find(|at| at.join("idVendor").is_file() && at.join("idProduct").is_file())?;
+    // The card is in an interface of the device: `1-4.2:1.0` in `1-4.2`. Only that directory is the
+    // device's: above it are the hubs it is plugged into, which can have a number too.
+    let device = card.ancestors().find_map(|interface| {
+        let (device, _) = interface.file_name()?.to_str()?.split_once(':')?;
+        interface.parent().filter(|at| at.ends_with(device))
+    })?;
+    let device = sysfs.join(device);
+    if !device.join("idVendor").is_file() || !device.join("idProduct").is_file() {
+        return None;
+    }
     let serial = std::fs::read_to_string(device.join("serial")).ok()?;
     let serial = serial.trim();
     (!serial.chars().all(|c| c == '0')).then(|| serial.to_string())
@@ -363,6 +369,9 @@ mod tests {
         let card = format!("/{device}/1-4.2:1.0/sound/card3");
         assert_eq!(usb_serial(&sysfs, &card), None, "it has gone");
         usb(&sysfs, HUB, Some("HUB1\n"));
+        assert_eq!(usb_serial(&sysfs, &card), None, "only its hub is there");
+        fs::create_dir_all(sysfs.join(&device)).unwrap();
+        assert_eq!(usb_serial(&sysfs, &card), None, "it is going");
         usb(&sysfs, &device, None);
         assert_eq!(usb_serial(&sysfs, &card), None);
         for none in ["\n", "000000000000\n"] {

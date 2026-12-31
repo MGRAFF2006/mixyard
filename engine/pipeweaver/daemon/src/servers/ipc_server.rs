@@ -1,4 +1,4 @@
-use crate::handler::packet::{Messenger, handle_packet};
+use crate::handler::packet::{Messenger, handle_packet, needs_no_engine};
 use crate::servers::http_server::{PatchEvent, next_event};
 use crate::{APP_NAME, Stop};
 use anyhow::{Context, Result, bail};
@@ -7,7 +7,9 @@ use interprocess::local_socket::traits::tokio::{Listener, Stream};
 use interprocess::local_socket::{GenericFilePath, ListenerOptions, ToFsName};
 use log::{debug, info, warn};
 use pipeweaver_ipc::clients::ipc::Socket;
-use pipeweaver_ipc::commands::{DaemonCommand, DaemonRequest, DaemonResponse, ENGINE_NOT_READY};
+use pipeweaver_ipc::commands::{
+    DaemonCommand, DaemonRequest, DaemonResponse, ENGINE_NOT_READY, ENGINE_STOPPED,
+};
 use pipeweaver_ipc::socket_path::DAEMON_LOCK;
 use std::fs::{self, File, TryLockError};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -231,7 +233,7 @@ async fn handle_connection(
             changed = manager_alive.changed() => {
                 if changed.is_ok() && !*manager_alive.borrow() {
                     let _ = socket
-                        .send(DaemonResponse::Err("PipeWire manager stopped".to_string()))
+                        .send(DaemonResponse::Err(ENGINE_STOPPED.to_string()))
                         .await;
                     return;
                 }
@@ -256,7 +258,7 @@ async fn handle_connection(
                     stop.trigger();
                     return;
                 }
-                if !*manager_alive.borrow() {
+                if !*manager_alive.borrow() && !msg.as_ref().is_ok_and(needs_no_engine) {
                     let refused = DaemonResponse::Err(ENGINE_NOT_READY.to_string());
                     if socket.send(refused).await.is_err() {
                         return;

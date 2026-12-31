@@ -1,5 +1,7 @@
 use crate::APP_NAME;
-use crate::handler::packet::{Messenger, by_last_name, device_cut_ahead, handle_packet};
+use crate::handler::packet::{
+    Messenger, by_last_name, device_cut_ahead, handle_packet, needs_no_engine,
+};
 use crate::handler::pipewire::components::audio_filters::pwv::effects;
 use crate::servers::http_guard::{loopback_guard, note_user};
 use actix_cors::Cors;
@@ -457,7 +459,7 @@ async fn execute_command(
 ) -> HttpResponse {
     let data = app_data.read().await;
 
-    if !*data.manager_alive.borrow() {
+    if !*data.manager_alive.borrow() && !needs_no_engine(&request.0) {
         return HttpResponse::ServiceUnavailable().json(DaemonResponse::Err(
             "PipeWire manager is not running".to_string(),
         ));

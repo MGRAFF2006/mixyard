@@ -4,7 +4,7 @@
 //! the device has the strip's volume. [`OutputLevel::output_take`] runs once the device is armed and
 //! before it is linked, wherever it comes from (a click, a start, plugged in again, usable again):
 //!
-//! 1. It waits until PipeWire has reported the device's volume and mute.
+//! 1. It waits until PipeWire has reported the device's volume and mute as they are now.
 //! 2. It sets the strip's volume and waits until the device reports that. Only then it unmutes.
 //! 3. A device that is muted although its strip is not was muted on the desktop meanwhile. Only the
 //!    user's own click unmutes it; if it comes back by itself, it stays muted, and so does the strip.
@@ -17,12 +17,12 @@ use crate::handler::pipewire::components::filters::FilterManagement;
 use crate::handler::pipewire::components::profile::ProfileManagement;
 use crate::handler::pipewire::components::volume::target_filter_volume;
 use crate::handler::pipewire::manager::PipewireManager;
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use log::info;
 use pipeweaver_pipewire::{DeviceLevel, PipewireMessage, oneshot};
 use pipeweaver_shared::MuteState;
 use std::time::Duration;
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout_at};
 use ulid::Ulid;
 
 /// Who wants a device to play.
@@ -151,14 +151,14 @@ impl OutputLevelLocal for PipewireManager {
         loop {
             let (tx, rx) = oneshot::channel();
             (self.pipewire()).send_message(PipewireMessage::GetDeviceLevel(node_id, tx))?;
-            let level = rx
-                .await
-                .map_err(|_| anyhow!("PipeWire does not answer"))??;
+            let late = || anyhow!("it did not confirm its {what} in time, so it stays silent");
+            let level = timeout_at(deadline, rx).await.map_err(|_| late())?;
+            let level = level.map_err(|_| anyhow!("PipeWire does not answer"))??;
             if wanted(level) {
                 return Ok(level);
             }
             if Instant::now() >= deadline {
-                bail!("it did not confirm its {what} in time, so it stays silent");
+                return Err(late());
             }
             sleep(LEVEL_POLL).await;
         }
@@ -228,6 +228,10 @@ mod tests {
                 ..at(100, false)
             },
             Controls::default(),
+            Controls {
+                mum: true,
+                ..at(40, false)
+            },
         ] {
             let (mut engine, _, listing) = engine(controls);
             let armed = engine.manager.output_arm(40, listing, By::User).await;

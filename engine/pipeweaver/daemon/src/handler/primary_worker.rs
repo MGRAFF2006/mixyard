@@ -1,4 +1,5 @@
 use crate::handler::messaging::DaemonMessage;
+use crate::handler::pipewire::components::session::{device_cut_ahead, device_cuts_through};
 use crate::handler::pipewire::manager::{
     OwnedDeviceMutes, PipewireManagerConfig, run_pipewire_manager,
 };
@@ -23,10 +24,10 @@ use pipeweaver_ipc::commands::{
     APICommand, AudioConfiguration, DaemonCommand, DaemonResponse, DaemonStatus, GlobalSettings,
     PWCommandResponse,
 };
-use pipeweaver_pipewire::PipewireStop;
+use pipeweaver_pipewire::{DeviceCut, PipewireStop};
 use pipeweaver_profile::{KnownDevices, Profile};
 use pipeweaver_shared::{DeviceType, Quantum};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs::create_dir_all;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -63,6 +64,51 @@ fn by_name(command: APICommand, status: &DaemonStatus) -> APICommand {
     match device.and_then(|device| device.name.clone()) {
         Some(name) => APICommand::WithdrawDevice(direction, name),
         None => command,
+    }
+}
+
+/// Mixyard: whether this takes a device back from Mixyard. It holds whatever the audio engine does.
+pub(crate) fn takes_back(command: &APICommand) -> bool {
+    matches!(
+        command,
+        APICommand::WithdrawDevice(..)
+            | APICommand::SetMicConsent(_, _, false)
+            | APICommand::SetOutputArmed(_, _, false)
+    )
+}
+
+/// Mixyard: a request that came while no engine could take it, for the next one.
+struct Waiting {
+    message: DaemonMessage,
+    /// Keeps the device silent until then, if the request takes it back.
+    cut: Option<DeviceCut>,
+}
+
+impl Waiting {
+    /// The device the request takes back.
+    fn taken_back(&self) -> Option<&APICommand> {
+        match &self.message {
+            DaemonMessage::RunPipewire(command, _) if takes_back(command) => Some(command),
+            _ => None,
+        }
+    }
+
+    /// Silences the device, once there is an engine that can.
+    fn cut(&mut self) {
+        if self.cut.is_none() {
+            self.cut = self.taken_back().and_then(device_cut_ahead);
+        }
+    }
+}
+
+/// The next request: first those that waited for the engine.
+async fn next_request(
+    waiting: &mut VecDeque<Waiting>,
+    receiver: &mut mpsc::Receiver<DaemonMessage>,
+) -> Option<Waiting> {
+    match waiting.pop_front() {
+        Some(request) => Some(request),
+        None => (receiver.recv().await).map(|message| Waiting { message, cut: None }),
     }
 }
 
@@ -136,22 +182,40 @@ impl PrimaryWorker {
         // panicked), so the daemon exits with an error instead of a clean shutdown.
         let mut engine_stop_failed = false;
 
+        // Mixyard: what came while no engine ran, in order.
+        let mut waiting: VecDeque<Waiting> = VecDeque::new();
+
         // Mixyard: device mutes Mixyard set, carried from one engine to the next.
         let owned_device_mutes = OwnedDeviceMutes::default();
 
         'main: loop {
             let _ = self.manager_alive.send(false);
+            device_cuts_through(None);
 
             if !first_run {
                 // We need to wait a couple of seconds to make sure the teardown is complete
                 let wait = 2u64 << failed_starts.saturating_sub(1).min(5);
                 info!("[PrimaryWorker] Restarting Pipewire Manager in {wait} seconds");
-                select! {
-                    _ = sleep(Duration::from_secs(wait)) => {}
-                    _ = self.shutdown.recv() => {
-                        info!("[PrimaryWorker] Stopping");
-                        break 'main;
+                let restart = sleep(Duration::from_secs(wait));
+                tokio::pin!(restart);
+                // A device is taken back at once; everything else waits for the engine.
+                for request in std::mem::take(&mut waiting) {
+                    waiting.extend(self.take_back_now(request));
+                }
+                loop {
+                    select! {
+                        _ = &mut restart => break,
+                        Some(message) = message_receiver.recv() => {
+                            waiting.extend(self.take_back_now(Waiting { message, cut: None }));
+                        }
+                        _ = self.shutdown.recv() => {
+                            info!("[PrimaryWorker] Stopping");
+                            break 'main;
+                        }
                     }
+                }
+                if let Some(status) = &self.last_status {
+                    session_profile = Some(status.audio.profile.clone());
                 }
             } else {
                 first_run = false;
@@ -165,6 +229,9 @@ impl PrimaryWorker {
             let profile = match profile {
                 Ok(profile) => {
                     session_profile = Some(profile.clone());
+                    // From here on it is what is changed and saved, also before the first engine.
+                    let status = self.last_status.get_or_insert_default();
+                    status.audio.profile = profile.clone();
                     profile
                 }
                 Err(e) => {
@@ -212,6 +279,17 @@ impl PrimaryWorker {
                 select! {
                     ready = &mut ready_receiver => break Some(ready),
                     Some(message) = worker_receiver.recv() => unread.note(message),
+                    // The engine may just take the device that is to be taken back: that is
+                    // forgotten and silent now, and the engine's to do as soon as it is ready.
+                    Some(message) = message_receiver.recv() => {
+                        let mut request = Waiting { message, cut: None };
+                        self.forget_taken_back(&mut request);
+                        request.cut();
+                        waiting.push_back(request);
+                    }
+                    _ = sleep(CUT_RETRY), if waiting.iter().any(|request| {
+                        request.cut.is_none() && request.taken_back().is_some()
+                    }) => waiting.iter_mut().for_each(Waiting::cut),
                     _ = self.shutdown.recv() => break None,
                 }
             };
@@ -286,7 +364,9 @@ impl PrimaryWorker {
                     }
                 }
                 select! {
-                    Some(message) = message_receiver.recv() => {
+                    Some(Waiting { message, cut: _cut }) =
+                        next_request(&mut waiting, &mut message_receiver) =>
+                    {
                         // Mixyard (#202): the engine may block on a full queue of notifications
                         // before it answers, so they are taken meanwhile.
                         let handled = self.handle_message(&command_sender, message);
@@ -426,6 +506,48 @@ impl PrimaryWorker {
         Ok(())
     }
 
+    /// Mixyard: a request that takes a device back, by the device's name, and the next engine starts
+    /// without the device. The error, if that is not certain.
+    fn forget_taken_back(&mut self, request: &mut Waiting) -> Option<Result<(), String>> {
+        let DaemonMessage::RunPipewire(command, _) = &mut request.message else {
+            return None;
+        };
+        let status = self.last_status.as_mut()?;
+        *command = by_name(command.clone(), status);
+        match command {
+            APICommand::WithdrawDevice(direction, name) => {
+                status.audio.profile.device_refused(*direction, name);
+                Some(match self.save_devices() {
+                    Some(unsaved) => Err(format!("Done for now. {unsaved}")),
+                    None => Ok(()),
+                })
+            }
+            command if takes_back(command) => Some(Err(String::from(
+                "The audio engine starts again, and this device has changed: take it back by its name",
+            ))),
+            _ => None,
+        }
+    }
+
+    /// Mixyard: while no engine runs: answers a request that takes a device back. Any other is given
+    /// back, to wait.
+    fn take_back_now(&mut self, mut request: Waiting) -> Option<Waiting> {
+        let result = self.forget_taken_back(&mut request);
+        match (result, request.message) {
+            (Some(result), DaemonMessage::RunPipewire(_, answer)) => {
+                let _ = answer.send(match result {
+                    Ok(()) => PWCommandResponse::Ok,
+                    Err(e) => PWCommandResponse::Err(e),
+                });
+                None
+            }
+            (_, message) => Some(Waiting {
+                message,
+                cut: request.cut,
+            }),
+        }
+    }
+
     async fn handle_message(&mut self, pw_tx: &Manage, message: DaemonMessage) -> MessageResult {
         let mut update = false;
         let mut reset = false;
@@ -490,7 +612,7 @@ impl PrimaryWorker {
             }
             DaemonMessage::RunPipewire(command, response) => {
                 // Mixyard: who asked has given up on it, as the tray does when the engine stops.
-                if response.is_closed() {
+                if response.is_closed() && !takes_back(&command) {
                     warn!("A command was dropped: nobody waits for it any more");
                     return MessageResult::None;
                 }
@@ -792,6 +914,9 @@ impl Taken {
         }
     }
 }
+
+/// Mixyard: how often a starting engine is tried for whether it can silence a device yet.
+const CUT_RETRY: Duration = Duration::from_millis(20);
 
 /// Mixyard: how long a stopping engine may take. One stuck in a PipeWire
 /// request that never completes counts as an unclean stop, so a shutdown
@@ -1441,6 +1566,35 @@ mod tests {
         assert!(next.known_devices.list.is_empty());
         assert_eq!(saved_known(&path), 0);
         engine.await.unwrap();
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_device_is_taken_back_without_an_engine_and_all_else_waits_for_it() {
+        let (mut worker, _, directory) = worker_with_a_known_mic();
+        let path = worker.profile_path.clone().unwrap();
+        worker.save_session().unwrap();
+        let request = |command| {
+            let (tx, rx) = oneshot::channel();
+            let message = DaemonMessage::RunPipewire(command, tx);
+            (Waiting { message, cut: None }, rx)
+        };
+        let (grant, _answer) = request(APICommand::SetMicConsent(40, LISTING, true));
+        let grant = worker.take_back_now(grant);
+        assert!(grant.is_some_and(|grant| grant.taken_back().is_none()));
+        // The one meant is not known any more.
+        let (revoke, answer) = request(APICommand::SetMicConsent(40, Ulid::nil(), false));
+        assert!(worker.take_back_now(revoke).is_none());
+        let answer = answer.await.unwrap();
+        assert!(matches!(answer, PWCommandResponse::Err(e) if e.contains("by its name")));
+        assert_eq!(saved_known(&path), 1);
+
+        let (revoke, answer) = request(APICommand::SetMicConsent(40, LISTING, false));
+        assert!(worker.take_back_now(revoke).is_none());
+        assert!(matches!(answer.await.unwrap(), PWCommandResponse::Ok));
+        assert_eq!(saved_known(&path), 0);
+        let next = &worker.last_status.as_ref().unwrap().audio.profile;
+        assert!(next.known_devices.list.is_empty());
         fs::remove_dir_all(directory).unwrap();
     }
 

@@ -5,13 +5,23 @@ use tokio::sync::oneshot;
 
 use crate::handler::messaging::DaemonMessage;
 pub(crate) use crate::handler::pipewire::components::session::device_cut_ahead;
-pub(crate) use crate::handler::primary_worker::by_last_name;
 use crate::handler::primary_worker::last_status;
+pub(crate) use crate::handler::primary_worker::{by_last_name, takes_back};
 use pipeweaver_ipc::commands::{APICommand, DaemonRequest, DaemonResponse, PWCommandResponse};
 use pipeweaver_pipewire::DeviceCut;
 
 pub type Messenger = Sender<DaemonMessage>;
 type Response = Result<DaemonResponse>;
+
+/// Mixyard: whether the worker answers this also while the audio engine is down: a device can be taken
+/// back at any moment, and the user sees which there were.
+pub(crate) fn needs_no_engine(request: &DaemonRequest) -> bool {
+    match request {
+        DaemonRequest::GetLastStatus => true,
+        DaemonRequest::Pipewire(command) => takes_back(command),
+        _ => false,
+    }
+}
 
 /// This is pretty similar to the GoXLR Utility, as very little really needs to change here.
 pub async fn handle_packet(request: DaemonRequest, sender: &Messenger) -> Response {
