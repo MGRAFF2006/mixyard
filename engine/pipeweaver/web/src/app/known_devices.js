@@ -34,12 +34,30 @@ const TEXTS = {
 };
 
 export function waitingText(known) {
-  const text = `${label(known)} (${kind(known)})`;
-  return known.state === "Unsure" ? `${text}, if it is the same one: Mixyard cannot tell for certain` : text;
+  let text = `${label(known)} (${kind(known)})`;
+  if (known.state === "Unsure") text += ", if it is the same one: Mixyard cannot tell for certain";
+  if (known.problem) text += `. It did not come back by itself: ${known.problem}`;
+  return text;
 }
 
 export function resume(devices) {
   return {"ResumeDevices": devices.map(known => [known.direction, known.name, known.listing])};
+}
+
+// What the daemon could not do of it, from its answer; null if all is back.
+export function resumeProblems(answer, devices = []) {
+  const problems = (answer?.Pipewire?.Resumed ?? []).filter(device => device.problem);
+  if (!problems.length) return null;
+  return problems.map(({direction, name, used, problem}) => {
+    const known = devices.find(d => d.direction === direction && d.name === name);
+    return `“${known ? label(known) : name}” ${used ? "is used again, but" : "is not used:"} ${problem}`;
+  }).join("\n");
+}
+
+// Takes a microphone's consent or an output's arming back, and forgets the device. By its name: it can
+// have gone, or come back, since the page showed it.
+export function withdraw(direction, name) {
+  return {"WithdrawDevice": [direction, name]};
 }
 
 export function byThemselvesText(devices) {
@@ -55,14 +73,21 @@ export function byThemselvesText(devices) {
 export function atStart(devices = [], direction, name) {
   const known = devices.find(d => d.direction === direction && d.name === name);
   if (!known || !["InUse", "Missing"].includes(known.state)) return null;
-  if (!known.recognisable) {
-    return {text: "Mixyard asks at every start: it cannot tell this device from another one for certain"};
-  }
+  if (known.unrecognisable) return {text: `Mixyard asks at every start: ${known.unrecognisable}`};
+  // It is switched on only for the device that is there.
+  if (known.state === "Missing" && !known.at_start) return null;
   return {
     on: known.at_start,
     text: direction === "Source"
       ? "Allow at every start: it listens from then on, without asking"
       : "Allow at every start",
-    command: {"SetAllowedAtStart": [direction, name, !known.at_start]},
+    note: known.built_in ? BUILT_IN[direction] : null,
+    command: {"SetAllowedAtStart": [direction, name, known.listing, !known.at_start]},
   };
 }
+
+// The desktop switches between them, and to Mixyard they are one device.
+const BUILT_IN = {
+  Source: "Built-in sound: it listens to whichever is in use, the built-in microphone or one plugged into the jack.",
+  Target: "Built-in sound: without headphones in the jack it plays through the speakers.",
+};

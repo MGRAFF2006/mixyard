@@ -3,7 +3,7 @@
 // coming back, and names those that are in use without a question.
 import {websocket} from "@/app/sockets.js";
 import {store} from "@/app/store.js";
-import {byThemselvesText, key, notice, resume, waitingText} from "@/app/known_devices.js";
+import {byThemselvesText, key, notice, resume, resumeProblems, waitingText, withdraw} from "@/app/known_devices.js";
 
 export default {
   name: "KnownDevices",
@@ -28,7 +28,12 @@ export default {
 
     send(command) {
       this.busy = true;
+      const devices = store.getAudio().known_devices;
       websocket.send_command(command)
+        .then(answer => {
+          const problems = resumeProblems(answer, devices);
+          if (problems) alert(problems);
+        })
         .catch(error => alert(`${error}`))
         .finally(() => this.busy = false);
     },
@@ -38,7 +43,7 @@ export default {
     },
 
     forget({direction, name}) {
-      this.send({"ForgetDevice": [direction, name, null]});
+      this.send(withdraw(direction, name));
     },
 
     putOff(devices) {

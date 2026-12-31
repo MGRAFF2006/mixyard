@@ -15,7 +15,7 @@ import {
 import {websocket} from "@/app/sockets.js";
 import {store} from "@/app/store.js";
 import {choices, notes} from "@/app/media_keys.js";
-import {atStart} from "@/app/known_devices.js";
+import {atStart, withdraw} from "@/app/known_devices.js";
 import ModalOverlay from "@/views/desktop/components/ModalOverlay.vue";
 
 export default {
@@ -91,7 +91,9 @@ export default {
         // Mixyard: by name only, as the daemon does. A description is not an identity.
         let device = undefined;
         if (typeof value.name === "string") {
-          device = devices.find(device => value.name === device.name);
+          // Of two with one name the one in use, so that it can be taken back.
+          const named = devices.filter(device => value.name === device.name);
+          device = named.find(device => device.consented || device.armed) ?? named[0];
         }
 
         let node_id = undefined;
@@ -181,22 +183,28 @@ export default {
       return device.granted ? "Disarm output" : "Arm output (silent until armed)";
     },
 
+    direction() {
+      return is_source(this.type) ? "Source" : "Target";
+    },
+
+    send(command) {
+      websocket.send_command(command).catch(error => alert(`${error}`));
+    },
+
     onGrantClick: function (device) {
+      if (device.granted) {
+        this.send(withdraw(this.direction(), device.name));
+        return;
+      }
       let name = is_source(this.type) ? "SetMicConsent" : "SetOutputArmed";
       let command = {};
       // The daemon refuses a grant when it lists the device anew since (another listing id).
-      command[name] = [device.node_id, device.listing, !device.granted];
-      websocket.send_command(command).catch(err => {
-        alert("Error: " + err);
-      });
+      command[name] = [device.node_id, device.listing, true];
+      this.send(command);
     },
 
     getAtStart: function (device) {
-      return atStart(store.getAudio().known_devices, is_source(this.type) ? "Source" : "Target", device.name);
-    },
-
-    onAtStartClick: function (command) {
-      websocket.send_command(command).catch(error => alert(`${error}`));
+      return atStart(store.getAudio().known_devices, this.direction(), device.name);
     },
 
     menuClick: function (e) {
@@ -204,22 +212,18 @@ export default {
     },
 
     onClick: function (device) {
-      // AttachPhysicalNode(Ulid, u32),
-      // RemovePhysicalNode(Ulid, usize),
-
-      // Ok, work out what we need to do here
       if (this.isConfigDevice(device)) {
-        let command = {
-          "RemovePhysicalNode": [this.getId(), device.config_id]
-        }
-        websocket.send_command(command);
+        // By its name, as its place in the list can have changed since. A few have none.
+        this.send(device.name
+          ? {"DetachDevice": [this.getId(), device.name]}
+          : {"RemovePhysicalNode": [this.getId(), device.config_id]});
         return;
       }
 
       let command = {
         "AttachPhysicalNode": [this.getId(), device.node_id]
       }
-      websocket.send_command(command);
+      this.send(command);
     },
 
     onRenameClick: function () {
@@ -272,7 +276,7 @@ export default {
       let command = {
         "RemoveNode": this.getId()
       }
-      websocket.send_command(command);
+      this.send(command);
     },
 
     onPinClicked(toggle, e) {
@@ -414,13 +418,14 @@ export default {
       </div>
       <template v-if="isConfigDevice(device)">
         <template v-for="choice of [getAtStart(device)]">
-          <div v-if="choice?.command" class="entry grant" @click="onAtStartClick(choice.command)">
+          <div v-if="choice?.command" class="entry grant" @click="send(choice.command)">
             <span class="selected">
               <font-awesome-icon v-if="choice.on" :icon="['fas', 'check']"/>
             </span>
             <span class="title">{{ choice.text }}</span>
           </div>
           <div v-else-if="choice" class="note">{{ choice.text }}</div>
+          <div v-if="choice?.note" class="note">{{ choice.note }}</div>
         </template>
       </template>
     </template>

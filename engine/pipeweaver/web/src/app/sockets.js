@@ -122,6 +122,11 @@ export class Websocket {
   }
 
   #sendRequest(request) {
+    // Mixyard: the browser drops what is sent then without a word, and no answer would ever come.
+    if (!this.is_connected()) {
+      return Promise.reject('The connection to Mixyard was lost');
+    }
+
     let id = this.#command_index++
 
     // Wrap this request with an ID
