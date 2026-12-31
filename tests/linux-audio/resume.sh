@@ -172,7 +172,7 @@ r_player() {
 r_music_stop() { kill "$R_PLAY" 2> /dev/null || true; wait "$R_PLAY" 2> /dev/null || true; }
 
 r_stop() { r_music_stop; daemon_stop "resume-$1"; R_LIVE=0; }
-r_back() { for n in music reel booth; do wait_node "mixyard_$n" > /dev/null || fail "mixyard_$n did not come back"; done; r_music; }
+r_back() { local n; for n in music reel booth; do wait_node "mixyard_$n" > /dev/null || fail "mixyard_$n did not come back"; done; r_music; }
 r_start() { daemon_start apps; R_LIVE=1; r_back; }
 # r_quiet_start: from before the daemon starts until after the headphones are back they never play
 # louder than what they should: Voice at -12 dB, and Music, which plays from the first moment, at
