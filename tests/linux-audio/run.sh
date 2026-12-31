@@ -251,6 +251,10 @@ export MIXYARD_FAULT_INPUT=$INPUT_DIR
 MACHINE_ID=$SESSION_DIR/machine-id
 echo 0123456789abcdef0123456789abcdef > "$MACHINE_ID"
 export MIXYARD_FAULT_MACHINE_ID=$MACHINE_ID
+# And where it reads the serial numbers of USB devices, in place of /sys.
+FAKE_SYSFS=$SESSION_DIR/sysfs
+mkdir -p "$FAKE_SYSFS"
+export MIXYARD_FAULT_SYSFS=$FAKE_SYSFS
 # The daemon's IPC socket (session_start set XDG_RUNTIME_DIR); daemon_stop checks it is gone.
 SOCK=$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket
 fake_hw_start || fail "fake hardware did not start"
