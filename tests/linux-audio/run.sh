@@ -631,7 +631,8 @@ take_tmp_name() {
   fail "could not take $1 from the daemon's saves"
 }
 for n in $(seq 0 99); do take_tmp_name "$PROFILE_FILE.tmp-$DAEMON_PID-$n"; done
-cli node edit Mic remove-physical-node 0
+check "a detach that cannot be saved is reported as such" \
+  fx_refused "could not be saved" "$BIN/mixyard-client" node edit Mic remove-physical-node 0
 sleep 0.5
 check "detaching Mic releases the microphone" pwh_ok mic-detached links --from ci_hw_source --expect-count 0
 ALPHA_SERIAL=$(pw_serial mixyard_alpha)
