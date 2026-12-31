@@ -199,8 +199,11 @@ pub struct DeviceHardware {
     pub sysfs_path: Option<String>,
     pub vendor_id: Option<String>,
     pub product_id: Option<String>,
-    /// As udev makes it: of a USB device without a serial number only its maker and model.
+    /// As udev makes it: of a USB device without a serial number only its maker and model. So having
+    /// one does not tell a USB device from another of its kind; `usb_serial` does.
     pub serial: Option<String>,
+    /// The serial number the USB device itself reports; none if it has none.
+    pub usb_serial: Option<String>,
 }
 
 #[derive(Debug, Copy, Clone, Hash, Eq, PartialEq)]

@@ -222,6 +222,9 @@ impl VolumeManager for PipewireManager {
     }
 
     async fn device_sync_volume(&mut self, id: u32, volume: u8) -> Result<()> {
+        if self.settling_outputs.contains(&id) {
+            return Ok(());
+        }
         if let Some(expected) = self.pending_volume_syncs.get(&id) {
             // Wait until we receive the expected volume, then remove it from the map
             if *expected == volume {
@@ -264,6 +267,9 @@ impl VolumeManager for PipewireManager {
     }
 
     async fn device_sync_mute(&mut self, id: u32, muted: bool) -> Result<()> {
+        if self.settling_outputs.contains(&id) {
+            return Ok(());
+        }
         // Find nodes this is attached to
         let attached: Vec<Ulid> = self
             .physical_target

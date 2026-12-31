@@ -1,7 +1,7 @@
 use crate::registry::device_node::RegistryDeviceNode;
 use crate::registry::port::RegistryPort;
 use crate::store::Store;
-use crate::{DeviceRoute, Direction, MediaClass, PipewireReceiver};
+use crate::{DeviceLevel, DeviceRoute, Direction, MediaClass, PipewireReceiver};
 use anyhow::bail;
 use log::{debug, warn};
 use pipeweaver_shared::DeviceHardware;
@@ -271,6 +271,31 @@ impl Store {
         node.set_volume(volume)
     }
 
+    /// Mixyard: the volume and mute PipeWire last reported for what [`Self::unmanaged_node_set_volume`]
+    /// and [`Self::unmanaged_node_set_mute`] change. A route's are reported whenever they change; a
+    /// node's own only when asked for, so this asks for the next time.
+    pub fn unmanaged_node_level(&self, id: u32) -> anyhow::Result<DeviceLevel> {
+        let Some(node) = self.unmanaged_device_nodes.get(&id) else {
+            bail!("the device has gone")
+        };
+        let parent = (node.parent_id).and_then(|id| self.unmanaged_devices.get(&id));
+        if let Some(parent) = parent
+            && let Some(port) = node.profile_port()
+            && let Some(active) = parent.active_routes.get(&port)
+        {
+            let route = DeviceRoute {
+                device: port,
+                index: active.index,
+            };
+            return Ok(DeviceLevel {
+                volume: route_value(route, parent.route_volumes.get(&port)),
+                muted: route_value(route, parent.route_mutes.get(&port)),
+            });
+        }
+        node.ask_level();
+        Ok(node.level)
+    }
+
     pub fn unmanaged_node_set_mute(&mut self, id: u32, muted: bool) -> anyhow::Result<()> {
         if self.send_node_mute(id, muted)? {
             return Ok(());
@@ -344,7 +369,7 @@ impl Store {
             device,
             index: active.index,
         };
-        Ok((route, route_mute(route, parent.route_mutes.get(&device))))
+        Ok((route, route_value(route, parent.route_mutes.get(&device))))
     }
 
     /// Mixyard: mute the device node unless PipeWire last reported its
@@ -404,13 +429,13 @@ impl Store {
     }
 }
 
-/// Mixyard: PipeWire's last mute report for `route`, if the report (a route
-/// index and its mute, per route device) is for that route and not for
+/// Mixyard: PipeWire's last report of `route`'s mute or volume, if the report (a route
+/// index and the value, per route device) is for that route and not for
 /// another input on the same route device.
-fn route_mute(route: DeviceRoute, reported: Option<&(u32, bool)>) -> Option<bool> {
+fn route_value<T: Copy>(route: DeviceRoute, reported: Option<&(u32, T)>) -> Option<T> {
     reported
         .filter(|(index, _)| *index == route.index)
-        .map(|&(_, muted)| muted)
+        .map(|&(_, value)| value)
 }
 
 /// Mixyard: whether a device's last muted report is its own state rather than
@@ -441,7 +466,20 @@ mod tests {
         for id in [40, 41] {
             assert!(store.unmanaged_node_set_mute(id, true).is_err());
             assert!(store.unmanaged_node_set_volume(id, 40).is_err());
+            // Nor is a level known that nobody reported.
+            let level = store.unmanaged_node_level(id).unwrap();
+            assert_eq!(level, DeviceLevel::default());
         }
+
+        // Once the card plays through a route, that one's level counts.
+        store.unmanaged_device_set_active_route(9, 1, 4, 2);
+        store.unmanaged_device_node_volume_changed(9, 1, 5, 90);
+        assert_eq!(store.unmanaged_node_level(41).unwrap().volume, None);
+        store.unmanaged_device_node_volume_changed(9, 1, 4, 40);
+        store.unmanaged_device_node_mute_changed(9, 1, 4, true);
+        let level = store.unmanaged_node_level(41).unwrap();
+        assert_eq!((level.volume, level.muted), (Some(40), Some(true)));
+        assert!(store.unmanaged_node_level(42).is_err());
     }
 
     #[test]
@@ -459,10 +497,10 @@ mod tests {
             device: 1,
             index: 4,
         };
-        assert_eq!(route_mute(route, None), None);
-        assert_eq!(route_mute(route, Some(&(4, true))), Some(true));
-        assert_eq!(route_mute(route, Some(&(4, false))), Some(false));
+        assert_eq!(route_value::<bool>(route, None), None);
+        assert_eq!(route_value::<bool>(route, Some(&(4, true))), Some(true));
+        assert_eq!(route_value::<bool>(route, Some(&(4, false))), Some(false));
         // A headset route on the same route device: its mute is not this one's.
-        assert_eq!(route_mute(route, Some(&(5, false))), None);
+        assert_eq!(route_value::<bool>(route, Some(&(5, false))), None);
     }
 }

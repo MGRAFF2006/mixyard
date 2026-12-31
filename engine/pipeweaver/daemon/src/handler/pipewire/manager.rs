@@ -4,14 +4,16 @@ use crate::handler::pipewire::components::application::{
 use crate::handler::pipewire::components::audio_filters::pwv::effects::EffectHandle;
 use crate::handler::pipewire::components::defaults::DefaultHandlers;
 use crate::handler::pipewire::components::filters::FilterManagement;
-use crate::handler::pipewire::components::known::KnownManagement;
+use crate::handler::pipewire::components::known::{KnownManagement, Return};
 use crate::handler::pipewire::components::links::LinkManagement;
 use crate::handler::pipewire::components::load_profile::LoadProfile;
 use crate::handler::pipewire::components::matrix::{MatrixManagement, MatrixState};
 use crate::handler::pipewire::components::mute::MuteManager;
 pub(crate) use crate::handler::pipewire::components::mute::OwnedDeviceMutes;
 use crate::handler::pipewire::components::physical::PhysicalDevices;
-use crate::handler::pipewire::components::session::{Grants, SessionGrants, device_cuts_through};
+use crate::handler::pipewire::components::session::{
+    Grant, Grants, SessionGrants, device_cuts_through,
+};
 use crate::handler::pipewire::components::volume::{OwnLevels, VolumeManager};
 use crate::handler::pipewire::ipc::IPCHandler;
 use crate::handler::pipewire::revision::Revision;
@@ -93,7 +95,7 @@ macro_rules! guard {
 
 pub(crate) struct PipewireManager {
     command_receiver: mpsc::Receiver<ManagerMessage>,
-    worker_sender: Sender<WorkerMessage>,
+    pub(crate) worker_sender: Sender<WorkerMessage>,
     ready_sender: Option<oneshot::Sender<()>>,
 
     pub(crate) pipewire: Option<PipewireRunner>,
@@ -160,9 +162,12 @@ pub(crate) struct PipewireManager {
 
     /// Mixyard: microphone consent and output arming for this engine session (session.rs).
     pub(crate) grants: Grants,
-    /// Mixyard: the appearances of devices (by serial) that were to come back by themselves
-    /// (known.rs) and were tried.
-    pub(crate) returned_devices: HashSet<(DeviceType, u32)>,
+    /// Mixyard: the devices (by serial) that were to come back by themselves (known.rs) and were
+    /// tried.
+    pub(crate) returned_devices: HashMap<(DeviceType, u32), Return>,
+    /// Mixyard: outputs whose reports from before they were at their strip's level are still on
+    /// their way (level.rs).
+    pub(crate) settling_outputs: HashSet<u32>,
     /// Mixyard: the foreign links the PipeWire thread last reported (`foreign.rs` there).
     pub(crate) foreign_links: ForeignLinkReport,
     /// How often another program changed the level of a target that keeps its own.
@@ -221,7 +226,8 @@ impl PipewireManager {
             application_target_ignore: Default::default(),
 
             grants: Grants::default(),
-            returned_devices: HashSet::default(),
+            returned_devices: HashMap::default(),
+            settling_outputs: HashSet::default(),
             foreign_links: ForeignLinkReport::default(),
             level_attempts: Default::default(),
             own_levels: Default::default(),
@@ -743,19 +749,19 @@ impl PipewireManager {
                             // An echo still expected from this device would swallow the
                             // first volume change of the next device with its id.
                             self.pending_volume_syncs.remove(&id);
+                            self.settling_outputs.remove(&id);
                             // Mixyard: PipeWire also reports a device whose ports changed as
                             // removed, while its node and links stay. Unlink it as a revoke or
                             // disarm would, before its grants go.
                             if self.capture_allowed(id) {
-                                let _ = guard!(&mut exit_rx, self.set_mic_consent(id, Ulid::nil(), false), pipewire_exited);
+                                let _ = guard!(&mut exit_rx, self.grant_take(id, Grant::Capture), pipewire_exited);
                             }
                             if self.playback_allowed(id) {
-                                let _ = guard!(&mut exit_rx, self.set_output_armed(id, Ulid::nil(), false), pipewire_exited);
+                                let _ = guard!(&mut exit_rx, self.grant_take(id, Grant::Playback), pipewire_exited);
                             }
                             if let Some(node) = self.device_nodes.remove(&id) {
                                 // Mixyard: consent and arming end with this appearance of the device.
                                 self.grants.forget(node.serial);
-                                self.returned_devices.retain(|(_, serial)| *serial != node.serial);
                                 match node.node_class {
                                     MediaClass::Source => {
                                         let _ = guard!(&mut exit_rx, self.source_device_removed(id), pipewire_exited);
@@ -779,6 +785,9 @@ impl PipewireManager {
                                 // It may have shared its name with one that waited.
                                 guard!(&mut exit_rx, self.known_come_back(), pipewire_exited);
                             }
+                        }
+                        PipewireReceiver::DeviceMarked(id) => {
+                            self.settling_outputs.remove(&id);
                         }
                         PipewireReceiver::DeviceUsable(id, usable) => {
                             // TODO: I shouldn't need to call this anymore

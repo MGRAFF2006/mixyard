@@ -103,7 +103,31 @@ pub struct KnownReport {
     /// `in-use`, `waiting`, `unsure`, `different`, `missing`, `ambiguous` or `unusable`.
     pub state: &'static str,
     pub at_start: bool,
+    /// Why Mixyard asks for it at every start; null if it need not.
+    pub asks_because: Option<String>,
+    /// Why it did not come back by itself; null if it was not to, or did.
+    pub problem: Option<String>,
     pub message: &'static str,
+}
+
+pub fn kind(direction: DeviceType) -> &'static str {
+    match direction {
+        DeviceType::Source => "microphone",
+        DeviceType::Target => "output",
+    }
+}
+
+/// What a yes to every start for this device means beyond its name.
+pub fn built_in_note(known: &KnownDeviceStatus) -> Option<&'static str> {
+    known.built_in.then_some(match known.direction {
+        DeviceType::Source => {
+            "Built-in sound: it listens to whichever is in use, the built-in microphone or one \
+             plugged into the jack"
+        }
+        DeviceType::Target => {
+            "Built-in sound: without headphones in the jack it plays through the speakers"
+        }
+    })
 }
 
 pub fn known_report(known: &KnownDeviceStatus, status: &DaemonStatus) -> KnownReport {
@@ -135,16 +159,15 @@ pub fn known_report(known: &KnownDeviceStatus, status: &DaemonStatus) -> KnownRe
     KnownReport {
         device: known.name.clone(),
         description: known.description.clone(),
-        kind: match known.direction {
-            DeviceType::Source => "microphone",
-            DeviceType::Target => "output",
-        },
+        kind: kind(known.direction),
         strips: (strips(status).into_iter())
             .filter(|strip| known.strips.contains(&strip.id))
             .map(|strip| strip.name)
             .collect(),
         state,
         at_start: known.at_start,
+        asks_because: known.unrecognisable.clone(),
+        problem: known.problem.clone(),
         message,
     }
 }
@@ -250,7 +273,10 @@ pub fn report(desired: Option<&Desired>, status: &DaemonStatus) -> Report {
             NodeType::PhysicalSource => DeviceType::Source,
             _ => DeviceType::Target,
         };
-        (audio.known_devices.iter()).find(|known| known.direction == side && known.name == name)
+        (audio.known_devices.iter())
+            // What is known is about another device then.
+            .filter(|known| known.state != KnownDeviceState::Different)
+            .find(|known| known.direction == side && known.name == name)
     };
     let wanted_device = |strip: &str| -> Option<&str> {
         let d = desired?;
@@ -659,7 +685,9 @@ mod tests {
             state,
             listing: None,
             at_start,
-            recognisable: true,
+            unrecognisable: None,
+            built_in: false,
+            problem: None,
             by_itself: state == KnownDeviceState::InUse,
         }
     }

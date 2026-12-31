@@ -2,6 +2,7 @@ use crate::handler::pipewire::components::application::ApplicationManagement;
 use crate::handler::pipewire::components::defaults::DefaultHandlers;
 use crate::handler::pipewire::components::filters::FilterManagement;
 use crate::handler::pipewire::components::known::KnownManagement;
+use crate::handler::pipewire::components::level::By;
 use crate::handler::pipewire::components::load_profile::LoadProfile;
 use crate::handler::pipewire::components::matrix::MatrixManagement;
 use crate::handler::pipewire::components::mute::MuteManager;
@@ -14,7 +15,7 @@ use crate::handler::pipewire::manager::PipewireManager;
 use anyhow::{Error, anyhow, bail};
 use log::warn;
 use pipeweaver_ipc::commands::{APICommand, PWCommandResponse};
-use pipeweaver_shared::DeviceType::{self, Source, Target};
+use pipeweaver_shared::DeviceType::{Source, Target};
 use pipeweaver_shared::MuteState::{Muted, Unmuted};
 use ulid::Ulid;
 
@@ -73,9 +74,8 @@ fn profile_err(e: String) -> Error {
 
 trait IPCHandlerLocal {
     async fn handle_command_inner(&mut self, command: Cmd) -> Result<Resp, Error>;
-    /// A device the user revokes or disarms does not come back by itself either, also if taking it
-    /// away reports an error.
-    fn device_forbid(&mut self, direction: DeviceType, node_id: u32, allowed: bool);
+    /// Takes a strip's device at this place away, and forgets it there.
+    async fn detach_device(&mut self, strip: Ulid, index: usize) -> Result<(), Error>;
     /// The target is on this mix and linked to it: there is nothing to switch.
     fn plays(&self, target: Ulid, mix: Ulid) -> bool;
     async fn set_target_mix(&mut self, target: Ulid, mix: Ulid) -> Result<(), Error>;
@@ -83,11 +83,16 @@ trait IPCHandlerLocal {
 }
 
 impl IPCHandlerLocal for PipewireManager {
-    fn device_forbid(&mut self, direction: DeviceType, node_id: u32, allowed: bool) {
-        let name = (self.device_nodes.get(&node_id)).and_then(|node| node.name.clone());
-        if let Some(name) = name.filter(|_| !allowed) {
-            self.profile.device_refused(direction, &name);
+    async fn detach_device(&mut self, strip: Ulid, index: usize) -> Result<(), Error> {
+        let direction = self.device_direction(strip);
+        let name = self.profile.attached_names(strip).into_iter().nth(index);
+        let removed = self.remove_device_from_node(strip, index).await;
+        if let Some(Some(name)) = name
+            && !self.profile.strip_lists(strip, direction, &name)
+        {
+            self.profile.device_detached(direction, &name, strip);
         }
+        removed
     }
 
     fn plays(&self, target: Ulid, mix: Ulid) -> bool {
@@ -270,41 +275,60 @@ impl IPCHandlerLocal for PipewireManager {
                 .map(|_| Resp::Ok),
 
             Cmd::AttachPhysicalNode(id, node_id) => {
-                self.add_device_to_node(id, node_id).await?;
+                self.add_device_to_node(id, node_id, By::User).await?;
                 self.known_used(self.device_direction(id), node_id);
                 Ok(Resp::Ok)
             }
 
-            Cmd::SetMicConsent(node_id, listing, granted) => {
-                self.device_forbid(Source, node_id, granted);
-                self.set_mic_consent(node_id, listing, granted).await?;
+            Cmd::SetMicConsent(node_id, listing, true) => {
+                self.mic_consent(node_id, listing).await?;
                 self.known_used(Source, node_id);
                 Ok(Resp::Ok)
             }
-            Cmd::SetOutputArmed(node_id, listing, armed) => {
-                self.device_forbid(Target, node_id, armed);
-                self.set_output_armed(node_id, listing, armed).await?;
+            Cmd::SetOutputArmed(node_id, listing, true) => {
+                self.output_arm(node_id, listing, By::User).await?;
                 self.known_used(Target, node_id);
                 Ok(Resp::Ok)
             }
-            Cmd::ResumeDevices(devices) => self.known_resume(devices).await.map(|_| Resp::Ok),
-            Cmd::SetAllowedAtStart(direction, name, on) => self
-                .known_set_at_start(direction, &name, on)
+            Cmd::SetMicConsent(node_id, listing, false) => self
+                .known_withdraw_listed(Source, node_id, listing)
+                .await
+                .map(|_| Resp::Ok),
+            Cmd::SetOutputArmed(node_id, listing, false) => self
+                .known_withdraw_listed(Target, node_id, listing)
+                .await
+                .map(|_| Resp::Ok),
+            Cmd::WithdrawDevice(direction, name) => self
+                .known_withdraw(direction, &name)
+                .await
+                .map(|_| Resp::Ok),
+            Cmd::ResumeDevices(devices) => Ok(Resp::Resumed(self.known_resume(devices).await)),
+            Cmd::SetAllowedAtStart(direction, name, listing, on) => self
+                .known_set_at_start(direction, &name, listing, on)
                 .map(|_| Resp::Ok),
             Cmd::ForgetDevice(direction, name, strip) => {
-                (self.known_forget(direction, &name, strip)).map(|_| Resp::Ok)
+                self.profile.device_detached(direction, &name, strip);
+                Ok(Resp::Ok)
             }
 
             Cmd::RemovePhysicalNode(id, index) => {
-                let direction = self.device_direction(id);
-                let name = self.profile.attached_name(id, index);
-                let removed = self.remove_device_from_node(id, index).await;
-                if let Some(name) = name
-                    && !self.profile.strip_lists(id, direction, &name)
-                {
-                    self.profile.device_detached(direction, &name, id);
+                self.detach_device(id, index).await.map(|_| Resp::Ok)
+            }
+            Cmd::DetachDevice(id, name) => {
+                if self.get_node_type(id).is_none() {
+                    bail!("There is no such channel any more");
                 }
-                removed.map(|_| Resp::Ok)
+                // One that is not in the list any more must not come back to it either.
+                self.profile
+                    .device_detached(self.device_direction(id), &name, id);
+                let named = Some(name);
+                let mut result = Ok(());
+                while let Some(index) =
+                    (self.profile.attached_names(id).iter()).position(|name| *name == named)
+                {
+                    result = result.and(self.detach_device(id, index).await);
+                }
+                result.map(|_| Resp::Ok)
             }
 
             Cmd::SetApplicationRoute(definition, target_id) => self

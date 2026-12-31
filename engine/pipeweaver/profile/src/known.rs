@@ -6,6 +6,10 @@
 //! there) offers these devices again, and takes one without asking only if the user wants that
 //! ([`KnownDevice::at_start`]) and it is for certain the same one ([`Likeness::Same`]).
 //!
+//! A USB device is told from another of its kind only by the serial number in its hardware, and many
+//! have none. An output without one still comes back at the same port; a microphone does not, as
+//! listening to the wrong one cannot be taken back ([`KnownDevices::why_unsure`]).
+//!
 //! What the user does, and what it means here:
 //!
 //! - allows a microphone or arms an output that a strip lists: it is known from then on. An output
@@ -60,7 +64,11 @@ pub enum HardwareIdentity {
         place: String,
         vendor: Option<String>,
         product: Option<String>,
+        /// udev's, which can be there without `usb_serial`.
         serial: Option<String>,
+        /// The one in the hardware.
+        #[serde(default)]
+        usb_serial: Option<String>,
     },
 }
 
@@ -68,7 +76,8 @@ pub enum HardwareIdentity {
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Likeness {
     Same,
-    /// It may be: at another USB port (or a second one of its kind), or without an identity.
+    /// It may be: at another USB port (or a second one of its kind), without an identity, or a USB
+    /// microphone without a serial number.
     Unsure,
     /// It is other hardware.
     Different,
@@ -93,7 +102,12 @@ impl HardwareIdentity {
             vendor: hardware.vendor_id.clone(),
             product: hardware.product_id.clone(),
             serial: hardware.serial.clone(),
+            usb_serial: hardware.usb_serial.clone().filter(|_| usb),
         })
+    }
+
+    fn is_usb(&self) -> bool {
+        matches!(self, Self::Wired { place, .. } if place.split('/').any(|part| part == "usb"))
     }
 }
 
@@ -127,27 +141,60 @@ impl KnownDevice {
         self.direction == direction && self.name == name
     }
 
+    /// The computer's own sound card: its microphone or speakers and its jack can be one device,
+    /// between which the desktop switches. (Not a screen's speakers, which have no jack.)
+    pub fn is_built_in(&self) -> bool {
+        matches!(&self.identity, Some(identity @ HardwareIdentity::Wired { .. }) if !identity.is_usb())
+            && !self.name.to_ascii_lowercase().contains("hdmi")
+    }
+
+    /// Why it cannot be told from every other device; none if it can.
+    fn why_unsure(&self) -> Option<&'static str> {
+        match &self.identity {
+            None => Some(
+                "it says nothing that sets it apart, so it cannot be told from another of its kind",
+            ),
+            Some(HardwareIdentity::Wired {
+                usb_serial: None, ..
+            }) if self.direction == DeviceType::Source
+                && self.identity.as_ref().is_some_and(HardwareIdentity::is_usb) =>
+            {
+                Some("it has no serial number, so it cannot be told from another of its kind")
+            }
+            _ => None,
+        }
+    }
+
     /// Whether a device of its name with this identity is the known one.
     pub fn likeness(&self, now: Option<&HardwareIdentity>) -> Likeness {
         use HardwareIdentity::*;
         let differ = |a: &Option<String>, b: &Option<String>| a.is_some() && b.is_some() && a != b;
         match (self.identity.as_ref(), now) {
-            (Some(known), Some(now)) if known == now => Likeness::Same,
+            (Some(known), Some(now)) if known == now => match self.why_unsure() {
+                None => Likeness::Same,
+                Some(_) => Likeness::Unsure,
+            },
             (Some(Bluetooth(_)), Some(_)) | (Some(_), Some(Bluetooth(_))) => Likeness::Different,
             (
                 Some(Wired {
                     vendor,
                     product,
                     serial,
+                    usb_serial,
                     ..
                 }),
                 Some(Wired {
                     vendor: v,
                     product: p,
                     serial: s,
+                    usb_serial: u,
                     ..
                 }),
-            ) if differ(vendor, v) || differ(product, p) || differ(serial, s) => {
+            ) if differ(vendor, v)
+                || differ(product, p)
+                || differ(serial, s)
+                || differ(usb_serial, u) =>
+            {
                 Likeness::Different
             }
             _ => Likeness::Unsure,
@@ -160,24 +207,49 @@ impl KnownDevices {
         self.list.iter().find(|known| known.is(direction, name))
     }
 
+    /// Why this one cannot come back without asking, in the user's words; none if it can.
+    pub fn why_unsure(&self, known: &KnownDevice) -> Option<&'static str> {
+        match self.machine {
+            None => {
+                Some("this computer has no id of its own, so it could be another computer's device")
+            }
+            Some(_) => known.why_unsure(),
+        }
+    }
+
     /// Those that come back without asking.
     pub fn by_themselves(&self) -> impl Iterator<Item = &KnownDevice> {
-        let certain = self.machine.is_some();
-        (self.list.iter()).filter(move |known| certain && known.allowed && known.at_start)
+        (self.list.iter())
+            .filter(|known| known.allowed && known.at_start && self.why_unsure(known).is_none())
     }
 }
 
 impl Profile {
     /// Called when the daemon starts. `machine` is the mark of this computer: what was allowed on
-    /// another one is forgotten.
-    pub fn start_known_devices(&mut self, machine: Option<String>) {
+    /// another one is forgotten. So is every device the file lists twice: which entry holds what the
+    /// user last said is not known. Says which.
+    pub fn start_known_devices(&mut self, machine: Option<String>) -> Vec<String> {
         if self.known_devices.machine != machine {
             self.known_devices = KnownDevices {
                 machine,
                 list: vec![],
             };
         }
+        let mut twice: Vec<(DeviceType, String)> = vec![];
+        let list = &self.known_devices.list;
+        for (index, known) in list.iter().enumerate() {
+            let key = (known.direction, known.name.clone());
+            if !twice.contains(&key) && list[..index].iter().any(|k| k.is(key.0, &key.1)) {
+                twice.push(key);
+            }
+        }
+        for (direction, name) in &twice {
+            self.device_forgotten(*direction, name);
+        }
         self.known_strips_gone();
+        (twice.iter())
+            .map(|(_, name)| format!("{name:?} was listed twice as a device you allowed, so it was forgotten: attach and allow it again"))
+            .collect()
     }
 
     /// The strips of this direction with the names of their devices.
@@ -204,12 +276,14 @@ impl Profile {
         })
     }
 
-    /// The name of a strip's device by its place in the strip's list.
-    pub fn attached_name(&self, strip: Ulid, index: usize) -> Option<String> {
+    /// The names of a strip's devices, in its order.
+    pub fn attached_names(&self, strip: Ulid) -> Vec<Option<String>> {
         let mut strips = (self.strips_with_devices(DeviceType::Source))
             .chain(self.strips_with_devices(DeviceType::Target));
-        let (_, devices) = strips.find(|(id, _)| *id == strip)?;
-        devices.get(index)?.name.clone()
+        let devices = strips.find(|(id, _)| *id == strip);
+        devices.map_or(vec![], |(_, devices)| {
+            devices.iter().map(|device| device.name.clone()).collect()
+        })
     }
 
     /// The user allowed this device, or attached one that is allowed.
@@ -302,7 +376,9 @@ mod tests {
             )),
             vendor_id: Some("0x0d8c".into()),
             product_id: Some(product.into()),
-            serial: serial.map(Into::into),
+            // As udev makes it: always there.
+            serial: Some(format!("C-Media_USB_Audio_{}", serial.unwrap_or_default())),
+            usb_serial: serial.map(Into::into),
             ..DeviceHardware::default()
         }
     }
@@ -322,8 +398,12 @@ mod tests {
     }
 
     fn compare(known: &DeviceHardware, now: &DeviceHardware) -> Likeness {
+        compare_as(Target, known, now)
+    }
+
+    fn compare_as(direction: DeviceType, known: &DeviceHardware, now: &DeviceHardware) -> Likeness {
         let known = KnownDevice {
-            direction: Target,
+            direction,
             name: HEADSET.into(),
             description: None,
             identity: HardwareIdentity::of(known),
@@ -348,7 +428,8 @@ mod tests {
         assert_eq!(compare(&known, &other_serial), Likeness::Different);
         let other_model = usb(1, "4", 1, "0x0099", None);
         assert_eq!(compare(&known, &other_model), Likeness::Different);
-        let no_serial = usb(1, "4", 1, "0x0014", None);
+        let mut no_serial = known.clone();
+        no_serial.usb_serial = None;
         assert_eq!(compare(&known, &no_serial), Likeness::Unsure);
         assert_eq!(
             compare(&known, &bluetooth("80:C3:BA:00:00:01")),
@@ -357,11 +438,50 @@ mod tests {
     }
 
     #[test]
-    fn a_twin_without_a_serial_number_is_told_by_its_port() {
+    fn without_a_serial_number_an_output_is_told_by_its_port_and_a_microphone_never() {
         let known = usb(1, "4", 1, "0x0014", None);
-        assert_eq!(compare(&known, &known.clone()), Likeness::Same);
+        assert!(known.serial.is_some(), "udev's own is no serial number");
         let twin = usb(1, "5", 2, "0x0014", None);
+        assert_eq!(compare(&known, &known.clone()), Likeness::Same);
         assert_eq!(compare(&known, &twin), Likeness::Unsure);
+        // A twin of the microphone in its port looks exactly like it.
+        assert_eq!(compare_as(Source, &known, &known.clone()), Likeness::Unsure);
+        assert_eq!(compare_as(Source, &known, &twin), Likeness::Unsure);
+        let numbered = usb(1, "4", 1, "0x0014", Some("A1"));
+        assert_eq!(
+            compare_as(Source, &numbered, &numbered.clone()),
+            Likeness::Same
+        );
+    }
+
+    #[test]
+    fn a_microphone_without_a_serial_number_never_comes_back_by_itself() {
+        let (mut profile, ..) = profile();
+        let nameless = HardwareIdentity::of(&usb(1, "5", 1, "0x0014", None));
+        profile.device_used(Source, MIC, None, nameless.clone());
+        // Even if the file says so.
+        at_start(&mut profile, MIC, true);
+        assert!(by_themselves(&profile).is_empty());
+        let known = &profile.known_devices;
+        let why = known.why_unsure(known.get(Source, MIC).unwrap()).unwrap();
+        assert!(why.contains("no serial number"), "{why}");
+        profile.device_used(Target, HEADSET, None, nameless);
+        assert_eq!(by_themselves(&profile), [HEADSET]);
+    }
+
+    #[test]
+    fn a_device_the_file_lists_twice_is_forgotten() {
+        let (mut profile, ..) = profile();
+        profile.device_used(Source, MIC, None, identity("5"));
+        profile.device_used(Target, HEADSET, None, identity("4"));
+        let mut other = profile.known_devices.get(Target, HEADSET).unwrap().clone();
+        other.at_start = false;
+        profile.known_devices.list.extend([other.clone(), other]);
+        let notes = profile.start_known_devices(Some("here".into()));
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains(HEADSET));
+        assert!(profile.known_devices.get(Target, HEADSET).is_none());
+        assert!(profile.known_devices.get(Source, MIC).is_some());
     }
 
     #[test]
@@ -393,6 +513,22 @@ mod tests {
         assert_eq!(compare(&known, &renumbered), Likeness::Same);
         let elsewhere = onboard("/devices/pci0000:00/0000:03:00.1/sound/card0");
         assert_eq!(compare(&known, &elsewhere), Likeness::Unsure);
+
+        // Its microphone too: with it the user allows whatever is in the jack.
+        assert_eq!(compare_as(Source, &known, &renumbered), Likeness::Same);
+        let device = |name: &str, hardware: &DeviceHardware| KnownDevice {
+            direction: Source,
+            name: name.into(),
+            description: None,
+            identity: HardwareIdentity::of(hardware),
+            strips: vec![],
+            allowed: true,
+            at_start: true,
+        };
+        assert!(device("alsa_input.pci-0000_00_1f.3.analog-stereo", &known).is_built_in());
+        assert!(!device("alsa_output.pci-0000_00_1f.3.hdmi-stereo", &known).is_built_in());
+        assert!(!device(MIC, &usb(1, "4", 1, "0x0014", None)).is_built_in());
+        assert!(!device(MIC, &bluetooth("80:C3:BA:00:00:01")).is_built_in());
     }
 
     #[test]
@@ -440,7 +576,7 @@ mod tests {
     }
 
     fn identity(port: &str) -> Option<HardwareIdentity> {
-        HardwareIdentity::of(&usb(1, port, 1, "0x0014", None))
+        HardwareIdentity::of(&usb(1, port, 1, "0x0014", Some("A1")))
     }
 
     fn by_themselves(profile: &Profile) -> Vec<&str> {

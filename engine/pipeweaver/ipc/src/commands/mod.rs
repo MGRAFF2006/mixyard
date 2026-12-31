@@ -118,22 +118,29 @@ pub enum APICommand {
     AttachPhysicalNode(Ulid, u32),
 
     RemovePhysicalNode(Ulid, usize),
+    /// Mixyard: detach the device of this name from a strip, wherever it is in the strip's list now.
+    DetachDevice(Ulid, String),
 
     /// Mixyard: microphone consent for a real input, for this engine session.
     /// Node id, then the `id` its status shows for this listing of the device, then granted.
     /// Granting fails when the daemon lists the node under another id now (the device changed,
-    /// or PipeWire restarted and another device has its node id). Revoking does not check: it
-    /// unlinks whichever device the node id names now.
+    /// or PipeWire restarted and another device has its node id). To revoke use `WithdrawDevice`:
+    /// here a node id that names another device by now is an error, after that one was silenced.
     SetMicConsent(u32, Ulid, bool),
     /// Mixyard: arm or disarm a real output, like `SetMicConsent`.
     SetOutputArmed(u32, Ulid, bool),
+    /// Mixyard: revoke or disarm every device of this direction and name, and forget it, whether it
+    /// is connected or not.
+    WithdrawDevice(DeviceType, String),
     /// Mixyard: attach and allow these known devices again, and change nothing else. Each by its
-    /// direction, its name, and the `listing` that `known_devices` showed for it.
+    /// direction, its name, and the `listing` that `known_devices` showed for it. Answered by
+    /// `Resumed`: one that fails does not keep the others from it.
     ResumeDevices(Vec<(DeviceType, String, Ulid)>),
-    /// Mixyard: whether a known device is attached and allowed without asking at every start.
-    SetAllowedAtStart(DeviceType, String, bool),
-    /// Mixyard: forget a known device that is not in use: for one strip, or altogether.
-    ForgetDevice(DeviceType, String, Option<Ulid>),
+    /// Mixyard: whether a known device is attached and allowed without asking at every start. Switched
+    /// on only for the device in use under this `listing` of `known_devices`.
+    SetAllowedAtStart(DeviceType, String, Option<Ulid>, bool),
+    /// Mixyard: a known device does not come back to this strip.
+    ForgetDevice(DeviceType, String, Ulid),
 
     // Used for Application Routing
     SetApplicationRoute(AppDefinition, Ulid),
@@ -187,7 +194,19 @@ pub enum PWCommandResponse {
     Ok,
     Id(Ulid),
     EffectLevels(EffectLevels),
+    /// Mixyard: what became of each device of `ResumeDevices`.
+    Resumed(Vec<ResumedDevice>),
     Err(String),
+}
+
+/// Mixyard: a device of `ResumeDevices`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResumedDevice {
+    pub direction: DeviceType,
+    pub name: String,
+    pub used: bool,
+    /// Why it is not used, or what is missing although it is, such as one of its strips.
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -312,8 +331,12 @@ pub struct KnownDeviceStatus {
     pub listing: Option<Ulid>,
     /// It is attached and allowed without asking at every start.
     pub at_start: bool,
-    /// Mixyard can tell it from every other device, so `at_start` is possible.
-    pub recognisable: bool,
+    /// Why Mixyard cannot tell it from every other device, so that `at_start` is not possible.
+    pub unrecognisable: Option<String>,
+    /// The computer's own sound card, whose jack can belong to the same device.
+    pub built_in: bool,
+    /// Why it did not come back by itself this time, or not to every strip.
+    pub problem: Option<String>,
     /// It is in use because of `at_start`: nobody allowed it since the audio engine started.
     pub by_itself: bool,
 }

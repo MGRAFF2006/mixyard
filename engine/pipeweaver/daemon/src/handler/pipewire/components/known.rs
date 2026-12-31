@@ -10,18 +10,34 @@
 //! Only commands change what is known. A grant the engine withdraws by itself (a link that failed,
 //! a device that was unplugged) leaves it as it is.
 
+use crate::handler::pipewire::components::level::By;
 use crate::handler::pipewire::components::matrix::MatrixManagement;
 use crate::handler::pipewire::components::node::NodeManagement;
 use crate::handler::pipewire::components::physical::PhysicalDevices;
 use crate::handler::pipewire::components::session::{Grant, SessionGrants};
 use crate::handler::pipewire::manager::PipewireManager;
+use crate::handler::primary_worker::WorkerMessage;
 use anyhow::{Result, anyhow, bail};
 use log::{info, warn};
-use pipeweaver_ipc::commands::{KnownDeviceState, KnownDeviceStatus};
+use pipeweaver_ipc::commands::{KnownDeviceState, KnownDeviceStatus, ResumedDevice};
 use pipeweaver_pipewire::DeviceNode;
 use pipeweaver_profile::{HardwareIdentity, KnownDevice, Likeness};
 use pipeweaver_shared::{DeviceType, NodeType};
 use ulid::Ulid;
+
+/// How often a device comes back by itself while PipeWire keeps it: one that changes its ports each
+/// time Mixyard uses it would otherwise go on for ever.
+const MAX_RETURNS: u32 = 3;
+
+/// A device that was to come back by itself.
+#[derive(Debug, Default)]
+pub(crate) struct Return {
+    /// Its listing at the last try. Each appearance is tried once.
+    listing: Option<Ulid>,
+    tries: u32,
+    /// What went wrong with it.
+    problem: Option<String>,
+}
 
 /// What the user has to allow for a device of this direction.
 fn grant(direction: DeviceType) -> Grant {
@@ -36,14 +52,28 @@ pub(crate) trait KnownManagement {
     /// device is tried once: one that PipeWire refuses waits for the user.
     async fn known_come_back(&mut self);
     /// The user wants these devices back, each as it was listed when they said so.
-    async fn known_resume(&mut self, devices: Vec<(DeviceType, String, Ulid)>) -> Result<()>;
-    fn known_set_at_start(&mut self, direction: DeviceType, name: &str, on: bool) -> Result<()>;
-    /// Forgets a device that is not in use, for one strip or altogether.
-    fn known_forget(
+    async fn known_resume(
+        &mut self,
+        devices: Vec<(DeviceType, String, Ulid)>,
+    ) -> Vec<ResumedDevice>;
+    /// Switched on only for the device in use under this listing.
+    fn known_set_at_start(
         &mut self,
         direction: DeviceType,
         name: &str,
-        strip: Option<Ulid>,
+        listing: Option<Ulid>,
+        on: bool,
+    ) -> Result<()>;
+    /// The user revokes or disarms every device of this name, and it is forgotten, whether it is
+    /// connected or not. Without the listing: whichever of the name was meant, none is used after it.
+    async fn known_withdraw(&mut self, direction: DeviceType, name: &str) -> Result<()>;
+    /// The same by the listing the user saw. If the node id names another device by now, that one is
+    /// silenced (it may be meant), and it is an error.
+    async fn known_withdraw_listed(
+        &mut self,
+        direction: DeviceType,
+        node_id: u32,
+        listing: Ulid,
     ) -> Result<()>;
     /// The user allowed the device, or attached it: if it is allowed, it is known from now on.
     fn known_used(&mut self, direction: DeviceType, node_id: u32);
@@ -60,46 +90,89 @@ impl KnownManagement for PipewireManager {
             let (KnownDeviceState::Waiting, Some(node)) = self.known_state(&known) else {
                 continue;
             };
-            let (node_id, serial) = (node.node_id, node.serial);
-            if !self.returned_devices.insert((known.direction, serial)) {
+            let (node_id, key) = (node.node_id, (known.direction, node.serial));
+            let listing = self.listing_of(known.direction, node_id);
+            let last = self.returned_devices.entry(key).or_default();
+            if last.listing == listing {
                 continue;
             }
+            last.listing = listing;
+            if last.tries == MAX_RETURNS {
+                warn!(
+                    "{:?} changed too often, so it waits for the user",
+                    known.name
+                );
+                last.problem = Some("it keeps changing its connection, so Mixyard asks".into());
+                continue;
+            }
+            last.tries += 1;
             info!("{:?} comes back by itself", known.name);
             // As before a user's click (`handle_command`).
             let back = match self.matrix_wait_fade().await {
-                Ok(()) => self.known_use(&known, node_id).await,
+                Ok(()) => self.known_use(&known, node_id, By::Itself).await,
                 Err(e) => Err(e),
             };
-            match back {
-                Ok(()) => self.grants.came_back(grant(known.direction), serial),
-                Err(e) => warn!("{:?} did not come back by itself: {e}", known.name),
+            let problem = match back {
+                Ok(problem) => {
+                    self.grants.came_back(grant(known.direction), key.1);
+                    // Its strip's mute may have changed with it.
+                    let _ = self.worker_sender.send(WorkerMessage::ProfileChanged).await;
+                    problem
+                }
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(problem) = &problem {
+                warn!(
+                    "{:?} came back by itself with a problem: {problem}",
+                    known.name
+                );
+            }
+            if let Some(last) = self.returned_devices.get_mut(&key) {
+                last.problem = problem;
             }
         }
     }
 
-    async fn known_resume(&mut self, devices: Vec<(DeviceType, String, Ulid)>) -> Result<()> {
-        let mut errors = vec![];
+    async fn known_resume(
+        &mut self,
+        devices: Vec<(DeviceType, String, Ulid)>,
+    ) -> Vec<ResumedDevice> {
+        let mut results = vec![];
         for (direction, name, listing) in devices {
-            if let Err(e) = self.known_resume_one(direction, &name, listing).await {
-                errors.push(format!("{name}: {e}"));
-            }
+            let (used, problem) = match self.known_resume_one(direction, &name, listing).await {
+                Ok(problem) => (true, problem),
+                Err(e) => (false, Some(e.to_string())),
+            };
+            results.push(ResumedDevice {
+                direction,
+                name,
+                used,
+                problem,
+            });
         }
-        if !errors.is_empty() {
-            bail!(errors.join("; "));
-        }
-        Ok(())
+        results
     }
 
-    fn known_set_at_start(&mut self, direction: DeviceType, name: &str, on: bool) -> Result<()> {
+    fn known_set_at_start(
+        &mut self,
+        direction: DeviceType,
+        name: &str,
+        listing: Option<Ulid>,
+        on: bool,
+    ) -> Result<()> {
         let known = self.known_allowed(direction, name)?;
-        let state = self.known_state(&known).0;
-        if on && !matches!(state, KnownDeviceState::InUse | KnownDeviceState::Missing) {
-            bail!("Allow the device first");
-        }
-        if on && !self.known_certain(&known) {
-            bail!(
-                "Mixyard cannot tell this device from another one for certain, so it asks at every start"
-            );
+        if on {
+            let (KnownDeviceState::InUse, Some(node)) = self.known_state(&known) else {
+                bail!(
+                    "Allow the device first: only one that is in use can be allowed at every start"
+                );
+            };
+            if listing.is_none() || self.listing_of(direction, node.node_id) != listing {
+                bail!("This device changed since it was listed; check it again");
+            }
+            if let Some(why) = self.profile.known_devices.why_unsure(&known) {
+                bail!("Mixyard asks at every start for this device: {why}");
+            }
         }
         for known in &mut self.profile.known_devices.list {
             if known.is(direction, name) {
@@ -109,22 +182,35 @@ impl KnownManagement for PipewireManager {
         Ok(())
     }
 
-    fn known_forget(
+    async fn known_withdraw(&mut self, direction: DeviceType, name: &str) -> Result<()> {
+        // First, so that it holds also if taking the device away reports an error.
+        self.profile.device_refused(direction, name);
+        let mut result = Ok(());
+        for node_id in self.devices_named(&Some(name.into()), direction) {
+            result = result.and(self.grant_take(node_id, grant(direction)).await);
+        }
+        result
+    }
+
+    async fn known_withdraw_listed(
         &mut self,
         direction: DeviceType,
-        name: &str,
-        strip: Option<Ulid>,
+        node_id: u32,
+        listing: Ulid,
     ) -> Result<()> {
-        if let Some(strip) = strip {
-            self.profile.device_detached(direction, name, strip);
-            return Ok(());
+        let name = (self.device_nodes.get(&node_id)).and_then(|node| node.name.clone());
+        if self.listing_of(direction, node_id) == Some(listing)
+            && let Some(name) = name
+        {
+            return self.known_withdraw(direction, &name).await;
         }
-        let known = self.known_allowed(direction, name)?;
-        if self.known_state(&known).0 == KnownDeviceState::InUse {
-            bail!("This device is in use");
+        if self.device_nodes.contains_key(&node_id) {
+            self.grant_take(node_id, grant(direction)).await?;
         }
-        self.profile.device_forgotten(direction, name);
-        Ok(())
+        bail!(
+            "This device changed since it was listed, so Mixyard cannot tell which one you meant: \
+             check it, and take it back by its name"
+        );
     }
 
     fn known_used(&mut self, direction: DeviceType, node_id: u32) {
@@ -145,11 +231,10 @@ impl KnownManagement for PipewireManager {
             .filter(|known| known.allowed)
             .map(|known| {
                 let (state, node) = self.known_state(known);
-                let listing = node.and_then(|node| {
-                    (self.node_list[known.direction].iter())
-                        .find(|device| device.node_id == node.node_id)
-                        .map(|device| device.id)
-                });
+                let listing = node.and_then(|node| self.listing_of(known.direction, node.node_id));
+                let unsure = self.profile.known_devices.why_unsure(known);
+                let last = node
+                    .and_then(|node| self.returned_devices.get(&(known.direction, node.serial)));
                 KnownDeviceStatus {
                     direction: known.direction,
                     name: known.name.clone(),
@@ -159,8 +244,10 @@ impl KnownManagement for PipewireManager {
                     strips: known.strips.clone(),
                     state,
                     listing,
-                    at_start: known.at_start && self.known_certain(known),
-                    recognisable: self.known_certain(known),
+                    at_start: known.at_start && unsure.is_none(),
+                    unrecognisable: unsure.map(Into::into),
+                    built_in: known.is_built_in(),
+                    problem: last.and_then(|last| last.problem.clone()),
                     by_itself: node.is_some_and(|node| {
                         (self.grants).is_back_by_itself(grant(known.direction), node)
                     }),
@@ -179,8 +266,8 @@ impl KnownManagement for PipewireManager {
 
 trait KnownManagementLocal {
     fn known_allowed(&self, direction: DeviceType, name: &str) -> Result<KnownDevice>;
-    /// Whether Mixyard could tell this device from every other one.
-    fn known_certain(&self, known: &KnownDevice) -> bool;
+    /// The id under which the daemon lists this device now.
+    fn listing_of(&self, direction: DeviceType, node_id: u32) -> Option<Ulid>;
     /// What keeps it from coming back, and the device of its name, if there is just one.
     fn known_state(&self, known: &KnownDevice) -> (KnownDeviceState, Option<&DeviceNode>);
     async fn known_resume_one(
@@ -188,9 +275,14 @@ trait KnownManagementLocal {
         direction: DeviceType,
         name: &str,
         listing: Ulid,
-    ) -> Result<()>;
-    /// Attaches the device where it was, then allows it.
-    async fn known_use(&mut self, known: &KnownDevice, node_id: u32) -> Result<()>;
+    ) -> Result<Option<String>>;
+    /// Attaches the device where it was, then allows it. Says which strips it could not be attached to.
+    async fn known_use(
+        &mut self,
+        known: &KnownDevice,
+        node_id: u32,
+        by: By,
+    ) -> Result<Option<String>>;
 }
 
 impl KnownManagementLocal for PipewireManager {
@@ -201,8 +293,10 @@ impl KnownManagementLocal for PipewireManager {
             .ok_or_else(|| anyhow!("Mixyard does not know this device: attach and allow it first"))
     }
 
-    fn known_certain(&self, known: &KnownDevice) -> bool {
-        known.identity.is_some() && self.profile.known_devices.machine.is_some()
+    fn listing_of(&self, direction: DeviceType, node_id: u32) -> Option<Ulid> {
+        (self.node_list[direction].iter())
+            .find(|device| device.node_id == node_id)
+            .map(|device| device.id)
     }
 
     fn known_state(&self, known: &KnownDevice) -> (KnownDeviceState, Option<&DeviceNode>) {
@@ -211,8 +305,17 @@ impl KnownManagementLocal for PipewireManager {
             .iter()
             .filter_map(|id| self.device_nodes.get(id))
             .collect();
-        let allowed = |node: &&&DeviceNode| self.grants.allows(grant(known.direction), node);
-        if let Some(node) = nodes.iter().find(allowed) {
+        let identity = |node: &DeviceNode| HardwareIdentity::of(&node.hardware);
+        // A grant alone is none for this device: another one of its name may hold it, and without a
+        // strip that lists the device nothing uses it.
+        let attached = (known.strips.iter())
+            .any(|strip| (self.profile).strip_lists(*strip, known.direction, &known.name));
+        let used = nodes.iter().find(|node| {
+            attached
+                && self.grants.allows(grant(known.direction), node)
+                && identity(node) == known.identity
+        });
+        if let Some(node) = used {
             return (KnownDeviceState::InUse, Some(node));
         }
         let node = match nodes[..] {
@@ -220,10 +323,11 @@ impl KnownManagementLocal for PipewireManager {
             [node] => node,
             _ => return (KnownDeviceState::Ambiguous, None),
         };
-        let likeness = known.likeness(HardwareIdentity::of(&node.hardware).as_ref());
+        let likeness = known.likeness(identity(node).as_ref());
+        let certain = self.profile.known_devices.machine.is_some();
         let state = match likeness {
             _ if !node.is_usable => KnownDeviceState::Unusable,
-            Likeness::Same if self.known_certain(known) => KnownDeviceState::Waiting,
+            Likeness::Same if certain => KnownDeviceState::Waiting,
             Likeness::Same | Likeness::Unsure => KnownDeviceState::Unsure,
             Likeness::Different => KnownDeviceState::Different,
         };
@@ -235,10 +339,10 @@ impl KnownManagementLocal for PipewireManager {
         direction: DeviceType,
         name: &str,
         listing: Ulid,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         let known = self.known_allowed(direction, name)?;
         let node_id = match self.known_state(&known) {
-            (KnownDeviceState::InUse, _) => return Ok(()),
+            (KnownDeviceState::InUse, _) => return Ok(None),
             (KnownDeviceState::Missing, _) => bail!("It is not connected"),
             (KnownDeviceState::Unusable, _) => bail!("PipeWire cannot use it"),
             (_, None) => bail!("More than one device has this name"),
@@ -247,178 +351,338 @@ impl KnownManagementLocal for PipewireManager {
         if !self.is_listing(node_id, listing) {
             bail!("This device changed since it was listed; check it again");
         }
-        self.known_use(&known, node_id).await?;
+        let problem = self.known_use(&known, node_id, By::User).await?;
         self.known_used(direction, node_id);
-        Ok(())
+        // It still belongs to a strip it could not be attached to now.
+        for now in &mut self.profile.known_devices.list {
+            if now.is(direction, name) {
+                let missing = known.strips.iter().filter(|id| !now.strips.contains(id));
+                let missing: Vec<Ulid> = missing.copied().collect();
+                now.strips.extend(missing);
+            }
+        }
+        if let Some(node) = self.device_nodes.get(&node_id) {
+            let settled = Return {
+                listing: Some(listing),
+                ..Return::default()
+            };
+            self.returned_devices
+                .insert((direction, node.serial), settled);
+        }
+        Ok(problem)
     }
 
-    async fn known_use(&mut self, known: &KnownDevice, node_id: u32) -> Result<()> {
+    async fn known_use(
+        &mut self,
+        known: &KnownDevice,
+        node_id: u32,
+        by: By,
+    ) -> Result<Option<String>> {
         let (direction, name) = (known.direction, known.name.as_str());
+        let mut problems = vec![];
         let mut attached = false;
         for &strip in &known.strips {
-            if !self.profile.strip_lists(strip, direction, name)
-                && let Err(e) = self.add_device_to_node(strip, node_id).await
+            let lists = |manager: &Self| manager.profile.strip_lists(strip, direction, name);
+            if !lists(self)
+                && let Err(e) = self.add_device_to_node(strip, node_id, by).await
             {
-                warn!("Attaching {name:?} to {strip} again failed: {e}");
-                continue;
+                let channel = (self.channel_names())
+                    .find(|(id, _)| *id == strip)
+                    .map_or_else(|| strip.to_string(), |(_, name)| name.to_string());
+                problems.push(format!("not attached to {channel}: {e}"));
             }
-            attached = true;
+            attached |= lists(self);
         }
+        let problem = (!problems.is_empty()).then(|| problems.join("; "));
         if !attached {
-            bail!("It could not be attached to its channel again");
+            bail!(problem.unwrap_or_else(|| "it belongs to no channel".into()));
         }
-        let listing = (self.node_list[direction].iter())
-            .find(|device| device.node_id == node_id)
-            .map(|device| device.id)
-            .ok_or_else(|| anyhow!("The device has gone"))?;
+        let listing =
+            (self.listing_of(direction, node_id)).ok_or_else(|| anyhow!("The device has gone"))?;
         match direction {
-            DeviceType::Source => self.set_mic_consent(node_id, listing, true).await,
-            DeviceType::Target => self.set_output_armed(node_id, listing, true).await,
+            DeviceType::Source => self.mic_consent(node_id, listing).await?,
+            DeviceType::Target => self.output_arm(node_id, listing, by).await?,
         }
+        Ok(problem)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::handler::pipewire::manager::PipewireManagerConfig;
-    use enum_map::EnumMap;
-    use pipeweaver_ipc::commands::PhysicalDevice;
+    use crate::handler::pipewire::components::testing::{Controls, Engine, bluetooth, device, usb};
+    use crate::handler::pipewire::ipc::IPCHandler;
+    use DeviceType::{Source, Target};
+    use pipeweaver_ipc::commands::APICommand;
     use pipeweaver_pipewire::MediaClass;
-    use pipeweaver_profile::{PhysicalDeviceDescriptor, PhysicalTargetDevice, Profile};
     use pipeweaver_shared::DeviceHardware;
-    use tokio::sync::{broadcast, mpsc};
 
     const NAME: &str = "bluez_output.phones";
+    const MIC: &str = "alsa_input.usb-mic";
+    const OWN: &str = "80:C3:BA:00:00:01";
 
-    fn phones(node_id: u32, address: Option<&str>) -> DeviceNode {
-        DeviceNode {
-            node_id,
-            serial: node_id + 1000,
-            node_class: MediaClass::Sink,
-            is_usable: true,
-            name: Some(NAME.into()),
-            nickname: None,
-            description: Some("Phones".into()),
-            hardware: DeviceHardware {
-                bluetooth_address: address.map(Into::into),
-                ..DeviceHardware::default()
-            },
-            volume: 100,
-            muted: false,
-            ports: EnumMap::default(),
-        }
+    fn phones(node_id: u32, hardware: DeviceHardware) -> DeviceNode {
+        device(node_id, NAME, MediaClass::Sink, hardware)
     }
 
-    /// An engine without PipeWire, with an output that the headphones belong to.
-    fn manager() -> PipewireManager {
-        let mut profile = Profile::default();
-        profile.known_devices.machine = Some("here".into());
-        let mut output = PhysicalTargetDevice::default();
-        output.description.id = Ulid::generate();
-        output.attached_devices.push(PhysicalDeviceDescriptor {
-            name: Some(NAME.into()),
-            description: None,
-        });
-        profile.devices.targets.physical_devices.push(output);
-        PipewireManager::new(PipewireManagerConfig {
-            profile,
-            command_receiver: mpsc::channel(1).1,
-            worker_sender: mpsc::channel(1).0,
-            meter_sender: broadcast::channel(1).0,
-            ready_sender: None,
-            owned_device_mutes: Default::default(),
-        })
+    /// An engine with an output that the headphones belong to.
+    fn engine() -> Engine {
+        let mut engine = Engine::new();
+        engine.strip(Target, Some(NAME));
+        engine
     }
 
-    fn plug(manager: &mut PipewireManager, node: DeviceNode) {
-        manager.node_list[DeviceType::Target].push(PhysicalDevice {
-            id: Ulid::generate(),
-            node_id: node.node_id,
-            name: node.name.clone(),
-            ..PhysicalDevice::default()
-        });
-        manager.device_nodes.insert(node.node_id, node);
+    /// One with a microphone that is in use, at that port and with that serial number.
+    async fn with_mic(serial: Option<&str>) -> (Engine, Ulid, Ulid) {
+        let mut engine = Engine::new();
+        let strip = engine.strip(Source, None);
+        let listing = plug_mic(&mut engine, 50, "4", serial);
+        let attach = APICommand::AttachPhysicalNode(strip, 50);
+        engine.manager.handle_command(attach).await.unwrap();
+        let grant = APICommand::SetMicConsent(50, listing, true);
+        engine.manager.handle_command(grant).await.unwrap();
+        (engine, strip, listing)
     }
 
-    fn unplug(manager: &mut PipewireManager, node_id: u32) {
-        let node = manager.device_nodes.remove(&node_id).unwrap();
-        manager.grants.forget(node.serial);
-        manager.node_list[DeviceType::Target].retain(|device| device.node_id != node_id);
+    fn plug_mic(engine: &mut Engine, node_id: u32, port: &str, serial: Option<&str>) -> Ulid {
+        let mic = device(node_id, MIC, MediaClass::Source, usb(port, serial));
+        engine.plug(mic, Controls::default())
     }
 
-    fn state(manager: &PipewireManager) -> KnownDeviceState {
-        manager.known_status()[0].state
+    /// The next engine: no grants and no attachments.
+    fn restart(engine: &mut Engine) {
+        engine.manager.grants = Default::default();
+        engine.manager.returned_devices.clear();
+        engine.manager.profile.forget_session_choices();
+        engine.manager.physical_source.clear();
+        engine.manager.bridged_filters.clear();
+    }
+
+    fn status(engine: &Engine) -> KnownDeviceStatus {
+        engine.manager.known_status()[0].clone()
+    }
+
+    fn state(engine: &Engine) -> KnownDeviceState {
+        status(engine).state
     }
 
     #[test]
     fn only_the_device_itself_waits_and_every_other_one_is_named_as_such() {
-        let mut manager = manager();
-        let own = phones(40, Some("80:C3:BA:00:00:01"));
-        plug(&mut manager, own.clone());
-        manager.known_used(DeviceType::Target, 40);
-        assert!(manager.known_status().is_empty(), "nobody allowed it");
-        manager.grants.give(Grant::Playback, &own).unwrap();
-        manager.known_used(DeviceType::Target, 40);
-        let status = &manager.known_status()[0];
-        assert_eq!(status.state, KnownDeviceState::InUse);
-        assert!(status.at_start && status.recognisable && !status.by_itself);
-
-        unplug(&mut manager, 40);
-        assert_eq!(state(&manager), KnownDeviceState::Missing);
-        plug(&mut manager, phones(41, Some("80:C3:BA:00:00:01")));
-        let status = &manager.known_status()[0];
-        assert_eq!(status.state, KnownDeviceState::Waiting);
-        assert_eq!(
-            status.listing,
-            Some(manager.node_list[DeviceType::Target][0].id)
+        let mut engine = engine();
+        let own = phones(40, bluetooth(OWN));
+        engine.plug(own.clone(), Controls::default());
+        engine.manager.known_used(Target, 40);
+        assert!(
+            engine.manager.known_status().is_empty(),
+            "nobody allowed it"
         );
+        engine.manager.grants.give(Grant::Playback, &own).unwrap();
+        engine.manager.known_used(Target, 40);
+        let now = status(&engine);
+        assert_eq!(now.state, KnownDeviceState::InUse);
+        assert!(now.at_start && now.unrecognisable.is_none() && !now.by_itself);
+
+        engine.unplug(40);
+        assert_eq!(state(&engine), KnownDeviceState::Missing);
+        let listing = engine.plug(phones(41, bluetooth(OWN)), Controls::default());
+        let now = status(&engine);
+        assert_eq!(now.state, KnownDeviceState::Waiting);
+        assert_eq!(now.listing, Some(listing));
         // A second one of its name: neither.
-        plug(&mut manager, phones(42, Some("80:C3:BA:00:00:02")));
-        assert_eq!(state(&manager), KnownDeviceState::Ambiguous);
-        assert_eq!(manager.known_status()[0].listing, None);
-        unplug(&mut manager, 41);
-        assert_eq!(state(&manager), KnownDeviceState::Different);
-        unplug(&mut manager, 42);
-        plug(&mut manager, phones(43, None));
-        assert_eq!(state(&manager), KnownDeviceState::Unsure);
+        engine.plug(
+            phones(42, bluetooth("80:C3:BA:00:00:02")),
+            Controls::default(),
+        );
+        assert_eq!(state(&engine), KnownDeviceState::Ambiguous);
+        assert_eq!(status(&engine).listing, None);
+        engine.unplug(41);
+        assert_eq!(state(&engine), KnownDeviceState::Different);
+        engine.unplug(42);
+        engine.plug(phones(43, DeviceHardware::default()), Controls::default());
+        assert_eq!(state(&engine), KnownDeviceState::Unsure);
 
         // Where the computer cannot be told, it is never certain.
-        unplug(&mut manager, 43);
-        plug(&mut manager, phones(44, Some("80:C3:BA:00:00:01")));
-        manager.profile.known_devices.machine = None;
-        assert_eq!(state(&manager), KnownDeviceState::Unsure);
-        assert!(!manager.known_status()[0].at_start);
+        engine.unplug(43);
+        engine.plug(phones(44, bluetooth(OWN)), Controls::default());
+        engine.manager.profile.known_devices.machine = None;
+        assert_eq!(state(&engine), KnownDeviceState::Unsure);
+        assert!(!status(&engine).at_start);
     }
 
-    #[test]
-    fn every_start_can_be_allowed_only_for_a_device_that_is_allowed_and_can_be_recognised() {
-        let target = DeviceType::Target;
-        let mut manager = manager();
-        assert!(manager.known_set_at_start(target, NAME, true).is_err());
-        let own = phones(40, Some("80:C3:BA:00:00:01"));
-        plug(&mut manager, own.clone());
-        manager.grants.give(Grant::Playback, &own).unwrap();
-        manager.known_used(target, 40);
-        manager.known_set_at_start(target, NAME, false).unwrap();
-        manager.known_set_at_start(target, NAME, true).unwrap();
-        assert!(manager.known_forget(target, NAME, None).is_err(), "in use");
+    #[tokio::test]
+    async fn every_start_can_be_allowed_only_for_a_device_in_use_that_can_be_recognised() {
+        let (mut engine, _, listing) = with_mic(Some("A1")).await;
+        let set = |engine: &mut Engine, listing, on| {
+            (engine.manager).known_set_at_start(Source, MIC, listing, on)
+        };
+        assert!(set(&mut engine, None, true).is_err());
+        assert!(set(&mut engine, Some(Ulid::generate()), true).is_err());
+        assert!(!status(&engine).at_start);
+        set(&mut engine, Some(listing), true).unwrap();
+        assert!(status(&engine).at_start);
+        restart(&mut engine);
+        assert_eq!(state(&engine), KnownDeviceState::Waiting);
+        assert!(set(&mut engine, Some(listing), true).is_err());
+        // Taken back, it needs none of that.
+        set(&mut engine, None, false).unwrap();
+        assert!(!status(&engine).at_start);
 
-        // After a start: not before it is allowed again.
-        manager.grants = Default::default();
-        assert_eq!(state(&manager), KnownDeviceState::Waiting);
-        assert!(manager.known_set_at_start(target, NAME, true).is_err());
-        manager.known_set_at_start(target, NAME, false).unwrap();
-        manager.known_forget(target, NAME, None).unwrap();
-        assert!(manager.known_status().is_empty());
+        let (mut engine, _, listing) = with_mic(None).await;
+        assert!(status(&engine).unrecognisable.is_some());
+        let error = set(&mut engine, Some(listing), true).unwrap_err();
+        assert!(error.to_string().contains("no serial number"), "{error}");
+        restart(&mut engine);
+        assert_eq!(state(&engine), KnownDeviceState::Unsure);
+        engine.manager.known_come_back().await;
+        assert!(!engine.manager.capture_allowed(50));
+    }
 
-        let mut nameless = phones(45, None);
-        nameless.hardware = DeviceHardware::default();
-        unplug(&mut manager, 40);
-        plug(&mut manager, nameless.clone());
-        manager.grants.give(Grant::Playback, &nameless).unwrap();
-        manager.known_used(target, 45);
-        assert!(!manager.known_status()[0].at_start);
-        assert!(manager.known_set_at_start(target, NAME, true).is_err());
+    #[tokio::test]
+    async fn a_bare_grant_for_another_microphone_of_its_name_is_not_the_remembered_one() {
+        let (mut engine, _, _) = with_mic(Some("A1")).await;
+        restart(&mut engine);
+        engine.unplug(50);
+        let other = plug_mic(&mut engine, 51, "4", Some("B2"));
+        let grant = APICommand::SetMicConsent(51, other, true);
+        engine.manager.handle_command(grant).await.unwrap();
+        assert!(engine.manager.capture_allowed(51));
+        assert_eq!(state(&engine), KnownDeviceState::Different);
+        let on = APICommand::SetAllowedAtStart(Source, MIC.into(), Some(other), true);
+        assert!(engine.manager.handle_command(on).await.is_err());
+        let known = &engine.manager.profile.known_devices;
+        assert!(!known.get(Source, MIC).unwrap().at_start);
+    }
+
+    #[tokio::test]
+    async fn a_device_granted_without_a_strip_is_still_offered_and_can_be_resumed() {
+        let (mut engine, strip, listing) = with_mic(Some("A1")).await;
+        restart(&mut engine);
+        let grant = APICommand::SetMicConsent(50, listing, true);
+        engine.manager.handle_command(grant).await.unwrap();
+        assert_eq!(state(&engine), KnownDeviceState::Waiting);
+        let results = (engine.manager).known_resume(vec![(Source, MIC.into(), listing)]);
+        let results = results.await;
+        assert!(results[0].used && results[0].problem.is_none());
+        assert_eq!(state(&engine), KnownDeviceState::InUse);
+        assert_eq!(engine.manager.physical_source[&strip], [50]);
+    }
+
+    #[tokio::test]
+    async fn a_withdrawal_reaches_the_device_meant_whatever_became_of_it() {
+        let withdraw = || APICommand::WithdrawDevice(Source, MIC.into());
+        // It has gone.
+        let (mut engine, _, _) = with_mic(Some("A1")).await;
+        engine.unplug(50);
+        engine.manager.handle_command(withdraw()).await.unwrap();
+        assert!(engine.manager.known_status().is_empty());
+
+        // It came back under another id, and another device has the old one.
+        let (mut engine, _, old) = with_mic(Some("A1")).await;
+        engine.unplug(50);
+        let other = device(
+            50,
+            "alsa_input.other",
+            MediaClass::Source,
+            usb("5", Some("C3")),
+        );
+        let others = engine.plug(other, Controls::default());
+        let grant = APICommand::SetMicConsent(50, others, true);
+        engine.manager.handle_command(grant).await.unwrap();
+        let again = plug_mic(&mut engine, 51, "4", Some("A1"));
+        let grant = APICommand::SetMicConsent(51, again, true);
+        engine.manager.handle_command(grant).await.unwrap();
+        engine.manager.handle_command(withdraw()).await.unwrap();
+        assert!(!engine.manager.capture_allowed(51));
+        assert!(engine.manager.capture_allowed(50), "nobody meant that one");
+        assert!(engine.manager.known_status().is_empty());
+
+        // By its id and listing alone it cannot be told any more: silence, and an error.
+        let revoke = APICommand::SetMicConsent(50, old, false);
+        let error = engine.manager.handle_command(revoke).await.unwrap_err();
+        assert!(error.to_string().contains("cannot tell"), "{error}");
+        assert!(!engine.manager.capture_allowed(50));
+    }
+
+    #[tokio::test]
+    async fn a_detached_device_is_the_one_named_and_not_the_one_at_its_old_place() {
+        let mut engine = Engine::new();
+        let strip = engine.strip(Target, Some(NAME));
+        let own = phones(40, bluetooth(OWN));
+        engine.plug(own.clone(), Controls::default());
+        engine.manager.grants.give(Grant::Playback, &own).unwrap();
+        engine.manager.known_used(Target, 40);
+        let detach = |name: &str| APICommand::DetachDevice(strip, name.into());
+        let other = detach("other");
+        engine.manager.handle_command(other).await.unwrap();
+        assert_eq!(state(&engine), KnownDeviceState::InUse);
+        engine.manager.handle_command(detach(NAME)).await.unwrap();
+        assert!(engine.manager.known_status().is_empty());
+        assert!(engine.manager.profile.attached_names(strip).is_empty());
+    }
+
+    #[tokio::test]
+    async fn what_can_come_back_does_and_the_rest_is_named() {
+        let mut engine = Engine::new();
+        let strips = [Ulid::generate(), engine.strip(Target, None)];
+        let own = engine.plug(phones(40, bluetooth(OWN)), Controls::default());
+        let second = device(
+            41,
+            "second",
+            MediaClass::Sink,
+            bluetooth("80:C3:BA:00:00:02"),
+        );
+        let refuses = Controls {
+            refuses_links: true,
+            ..Controls::default()
+        };
+        let second = engine.plug(second, refuses);
+        for (name, node_id) in [(NAME, 40), ("second", 41)] {
+            let hardware = &engine.manager.device_nodes[&node_id].hardware;
+            let known = KnownDevice {
+                direction: Target,
+                name: name.into(),
+                description: None,
+                identity: HardwareIdentity::of(hardware),
+                strips: strips.to_vec(),
+                allowed: true,
+                at_start: false,
+            };
+            engine.manager.profile.known_devices.list.push(known);
+        }
+        let wanted = vec![
+            (Target, "second".into(), second),
+            (Target, NAME.into(), own),
+        ];
+        let results = engine.manager.known_resume(wanted).await;
+        assert!(!results[0].used && results[0].problem.is_some());
+        assert!(results[1].used);
+        let problem = results[1].problem.as_deref().unwrap();
+        assert!(problem.contains("not attached to"), "{problem}");
+        assert!(engine.manager.playback_allowed(40) && !engine.manager.playback_allowed(41));
+        let known = &engine.manager.profile.known_devices;
+        let known = known.get(Target, NAME).unwrap();
+        assert!(strips.iter().all(|strip| known.strips.contains(strip)));
+    }
+
+    #[tokio::test]
+    async fn a_device_that_keeps_changing_its_ports_is_not_taken_for_ever() {
+        let mut engine = engine();
+        let own = phones(40, bluetooth(OWN));
+        engine.plug(own.clone(), Controls::default());
+        engine.manager.grants.give(Grant::Playback, &own).unwrap();
+        engine.manager.known_used(Target, 40);
+        let mut links = 0;
+        for _ in 0..10 {
+            // The same node, listed anew.
+            engine.unplug(40);
+            engine.plug(own.clone(), Controls::default());
+            engine.did();
+            engine.manager.known_come_back().await;
+            engine.manager.known_come_back().await;
+            links += engine.did().iter().filter(|did| *did == "link 40").count();
+        }
+        assert_eq!(links, MAX_RETURNS as usize);
+        assert_eq!(state(&engine), KnownDeviceState::Waiting);
+        assert!(status(&engine).problem.is_some());
     }
 }

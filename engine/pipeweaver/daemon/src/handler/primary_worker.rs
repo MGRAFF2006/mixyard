@@ -24,7 +24,7 @@ use pipeweaver_ipc::commands::{
     PWCommandResponse,
 };
 use pipeweaver_pipewire::PipewireStop;
-use pipeweaver_profile::{KnownDevice, KnownDevices, Profile};
+use pipeweaver_profile::{KnownDevices, Profile};
 use pipeweaver_shared::{DeviceType, Quantum};
 use std::collections::HashSet;
 use std::fs::create_dir_all;
@@ -50,6 +50,30 @@ pub(crate) fn last_status() -> DaemonStatus {
     (LAST_STATUS.lock().unwrap_or_else(PoisonError::into_inner)).clone()
 }
 
+/// Mixyard: a revoke or a disarm that names its device by node id and listing, as one that names it:
+/// the device may be gone, or its id another's, before the engine gets to it.
+fn by_name(command: APICommand, status: &DaemonStatus) -> APICommand {
+    let (direction, listing) = match &command {
+        APICommand::SetMicConsent(_, listing, false) => (DeviceType::Source, *listing),
+        APICommand::SetOutputArmed(_, listing, false) => (DeviceType::Target, *listing),
+        _ => return command,
+    };
+    let mut devices = status.audio.devices[direction].iter();
+    let device = devices.find(|device| device.id == listing);
+    match device.and_then(|device| device.name.clone()) {
+        Some(name) => APICommand::WithdrawDevice(direction, name),
+        None => command,
+    }
+}
+
+/// [`by_name`], before the worker gets the command.
+pub(crate) fn by_last_name(command: APICommand) -> APICommand {
+    by_name(
+        command,
+        &LAST_STATUS.lock().unwrap_or_else(PoisonError::into_inner),
+    )
+}
+
 pub struct PrimaryWorker {
     last_status: Option<DaemonStatus>,
 
@@ -63,6 +87,8 @@ pub struct PrimaryWorker {
     media_keys: watch::Receiver<media::Report>,
     /// Mixyard: where the profile is saved; none in unit tests.
     profile_path: Option<PathBuf>,
+    /// Mixyard: the known devices in the file: those read from it, or last written completely.
+    saved_devices: KnownDevices,
 }
 
 impl PrimaryWorker {
@@ -84,6 +110,7 @@ impl PrimaryWorker {
             settings,
             media_keys,
             profile_path: None,
+            saved_devices: KnownDevices::default(),
         }
     }
 
@@ -284,8 +311,8 @@ impl PrimaryWorker {
 
                                 if let Some(status) = &self.last_status {
                                     session_profile = Some(status.audio.profile.clone());
-                                    let _ = self.save_profile(&profile_path, &status.audio.profile);
                                 }
+                                self.save_or_warn();
                                 let _ = time::timeout(
                                     ENGINE_STOP_TIMEOUT,
                                     command_sender.send(ManagerMessage::Quit),
@@ -333,11 +360,9 @@ impl PrimaryWorker {
                     Ok(()) = self.media_keys.changed() => unread.changed = true,
 
                     _ = profile_tick.tick() => {
-                        if profile_changed {
-                            profile_changed = false;
-                            if let Some(status) = &self.last_status {
-                                    let _ = self.save_profile(&profile_path, &status.audio.profile);
-                            }
+                        // Also what could not be saved the last time.
+                        if profile_changed || self.devices_unsaved() {
+                            profile_changed = !self.save_or_warn();
                         }
                     },
 
@@ -385,17 +410,15 @@ impl PrimaryWorker {
             // engine that may still run: stop instead.
             if let Some(status) = &self.last_status {
                 session_profile = Some(status.audio.profile.clone());
-                let _ = self.save_profile(&profile_path, &status.audio.profile);
             }
+            self.save_or_warn();
             if stop == EngineStop::Stuck {
                 self.shutdown.trigger();
                 break 'main;
             }
         }
 
-        if let Some(status) = &self.last_status {
-            let _ = self.save_profile(&profile_path, &status.audio.profile);
-        }
+        self.save_or_warn();
         if engine_stop_failed {
             bail!("the audio engine did not stop cleanly");
         }
@@ -472,18 +495,26 @@ impl PrimaryWorker {
                     return MessageResult::None;
                 }
                 let (tx, rx) = oneshot::channel();
-                let refused = self.refused_device(&command);
+                let command = match &self.last_status {
+                    Some(status) => by_name(command, status),
+                    None => command,
+                };
+                let taken = Taken::by(&command);
                 let result = match pw_tx.send(Execute(command, tx)).await {
                     Ok(()) => rx.await.map_err(|e| e.to_string()),
                     Err(e) => Err(e.to_string()),
                 };
                 update = result.is_ok();
                 let result = result.unwrap_or_else(PWCommandResponse::Err);
-                let _ = response.send(self.keep(pw_tx, result, refused, &mut update).await);
+                let _ = response.send(self.keep(pw_tx, result, taken, &mut update).await);
             }
             DaemonMessage::RunPipewireAt(revision, command, response) => {
                 let (tx, rx) = oneshot::channel();
-                let refused = self.refused_device(&command);
+                let command = match &self.last_status {
+                    Some(status) => by_name(command, status),
+                    None => command,
+                };
+                let taken = Taken::by(&command);
                 let result = match pw_tx.send(ExecuteAt(revision, command, tx)).await {
                     Ok(()) => rx.await.map_err(|e| e.to_string()),
                     Err(e) => Err(e.to_string()),
@@ -491,7 +522,7 @@ impl PrimaryWorker {
                 update = result.is_ok();
                 let result = match result {
                     Ok(Some((after, result))) => {
-                        Some((after, self.keep(pw_tx, result, refused, &mut update).await))
+                        Some((after, self.keep(pw_tx, result, taken, &mut update).await))
                     }
                     Ok(None) => {
                         // The client asks for the status next: it must show what changed.
@@ -519,72 +550,77 @@ impl PrimaryWorker {
         &mut self,
         pw_tx: &Manage,
         response: PWCommandResponse,
-        refused: Option<(DeviceType, String)>,
+        taken: Option<Taken>,
         update: &mut bool,
     ) -> PWCommandResponse {
-        let before = self.known_devices();
         let changed = !matches!(response, PWCommandResponse::Err(_));
-        // A revoke or a disarm that reports an error has ended the device's return all the same.
-        if (changed || refused.is_some()) && !self.update_status(pw_tx, false).await {
+        // A withdrawal that reports an error has ended the device's return all the same.
+        let response = if (changed || taken.is_some()) && !self.update_status(pw_tx, false).await {
             *update = false;
-            if let (Some((direction, name)), Some(status)) = (refused, &mut self.last_status) {
+            if let (Some(Taken::Device(direction, name)), Some(status)) =
+                (&taken, &mut self.last_status)
+            {
                 // The next engine starts from this: it must not bring the device back.
-                status.audio.profile.device_refused(direction, &name);
-                self.save_known(&before);
+                status.audio.profile.device_refused(*direction, name);
             }
-            if !changed {
-                return response;
+            match changed {
+                true => PWCommandResponse::Err(String::from(
+                    "The audio engine stopped before the change could be kept; it restarts \
+                     from the previous state",
+                )),
+                false => response,
             }
-            let message = "The audio engine stopped before the change could be kept; it restarts \
-                           from the previous state";
-            return PWCommandResponse::Err(String::from(message));
-        }
-        if let Some(unsaved) = self.save_known(&before)
-            && changed
-        {
-            return PWCommandResponse::Err(unsaved);
-        }
-        response
-    }
-
-    /// Mixyard: the device a command revokes or disarms, by its direction and name.
-    fn refused_device(&self, command: &APICommand) -> Option<(DeviceType, String)> {
-        let (direction, node_id) = match command {
-            APICommand::SetMicConsent(node, _, false) => (DeviceType::Source, *node),
-            APICommand::SetOutputArmed(node, _, false) => (DeviceType::Target, *node),
-            _ => return None,
+        } else {
+            response
         };
-        let devices = &self.last_status.as_ref()?.audio.devices[direction];
-        let device = devices.iter().find(|device| device.node_id == node_id)?;
-        Some((direction, device.name.clone()?))
-    }
-
-    fn known_devices(&self) -> KnownDevices {
-        let status = self.last_status.as_ref();
-        status.map_or_else(KnownDevices::default, |status| {
-            status.audio.profile.known_devices.clone()
+        let Some(unsaved) = self.save_devices().filter(|_| taken.is_some()) else {
+            return response;
+        };
+        PWCommandResponse::Err(match response {
+            PWCommandResponse::Err(e) => format!("{e}. {unsaved}"),
+            _ => format!("Done for now. {unsaved}"),
         })
     }
 
-    /// Mixyard: saves the profile at once if the known devices changed: after a crash no device may
-    /// come back that the user has refused. The error, if one still could because saving failed.
-    fn save_known(&self, before: &KnownDevices) -> Option<String> {
-        let (Some(path), Some(status)) = (&self.profile_path, &self.last_status) else {
-            return None;
-        };
-        let now = &status.audio.profile.known_devices;
-        if now == before {
+    /// Mixyard: whether the file still holds other known devices than the session.
+    fn devices_unsaved(&self) -> bool {
+        self.profile_path.is_some()
+            && (self.last_status.as_ref())
+                .is_some_and(|status| status.audio.profile.known_devices != self.saved_devices)
+    }
+
+    /// Mixyard: saves the profile at once if the known devices are not in the file as they are: after a
+    /// crash no device may come back, or be offered, that the user has taken back. The error, if that
+    /// failed.
+    fn save_devices(&mut self) -> Option<String> {
+        if !self.devices_unsaved() {
             return None;
         }
-        let error = self.save_profile(path, &status.audio.profile).err()?;
+        let error = self.save_session().err()?;
         warn!("[Profile] Unable to save the known devices: {error:#}");
-        let could = |known: &KnownDevice| now.by_themselves().any(|now| now == known);
-        (before.by_themselves().any(|known| !could(known))).then(|| {
-            format!(
-                "Done, but it could not be saved ({error:#}): after a restart Mixyard may use the \
-                 device again without asking"
-            )
-        })
+        Some(format!(
+            "But it could not be saved ({error:#}): after a restart Mixyard may use a device again \
+             that you took back. Make room or make the file writable, then repeat this"
+        ))
+    }
+
+    /// Mixyard: saves the session's profile as it was last read from the engine.
+    fn save_session(&mut self) -> Result<()> {
+        let (Some(path), Some(status)) = (&self.profile_path, &self.last_status) else {
+            return Ok(());
+        };
+        save_profile(path, &status.audio.profile)?;
+        (self.saved_devices).clone_from(&status.audio.profile.known_devices);
+        Ok(())
+    }
+
+    /// Whether it was saved.
+    fn save_or_warn(&mut self) -> bool {
+        let saved = self.save_session();
+        if let Err(e) = &saved {
+            warn!("[Profile] Unable to save: {e:#}");
+        }
+        saved.is_ok()
     }
 
     /// Mixyard (#193): reads the status while taking the engine's notifications, so an engine
@@ -665,11 +701,12 @@ impl PrimaryWorker {
         true
     }
 
-    fn load_profile(&self, path: &PathBuf) -> Result<Profile> {
+    fn load_profile(&mut self, path: &PathBuf) -> Result<Profile> {
         info!("[Profile] Loading from {:?}", path);
         // Mixyard: an unreadable profile is moved aside rather than overwritten later; an A/B
         // profile is backed up and migrated to the mix matrix.
         let (mut profile, migrated) = read_profile(path)?;
+        self.saved_devices = profile.known_devices.clone();
         if migrated {
             info!("[Profile] Migrated from A/B mixes; saving the result");
         }
@@ -710,18 +747,49 @@ impl PrimaryWorker {
         // (`components/known.rs`). The result is written back at once, so the file no longer holds
         // the old choices (and a migrated A/B profile is read only once).
         profile.forget_session_choices();
-        profile.start_known_devices(machine::mark());
-        if let Err(e) = self.save_profile(path, &profile) {
-            warn!("[Profile] Unable to save the new session's profile: {}", e);
+        for note in profile.start_known_devices(machine::mark()) {
+            warn!("[Profile] {note}");
+        }
+        match save_profile(path, &profile) {
+            Ok(()) => self.saved_devices = profile.known_devices.clone(),
+            Err(e) => warn!("[Profile] Unable to save the new session's profile: {e:#}"),
         }
 
         Ok(profile)
     }
+}
 
-    fn save_profile(&self, path: &PathBuf, profile: &Profile) -> Result<()> {
-        info!("[Profile] Saving to {:?}", path);
-        check_settings_path(path)?;
-        write_profile(path, profile)
+fn save_profile(path: &PathBuf, profile: &Profile) -> Result<()> {
+    info!("[Profile] Saving to {:?}", path);
+    check_settings_path(path)?;
+    write_profile(path, profile)
+}
+
+/// Mixyard: what a command takes back. It is done only once the file holds it, as a device that is
+/// still in there can come back after a crash.
+enum Taken {
+    /// Every use of the device of this direction and name.
+    Device(DeviceType, String),
+    /// Something else of the known devices: a strip of theirs, or the start without asking.
+    Other,
+}
+
+impl Taken {
+    fn by(command: &APICommand) -> Option<Self> {
+        match command {
+            APICommand::WithdrawDevice(direction, name) => {
+                Some(Self::Device(*direction, name.clone()))
+            }
+            APICommand::SetMicConsent(_, _, false)
+            | APICommand::SetOutputArmed(_, _, false)
+            // Switched on, it is as good as not done if it is not saved.
+            | APICommand::SetAllowedAtStart(..)
+            | APICommand::ForgetDevice(..)
+            | APICommand::DetachDevice(..)
+            | APICommand::RemovePhysicalNode(..)
+            | APICommand::RemoveNode(_) => Some(Self::Other),
+            _ => None,
+        }
     }
 }
 
@@ -1028,7 +1096,7 @@ mod tests {
     //! restart right after the acknowledgement cannot undo it.
     use super::*;
     use pipeweaver_ipc::commands::PhysicalDevice;
-    use pipeweaver_profile::HardwareIdentity;
+    use pipeweaver_profile::{HardwareIdentity, KnownDevice};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::broadcast;
     use ulid::Ulid;
@@ -1251,10 +1319,13 @@ mod tests {
         engine.await.unwrap();
     }
 
+    const LISTING: Ulid = Ulid::from_parts(1, 1);
+
     /// A device that comes back by itself, known to a worker that saves to a new directory.
     fn worker_with_a_known_mic() -> (PrimaryWorker, AudioConfiguration, PathBuf) {
         let mut audio = AudioConfiguration::default();
         audio.devices[DeviceType::Source].push(PhysicalDevice {
+            id: LISTING,
             node_id: 40,
             name: Some("mic".into()),
             ..PhysicalDevice::default()
@@ -1273,6 +1344,7 @@ mod tests {
         let directory = env::temp_dir().join(format!("mixyard-known-{}", Ulid::generate()));
         let mut worker = worker();
         worker.profile_path = Some(directory.join("profile.json"));
+        worker.save_session().unwrap();
         worker.last_status = Some(DaemonStatus {
             audio: audio.clone(),
             ..DaemonStatus::default()
@@ -1282,7 +1354,7 @@ mod tests {
 
     async fn revoke(worker: &mut PrimaryWorker, pw_tx: &Manage) -> PWCommandResponse {
         let (tx, rx) = oneshot::channel();
-        let command = APICommand::SetMicConsent(40, Ulid::nil(), false);
+        let command = APICommand::SetMicConsent(40, LISTING, false);
         let _ = worker
             .handle_message(pw_tx, DaemonMessage::RunPipewire(command, tx))
             .await;
@@ -1291,19 +1363,21 @@ mod tests {
 
     fn saved_known(path: &std::path::Path) -> usize {
         let profile: Profile = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        profile.known_devices.by_themselves().count()
+        profile.known_devices.list.len()
     }
 
-    #[tokio::test]
-    async fn a_revoked_device_is_forgotten_on_disk_before_the_answer() {
-        let (mut worker, mut audio, directory) = worker_with_a_known_mic();
-        let path = worker.profile_path.clone().unwrap();
-        audio.profile.device_refused(DeviceType::Source, "mic");
-        let (pw_tx, mut rx) = mpsc::channel(8);
-        let engine = tokio::spawn(async move {
+    /// An engine that does `command` to its state.
+    fn engine_with(
+        audio: AudioConfiguration,
+        command: impl Fn(&mut AudioConfiguration, APICommand) + Send + 'static,
+    ) -> Manage {
+        let (tx, mut rx) = mpsc::channel(8);
+        tokio::spawn(async move {
+            let mut audio = audio;
             while let Some(message) = rx.recv().await {
                 match message {
-                    ManagerMessage::Execute(_, reply) => {
+                    ManagerMessage::Execute(wanted, reply) => {
+                        command(&mut audio, wanted);
                         let _ = reply.send(PWCommandResponse::Ok);
                     }
                     ManagerMessage::GetAudioConfiguration(reply) => {
@@ -1313,22 +1387,47 @@ mod tests {
                 }
             }
         });
-        let answer = revoke(&mut worker, &pw_tx).await;
-        assert!(matches!(answer, PWCommandResponse::Ok));
-        assert_eq!(saved_known(&path), 0);
+        tx
+    }
 
-        // Where it cannot be saved, the answer says so.
-        let (mut worker, _, unused) = worker_with_a_known_mic();
-        worker.profile_path = Some(path.join("not-a-directory.json"));
-        let answer = revoke(&mut worker, &pw_tx).await;
-        assert!(
-            matches!(&answer, PWCommandResponse::Err(e) if e.contains("could not be saved")),
-            "{answer:?}"
-        );
-        assert!(!unused.exists());
-        drop(pw_tx);
-        engine.await.unwrap();
-        fs::remove_dir_all(directory).unwrap();
+    fn withdraws(audio: &mut AudioConfiguration, command: APICommand) {
+        let APICommand::WithdrawDevice(direction, name) = command else {
+            panic!("the engine must get the device's name: {command:?}");
+        };
+        audio.profile.device_refused(direction, &name);
+    }
+
+    #[tokio::test]
+    async fn a_revoked_device_is_forgotten_on_disk_before_the_answer() {
+        // One that comes back by itself, and one that `resume` would offer.
+        for at_start in [true, false] {
+            let (mut worker, mut audio, directory) = worker_with_a_known_mic();
+            let path = worker.profile_path.clone().unwrap();
+            audio.profile.known_devices.list[0].at_start = at_start;
+            let status = worker.last_status.as_mut().unwrap();
+            status.audio = audio.clone();
+            worker.save_session().unwrap();
+            let pw_tx = engine_with(audio, withdraws);
+
+            // Where it cannot be saved, the answer says so, however often it is asked for.
+            worker.profile_path = Some(path.join("not-a-directory.json"));
+            for _ in 0..2 {
+                let answer = revoke(&mut worker, &pw_tx).await;
+                assert!(
+                    matches!(&answer, PWCommandResponse::Err(e) if e.contains("could not be saved")),
+                    "{answer:?}"
+                );
+            }
+            assert_eq!(saved_known(&path), 1);
+            // The next try is on time, also without a command.
+            assert!(worker.devices_unsaved());
+            worker.profile_path = Some(path.clone());
+            let answer = revoke(&mut worker, &pw_tx).await;
+            assert!(matches!(answer, PWCommandResponse::Ok));
+            assert_eq!(saved_known(&path), 0);
+            assert!(!worker.devices_unsaved());
+            fs::remove_dir_all(directory).unwrap();
+        }
     }
 
     #[tokio::test]

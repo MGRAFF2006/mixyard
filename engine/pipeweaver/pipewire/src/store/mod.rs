@@ -118,7 +118,7 @@ pub(crate) struct Store {
     // Mixyard: confirmed link groups whose device's serial changed (see managed_link_ready_check).
     pub(crate) mismatched_links: Vec<Ulid>,
     /// Mixyard: the devices cut off now, by cut: their `object.serial` and side (see `cuts`).
-    device_cuts: HashMap<u64, (u32, crate::CutSide)>,
+    device_cuts: HashMap<u64, (crate::CutDevice, crate::CutSide)>,
     /// Mixyard (#193): the sync whose `done` ends the listing of the graph at connection.
     initial_sync_seq: Option<i32>,
     /// Mixyard (#193): the devices of that listing still to be reported (see `initial`).

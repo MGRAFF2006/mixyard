@@ -5,6 +5,7 @@ use tokio::sync::oneshot;
 
 use crate::handler::messaging::DaemonMessage;
 pub(crate) use crate::handler::pipewire::components::session::device_cut_ahead;
+pub(crate) use crate::handler::primary_worker::by_last_name;
 use crate::handler::primary_worker::last_status;
 use pipeweaver_ipc::commands::{APICommand, DaemonRequest, DaemonResponse, PWCommandResponse};
 use pipeweaver_pipewire::DeviceCut;
@@ -42,6 +43,8 @@ pub async fn handle_packet(request: DaemonRequest, sender: &Messenger) -> Respon
             rx.await.context("Error from device manager")
         }
         DaemonRequest::Pipewire(command) => {
+            // First, so that the cut takes the device that is meant.
+            let command = by_last_name(command);
             let cut = device_cut_ahead(&command);
             let result = run_command(command, cut, sender, DaemonMessage::RunPipewire).await?;
             Ok(DaemonResponse::Pipewire(result))

@@ -35,11 +35,13 @@ impl Store {
         &mut self,
         device_id: u32,
         route_device: u32,
+        route_index: u32,
         volume: u8,
     ) {
-        let Some(device) = self.unmanaged_devices.get(&device_id) else {
+        let Some(device) = self.unmanaged_devices.get_mut(&device_id) else {
             return;
         };
+        (device.route_volumes).insert(route_device, (route_index, volume));
 
         let Some(node_id) = device.resolve_route(route_device, &self.unmanaged_device_nodes) else {
             return;

@@ -459,7 +459,7 @@ pub fn plan(desired: &Desired, status: &DaemonStatus) -> Plan {
                     "forget-device",
                     name,
                     known.name.clone(),
-                    APICommand::ForgetDevice(known.direction, known.name.clone(), Some(strip.id)),
+                    APICommand::ForgetDevice(known.direction, known.name.clone(), strip.id),
                 ));
             }
         }
@@ -834,7 +834,9 @@ mod tests {
             state: KnownDeviceState::Missing,
             listing: None,
             at_start: true,
-            recognisable: true,
+            unrecognisable: None,
+            built_in: false,
+            problem: None,
             by_itself: false,
         };
         status.audio.known_devices = vec![known("mic.node"), known("other.mic")];
@@ -842,7 +844,7 @@ mod tests {
         assert_eq!(steps.len(), 1, "{steps:?}");
         assert!(matches!(
             &steps[0].command,
-            APICommand::ForgetDevice(DeviceType::Source, name, Some(id))
+            APICommand::ForgetDevice(DeviceType::Source, name, id)
                 if name == "other.mic" && *id == strip
         ));
     }
