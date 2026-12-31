@@ -104,7 +104,7 @@ r_player() {
 r_music_stop() { kill "$R_PLAY" 2> /dev/null || true; wait "$R_PLAY" 2> /dev/null || true; }
 
 r_stop() { r_music_stop; daemon_stop "resume-$1"; }
-r_start() { daemon_start apps; for n in music tape booth; do wait_node "mixyard_$n" > /dev/null || fail "mixyard_$n did not come back"; done; r_music; sleep 0.5; }
+r_start() { daemon_start apps; for n in music reel booth; do wait_node "mixyard_$n" > /dev/null || fail "mixyard_$n did not come back"; done; r_music; sleep 0.5; }
 # r_quiet_start: from before the daemon starts until after the headphones are back they never play
 # louder than what they should: Voice at -12 dB, and Music, which plays from the first moment, at
 # -18 dB and with its input trim at 40 % (0.4^3).
@@ -149,7 +149,7 @@ r_pipewire_restarts() {
   r_mic r_voice "$R_VOICE" 4 Maker_Voice_1
   r_mic r_room "$R_ROOM" 5 Maker_Room_1
   engine_up || fail "the engine did not come back"
-  for n in music tape booth; do wait_node "mixyard_$n" > /dev/null || fail "mixyard_$n did not come back"; done
+  for n in music reel booth; do wait_node "mixyard_$n" > /dev/null || fail "mixyard_$n did not come back"; done
   r_music
   sleep 0.5
 }
@@ -173,13 +173,13 @@ resume_cases() {
   r_mic r_room "$R_ROOM" 5 Maker_Room_1
   for n in Voice Room; do cli node create physical-source "$n"; done
   cli node create virtual-source Music
-  for n in Tape Booth; do cli node create virtual-target "$n"; done
+  for n in Reel Booth; do cli node create virtual-target "$n"; done
   cli node create physical-target Phones
-  cli mix add-send Voice Tape -6
-  cli mix add-send Room Tape -9
-  cli mix add-send Music Tape -12
+  cli mix add-send Voice Reel -6
+  cli mix add-send Room Reel -9
+  cli mix add-send Music Reel -12
   cli mix add-send Room Booth 0
-  cli mix add-mix-send Tape Phones -6
+  cli mix add-mix-send Reel Phones -6
   for n in voice room; do c_listed Source "r_$n" || fail "r_$n is not listed"; done
   c_listed Target r_phones || fail "r_phones is not listed"
   cli node edit Voice attach-physical-node "$(pw_id r_voice)"
@@ -197,7 +197,7 @@ resume_cases() {
   r_music
   sleep 0.5
   R_LAYOUT=$(r_layout)
-  level_check "all three play" r_levels all mixyard_tape -6 -9 -12
+  level_check "all three play" r_levels all mixyard_reel -6 -9 -12
 
   r_stop first
   r_start
@@ -205,7 +205,7 @@ resume_cases() {
   mixyard_json resume || fail "resume failed"
   check "mixyard resume brings the other microphone back" n_json '[d["device"] for d in r["resumed"]] == ["r_room"] and r["notResumed"] == []'
   sleep 0.3
-  level_check "and it is heard at its level" r_levels resumed mixyard_tape -6 -9 -12
+  level_check "and it is heard at its level" r_levels resumed mixyard_reel -6 -9 -12
   check "resume changed nothing else" r_same_layout
   check "it is in use because the user said so" within 5 r_status 'waits == {} and not used["r_room"]["byItself"]'
 
@@ -253,7 +253,7 @@ resume_cases() {
   r_start
   sleep 1
   check "other devices under the names of the remembered ones are not taken" r_linked 0 0 0
-  level_check "only the music is recorded" r_levels impostors mixyard_tape - - -12
+  level_check "only the music is recorded" r_levels impostors mixyard_reel - - -12
   check "mixyard status says that they are others" \
     within 5 r_status 'waits["r_phones"]["state"] == waits["r_voice"]["state"] == "different"'
   mixyard_json resume || fail "resume failed"
@@ -338,7 +338,7 @@ resume_cases() {
   mixyard_json resume || fail "resume with nothing to do failed"
 
   r_music_stop
-  for n in Voice Room Music Tape Booth Phones; do cli node edit "$n" remove; done
+  for n in Voice Room Music Reel Booth Phones; do cli node edit "$n" remove; done
   r_unplug r_phones
   for n in r_voice r_room; do r_mic_gone "$n"; done
 }

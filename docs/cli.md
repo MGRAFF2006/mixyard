@@ -287,7 +287,8 @@ With several headsets and speakers in use, the desktop sends a press on any of
 them to the one player it takes for the current one. `mixyard media-keys OUTPUT
 heard`, or the channel menu of an output with a device, makes the buttons of
 that output's device act on what is heard there. It is off for every output
-until you switch it on, stays on after a restart, and `off` takes it back.
+until you switch it on, stays on after a restart (the buttons are taken again when
+the device comes back), and `off` takes it back.
 
 - **Play/pause** pauses every player that plays there. The next press resumes
   exactly those; if there are none, the one that paused there last.

@@ -218,8 +218,10 @@ keys_cases() {
   daemon_stop keys-held
   check "stopped, the daemon has none" sh -c '! grep -q " $1 " /proc/locks' - "$pid"
   daemon_start apps
-  check "after a restart the setting is still there" keys_status Left "k is not None and 'no-device' in k['missing']"
-  check "and nothing is taken before a device is attached" free 7
+  check "after a restart the setting is still there" keys_status Left "k is not None"
+  check "the headset came back by itself, and Mixyard has its buttons again" within 10 held 7
+  cli node edit Left remove-physical-node 0
+  check "without a device it has none" within 2 free 7
 
   for name in "${PLAYER_PIDS[@]}"; do kill "$name" 2> /dev/null || true; done
   for name in "${PLAYER_PIDS[@]}"; do wait "$name" 2> /dev/null || true; done
