@@ -7,10 +7,10 @@ use pipeweaver_ipc::client::Client;
 use pipeweaver_ipc::clients::ipc::IPCClient;
 use pipeweaver_ipc::commands::{
     APICommand, DaemonCommand, DaemonRequest, DaemonResponse, DaemonStatus, ENGINE_NOT_READY,
-    PWCommandResponse,
+    PWCommandResponse, ResumedDevice,
 };
 use pipeweaver_ipc::socket_path::{DAEMON_LOCK, DAEMON_STOPPED, socket_path};
-use pipeweaver_shared::EffectLevels;
+use pipeweaver_shared::{DeviceType, EffectLevels};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::MetadataExt;
@@ -197,6 +197,21 @@ impl Engine {
         match self.request(DaemonRequest::Pipewire(command))? {
             DaemonResponse::Pipewire(PWCommandResponse::Ok) => Ok(Ok(None)),
             DaemonResponse::Pipewire(PWCommandResponse::Id(id)) => Ok(Ok(Some(id))),
+            DaemonResponse::Pipewire(PWCommandResponse::Err(e)) | DaemonResponse::Err(e) => {
+                Ok(Err(e))
+            }
+            other => Err(anyhow!("unexpected answer to a command: {other:?}")),
+        }
+    }
+
+    /// Bring these known devices back, each by its direction, name and listing.
+    pub fn resume(
+        &mut self,
+        devices: Vec<(DeviceType, String, Ulid)>,
+    ) -> anyhow::Result<Result<Vec<ResumedDevice>, String>> {
+        let command = APICommand::ResumeDevices(devices);
+        match self.request(DaemonRequest::Pipewire(command))? {
+            DaemonResponse::Pipewire(PWCommandResponse::Resumed(devices)) => Ok(Ok(devices)),
             DaemonResponse::Pipewire(PWCommandResponse::Err(e)) | DaemonResponse::Err(e) => {
                 Ok(Err(e))
             }

@@ -113,6 +113,8 @@ pub(super) mod tests {
             description: None,
             name: Some("sink".into()),
             hardware: Default::default(),
+            level: Default::default(),
+            level_index: u32::MAX,
             _proxy: None,
             _listener: None,
             port_count: Default::default(),

@@ -78,6 +78,10 @@ pub enum PipewireMessage {
 
     SetDeviceVolume(u32, u8),
     SetDeviceMute(u32, bool),
+    /// Mixyard: the device's volume and mute as PipeWire last reported them.
+    GetDeviceLevel(u32, oneshot::Sender<Result<DeviceLevel>>),
+    /// Mixyard: answered by [`PipewireReceiver::DeviceMarked`], after every report until now.
+    MarkDevice(u32),
     /// Mixyard: report [`PipewireReceiver::InitialDevicesReported`] now, whatever is missing.
     EndInitialDevices,
     /// Mixyard: mute the device unless PipeWire last reported it muted; the
@@ -130,6 +134,8 @@ pub enum PipewireInternalMessage {
 
     SetDeviceVolume(u32, u8, oneshot::Sender<Result<()>>),
     SetDeviceMute(u32, bool, oneshot::Sender<Result<()>>),
+    GetDeviceLevel(u32, oneshot::Sender<Result<DeviceLevel>>),
+    MarkDevice(u32, oneshot::Sender<Result<()>>),
     EndInitialDevices(oneshot::Sender<Result<()>>),
     MuteDeviceIfUnmuted(u32, oneshot::Sender<Result<Option<DeviceRoute>>>),
     ReleaseDeviceMute(u32, DeviceRoute, oneshot::Sender<Result<()>>),
@@ -141,8 +147,8 @@ pub enum PipewireInternalMessage {
 
     DestroyUnmanagedLinks(u32, oneshot::Sender<Result<()>>),
     Quit(bool, oneshot::Sender<Result<()>>),
-    /// A [`DeviceCut`] of this id begins, on this node, or ends.
-    CutDevice(u64, u32, CutSide),
+    /// A [`DeviceCut`] of this id begins, on this device, or ends.
+    CutDevice(u64, CutDevice, CutSide),
     EndDeviceCut(u64),
     /// The PipeWire thread has ended (see [`Ended`]).
     Ended,
@@ -172,17 +178,26 @@ pub enum CutSide {
     Playback,
 }
 
+/// Mixyard: the device a [`DeviceCut`] takes away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CutDevice {
+    /// The one with this node id now.
+    Node(u32),
+    /// Every one with this `node.name`, also one that appears during the cut.
+    Named(String),
+}
+
 /// Mixyard: cuts real devices off without waiting for anything (see `store/cuts.rs`).
 #[derive(Clone)]
 pub struct DeviceCutter(Sender);
 
 impl DeviceCutter {
     /// Removes the device's links on this side; none is made again until the cut is dropped.
-    pub fn cut(&self, node: u32, side: CutSide) -> DeviceCut {
+    pub fn cut(&self, device: CutDevice, side: CutSide) -> DeviceCut {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         // An engine that has stopped has no links either.
-        let _ = (self.0).send(PipewireInternalMessage::CutDevice(id, node, side));
+        let _ = (self.0).send(PipewireInternalMessage::CutDevice(id, device, side));
         DeviceCut {
             id,
             sender: self.0.clone(),
@@ -211,6 +226,14 @@ pub struct DeviceRoute {
     pub index: u32,
 }
 
+/// Mixyard: a real device's volume (0 to 100, as in `SetDeviceVolume`) and mute; none where PipeWire
+/// has not reported it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceLevel {
+    pub volume: Option<u8>,
+    pub muted: Option<bool>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum PipewireReceiver {
     Quit,
@@ -225,6 +248,8 @@ pub enum PipewireReceiver {
     DeviceVolumeChanged(u32, u8),
     DeviceMuteChanged(u32, bool),
     DeviceRemoved(u32),
+    /// Mixyard: the answer to `MarkDevice`.
+    DeviceMarked(u32),
     /// Mixyard (#193): every device that existed when the engine connected is reported
     /// (sent once per connection).
     InitialDevicesReported,
@@ -309,6 +334,17 @@ impl PipewireRunner {
         })
     }
 
+    /// Mixyard: one without PipeWire, for unit tests: whoever has the receiver answers in its place.
+    pub fn detached() -> (Self, mpsc::Receiver<PipewireInternalMessage>) {
+        let (message_sender, receiver) = mpsc::channel();
+        let runner = Self {
+            pipewire_thread: None,
+            messaging_thread: None,
+            message_sender,
+        };
+        (runner, receiver)
+    }
+
     /// Mixyard: a handle that cuts devices off from any thread.
     pub fn device_cutter(&self) -> DeviceCutter {
         DeviceCutter(self.message_sender.clone())
@@ -324,6 +360,7 @@ impl PipewireRunner {
             PipewireMessage::GetFilterParameters(..)
                 | PipewireMessage::SetFilterValue(..)
                 | PipewireMessage::MuteDeviceIfUnmuted(..)
+                | PipewireMessage::GetDeviceLevel(..)
         );
         let (tx, rx) = oneshot::channel();
 
@@ -388,6 +425,10 @@ impl PipewireRunner {
             PipewireMessage::SetDeviceMute(id, state) => {
                 PipewireInternalMessage::SetDeviceMute(id, state, tx)
             }
+            PipewireMessage::GetDeviceLevel(id, tx) => {
+                PipewireInternalMessage::GetDeviceLevel(id, tx)
+            }
+            PipewireMessage::MarkDevice(id) => PipewireInternalMessage::MarkDevice(id, tx),
             PipewireMessage::EndInitialDevices => PipewireInternalMessage::EndInitialDevices(tx),
             PipewireMessage::MuteDeviceIfUnmuted(id, sent) => {
                 PipewireInternalMessage::MuteDeviceIfUnmuted(id, sent)

@@ -41,6 +41,9 @@ pipeweaver-shared = { package = "mixyard-engine-shared", path = "../shared", fea
 ### Mixyard: effective uid for the IPC socket directory check ###
 libc = "0.2"
 
+### Mixyard: the mark of this computer in the profile. Already here for the web sockets.
+sha1 = "0.11"
+
 ### Ringbuffer for audio assists ###
 rt-ring = "0.2.0"
 

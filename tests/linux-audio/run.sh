@@ -7,10 +7,10 @@
 #   --seconds N    length of each audio capture (default 3; the nightly run uses more)
 #   --rate HZ      graph rate (default 48000)
 #   --matrix-only  only the mix matrix and real-time cases (3-8, 17), e.g. at a second graph rate
-#   --effects-only only the live effects, the applications, the buttons and nested mixes (23-26)
+#   --effects-only only the live effects, the applications, the buttons, nested mixes and returning devices (23-27)
 #   --soak MIN     only case 20: steady use for MIN minutes with bounded memory and xruns
 #
-# Order: 1, 2, 3-8 (matrix.sh), 12-15 and 21 (consent.sh), 17 (rt.sh), 23 (effects.sh), 9, 10, 11, 16 (cli.sh), 24 (apps.sh), 25 (keys.sh), 26 (nested.sh), 19;
+# Order: 1, 2, 3-8 (matrix.sh), 12-15 and 21 (consent.sh), 17 (rt.sh), 23 (effects.sh), 9, 10, 11, 16 (cli.sh), 24 (apps.sh), 25 (keys.sh), 26 (nested.sh), 27 (resume.sh), 19;
 # 18 is checked at the daemon starts of cases 1 and 10.
 #
 # Runs in a private PipeWire session with fake hardware (session.sh), never in
@@ -61,6 +61,7 @@ source "$MIXYARD_HARNESS/effects.sh"
 source "$MIXYARD_HARNESS/apps.sh"
 source "$MIXYARD_HARNESS/keys.sh"
 source "$MIXYARD_HARNESS/nested.sh"
+source "$MIXYARD_HARNESS/resume.sh"
 source "$MIXYARD_HARNESS/soak.sh"
 
 PORT=6498
@@ -246,6 +247,14 @@ check "negative control detected: rt-audit sees an allocation, a futex wake and 
 INPUT_DIR=$SESSION_DIR/input
 mkdir -p "$INPUT_DIR/sys/class/input" "$INPUT_DIR/dev/input"
 export MIXYARD_FAULT_INPUT=$INPUT_DIR
+# Case 27: where such a daemon reads which computer it is on.
+MACHINE_ID=$SESSION_DIR/machine-id
+echo 0123456789abcdef0123456789abcdef > "$MACHINE_ID"
+export MIXYARD_FAULT_MACHINE_ID=$MACHINE_ID
+# And where it reads the serial numbers of USB devices, in place of /sys.
+FAKE_SYSFS=$SESSION_DIR/sysfs
+mkdir -p "$FAKE_SYSFS"
+export MIXYARD_FAULT_SYSFS=$FAKE_SYSFS
 # The daemon's IPC socket (session_start set XDG_RUNTIME_DIR); daemon_stop checks it is gone.
 SOCK=$XDG_RUNTIME_DIR/mixyard-daemon/daemon.socket
 fake_hw_start || fail "fake hardware did not start"
@@ -300,12 +309,13 @@ fake_app() {
 }
 
 if [ "$EFFECTS_ONLY" = 1 ]; then
-  note "effects, applications, buttons and nested mixes cases only, at $RATE Hz"
+  note "effects, applications, buttons, nested mixes and returning devices only, at $RATE Hz"
   daemon_start effects
   effects_cases
   apps_cases
   keys_cases
   nested_cases
+  resume_cases
   daemon_stop effects-only
   check "no Mixyard nodes or links after SIGTERM" pwh_ok no-owned-effects-only assert-no-owned --wait 5
   exit 0
@@ -621,7 +631,8 @@ take_tmp_name() {
   fail "could not take $1 from the daemon's saves"
 }
 for n in $(seq 0 99); do take_tmp_name "$PROFILE_FILE.tmp-$DAEMON_PID-$n"; done
-cli node edit Mic remove-physical-node 0
+check "a detach that cannot be saved is reported as such" \
+  fx_refused "could not be saved" "$BIN/mixyard-client" node edit Mic remove-physical-node 0
 sleep 0.5
 check "detaching Mic releases the microphone" pwh_ok mic-detached links --from ci_hw_source --expect-count 0
 ALPHA_SERIAL=$(pw_serial mixyard_alpha)
@@ -892,6 +903,7 @@ daemon_start apps
 apps_cases
 keys_cases
 nested_cases
+resume_cases
 daemon_stop apps
 check "no Mixyard nodes or links after SIGTERM" pwh_ok no-owned-apps assert-no-owned --wait 5
 

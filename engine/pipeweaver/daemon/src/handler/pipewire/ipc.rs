@@ -1,6 +1,8 @@
 use crate::handler::pipewire::components::application::ApplicationManagement;
 use crate::handler::pipewire::components::defaults::DefaultHandlers;
 use crate::handler::pipewire::components::filters::FilterManagement;
+use crate::handler::pipewire::components::known::KnownManagement;
+use crate::handler::pipewire::components::level::By;
 use crate::handler::pipewire::components::load_profile::LoadProfile;
 use crate::handler::pipewire::components::matrix::MatrixManagement;
 use crate::handler::pipewire::components::mute::MuteManager;
@@ -13,6 +15,7 @@ use crate::handler::pipewire::manager::PipewireManager;
 use anyhow::{Error, anyhow, bail};
 use log::warn;
 use pipeweaver_ipc::commands::{APICommand, PWCommandResponse};
+use pipeweaver_shared::DeviceType::{Source, Target};
 use pipeweaver_shared::MuteState::{Muted, Unmuted};
 use ulid::Ulid;
 
@@ -28,7 +31,9 @@ impl IPCHandler for PipewireManager {
         // its fade ends first. Without the matrix's word for that, the output stays as it is.
         let waits = match command {
             Cmd::SetTargetMix(target, mix) => !self.plays(target, mix),
-            Cmd::AttachPhysicalNode(..) | Cmd::SetOutputArmed(_, _, true) => true,
+            Cmd::AttachPhysicalNode(..)
+            | Cmd::SetOutputArmed(_, _, true)
+            | Cmd::ResumeDevices(_) => true,
             _ => false,
         };
         // An output that was silent and is heard from now on.
@@ -41,12 +46,11 @@ impl IPCHandler for PipewireManager {
             }
             _ => None,
         };
-        if waits || opened.is_some() {
+        if waits {
             self.matrix_wait_fade().await?;
         }
         if let Some(target) = opened {
-            // Nor of what its effects still hold of that send, such as a delay's repeats.
-            self.effects_flush(target);
+            self.output_opens(target).await?;
         }
         let muted_before = self.synced_device_mutes();
         let response = self.handle_command_inner(command).await;
@@ -70,6 +74,8 @@ fn profile_err(e: String) -> Error {
 
 trait IPCHandlerLocal {
     async fn handle_command_inner(&mut self, command: Cmd) -> Result<Resp, Error>;
+    /// Takes a strip's device at this place away, and forgets it there.
+    async fn detach_device(&mut self, strip: Ulid, index: usize) -> Result<(), Error>;
     /// The target is on this mix and linked to it: there is nothing to switch.
     fn plays(&self, target: Ulid, mix: Ulid) -> bool;
     async fn set_target_mix(&mut self, target: Ulid, mix: Ulid) -> Result<(), Error>;
@@ -77,6 +83,18 @@ trait IPCHandlerLocal {
 }
 
 impl IPCHandlerLocal for PipewireManager {
+    async fn detach_device(&mut self, strip: Ulid, index: usize) -> Result<(), Error> {
+        let direction = self.device_direction(strip);
+        let name = self.profile.attached_names(strip).into_iter().nth(index);
+        let removed = self.remove_device_from_node(strip, index).await;
+        if let Some(Some(name)) = name
+            && !self.profile.strip_lists(strip, direction, &name)
+        {
+            self.profile.device_detached(direction, &name, strip);
+        }
+        removed
+    }
+
     fn plays(&self, target: Ulid, mix: Ulid) -> bool {
         self.profile.target_mix(target) == Some(mix) && self.matrix.target_wired(target)
     }
@@ -143,7 +161,11 @@ impl IPCHandlerLocal for PipewireManager {
             Cmd::SetNodeColour(id, colour) => {
                 self.node_set_colour(id, colour).await.map(|_| Resp::Ok)
             }
-            Cmd::RemoveNode(id) => self.node_remove(id).await.map(|_| Resp::Ok),
+            Cmd::RemoveNode(id) => {
+                let removed = self.node_remove(id).await;
+                self.profile.known_strips_gone();
+                removed.map(|_| Resp::Ok)
+            }
             Cmd::SetSourceVolume(id, volume) => self
                 .set_source_volume(id, volume, true)
                 .await
@@ -253,22 +275,61 @@ impl IPCHandlerLocal for PipewireManager {
                 .map(|_| Resp::Ok),
 
             Cmd::AttachPhysicalNode(id, node_id) => {
-                self.add_device_to_node(id, node_id).await.map(|_| Resp::Ok)
+                self.add_device_to_node(id, node_id, By::User).await?;
+                self.known_used(self.device_direction(id), node_id);
+                Ok(Resp::Ok)
             }
 
-            Cmd::SetMicConsent(node_id, listing, granted) => self
-                .set_mic_consent(node_id, listing, granted)
+            Cmd::SetMicConsent(node_id, listing, true) => {
+                self.mic_consent(node_id, listing).await?;
+                self.known_used(Source, node_id);
+                Ok(Resp::Ok)
+            }
+            Cmd::SetOutputArmed(node_id, listing, true) => {
+                self.output_arm(node_id, listing, By::User).await?;
+                self.known_used(Target, node_id);
+                Ok(Resp::Ok)
+            }
+            Cmd::SetMicConsent(node_id, listing, false) => self
+                .known_withdraw_listed(Source, node_id, listing)
                 .await
                 .map(|_| Resp::Ok),
-            Cmd::SetOutputArmed(node_id, listing, armed) => self
-                .set_output_armed(node_id, listing, armed)
+            Cmd::SetOutputArmed(node_id, listing, false) => self
+                .known_withdraw_listed(Target, node_id, listing)
                 .await
                 .map(|_| Resp::Ok),
+            Cmd::WithdrawDevice(direction, name) => self
+                .known_withdraw(direction, &name)
+                .await
+                .map(|_| Resp::Ok),
+            Cmd::ResumeDevices(devices) => Ok(Resp::Resumed(self.known_resume(devices).await)),
+            Cmd::SetAllowedAtStart(direction, name, listing, on) => self
+                .known_set_at_start(direction, &name, listing, on)
+                .map(|_| Resp::Ok),
+            Cmd::ForgetDevice(direction, name, strip) => {
+                self.profile.device_detached(direction, &name, strip);
+                Ok(Resp::Ok)
+            }
 
-            Cmd::RemovePhysicalNode(id, index) => self
-                .remove_device_from_node(id, index)
-                .await
-                .map(|_| Resp::Ok),
+            Cmd::RemovePhysicalNode(id, index) => {
+                self.detach_device(id, index).await.map(|_| Resp::Ok)
+            }
+            Cmd::DetachDevice(id, name) => {
+                if self.get_node_type(id).is_none() {
+                    bail!("There is no such channel any more");
+                }
+                // One that is not in the list any more must not come back to it either.
+                self.profile
+                    .device_detached(self.device_direction(id), &name, id);
+                let named = Some(name);
+                let mut result = Ok(());
+                while let Some(index) =
+                    (self.profile.attached_names(id).iter()).position(|name| *name == named)
+                {
+                    result = result.and(self.detach_device(id, index).await);
+                }
+                result.map(|_| Resp::Ok)
+            }
 
             Cmd::SetApplicationRoute(definition, target_id) => self
                 .set_application_target(definition, target_id)

@@ -1,6 +1,8 @@
 // Mixes that go into other mixes, as the profile has them. The daemon refuses loops, so there are
 // none here.
 
+import {MIN_SEND_DB} from "./fader_law.js";
+
 // A function for the sends with this value of `key`, without a search for each.
 function lookup(sends = [], key) {
   const by = new Map();
@@ -11,11 +13,14 @@ function lookup(sends = [], key) {
   return value => by.get(value) || [];
 }
 
+// The engine plays nothing of a send at the lowest level either.
+export const isSilent = send => send.muted || send.gain_db <= MIN_SEND_DB;
+
 // For each mix (by id) the sources in it, each with the number of ways it gets there: its own
 // send and those of the mixes it is in. More than one adds up. With `audible` only the ways without
-// a muted send.
+// a silent send.
 export function contents(profile, audible = false) {
-  const counts = send => !audible || !send.muted;
+  const counts = send => !audible || !isSilent(send);
   const sendsInto = lookup(profile.sends, "mix");
   const mixesInto = lookup(profile.submix_sends, "into");
   const known = new Map();
@@ -38,7 +43,7 @@ export function contents(profile, audible = false) {
 // bring it, `ways` the number of all its audible ways there.
 export function viaNote(through, own, ways) {
   if (!through.length) return "";
-  const names = through.map(({name, audible}) => audible ? name : `${name} (muted)`).join(", ");
+  const names = through.map(({name, audible}) => audible ? name : `${name} (silent)`).join(", ");
   return `${own ? "also " : ""}via ${names}${ways > 1 ? ": adds up" : ""}`;
 }
 

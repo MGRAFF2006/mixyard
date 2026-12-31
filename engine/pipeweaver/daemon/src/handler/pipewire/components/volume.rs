@@ -1,11 +1,12 @@
 use crate::handler::pipewire::components::filters::FilterManagement;
 use crate::handler::pipewire::components::links::LinkManagement;
+use crate::handler::pipewire::components::matrix::MatrixManagement;
 use crate::handler::pipewire::components::mute::MuteManager;
 use crate::handler::pipewire::components::node::NodeManagement;
 use crate::handler::pipewire::components::profile::ProfileManagement;
 use crate::handler::pipewire::manager::PipewireManager;
 use anyhow::{Result, anyhow, bail};
-use log::debug;
+use log::{debug, warn};
 use pipeweaver_pipewire::{PipewireMessage, oneshot};
 use pipeweaver_profile::PhysicalTargetDevice;
 use pipeweaver_shared::{FilterValue, MuteState, NodeType};
@@ -221,6 +222,9 @@ impl VolumeManager for PipewireManager {
     }
 
     async fn device_sync_volume(&mut self, id: u32, volume: u8) -> Result<()> {
+        if self.settling_outputs.contains(&id) {
+            return Ok(());
+        }
         if let Some(expected) = self.pending_volume_syncs.get(&id) {
             // Wait until we receive the expected volume, then remove it from the map
             if *expected == volume {
@@ -263,6 +267,9 @@ impl VolumeManager for PipewireManager {
     }
 
     async fn device_sync_mute(&mut self, id: u32, muted: bool) -> Result<()> {
+        if self.settling_outputs.contains(&id) {
+            return Ok(());
+        }
         // Find nodes this is attached to
         let attached: Vec<Ulid> = self
             .physical_target
@@ -277,10 +284,17 @@ impl VolumeManager for PipewireManager {
         };
 
         for node_id in attached {
-            if let Some(node) = self.get_physical_target_mut(node_id)
-                && node.sync_with_devices
-                && mute_state != node.mute_state
+            let differs = (self.get_physical_target(node_id))
+                .is_some_and(|node| node.sync_with_devices && mute_state != node.mute_state);
+            // Mixyard: unmuted on the desktop, it is heard from now on.
+            if differs
+                && !muted
+                && let Err(e) = self.output_opens(node_id).await
             {
+                warn!("Output {node_id} stays muted, as the matrix does not answer: {e}");
+                continue;
+            }
+            if differs && let Some(node) = self.get_physical_target_mut(node_id) {
                 node.mute_state = mute_state;
                 let volume = target_filter_volume(node);
                 self.filter_volume_set(node_id, volume).await?;

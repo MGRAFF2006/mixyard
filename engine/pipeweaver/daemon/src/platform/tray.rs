@@ -6,7 +6,7 @@ use mixyard::dsp::rack;
 use image::GenericImageView;
 
 use crate::handler::messaging::DaemonMessage;
-use crate::handler::packet::{Messenger, device_cut_ahead, handle_packet};
+use crate::handler::packet::{Messenger, device_cut_ahead, handle_packet, takes_back};
 use crate::handler::primary_worker::last_status;
 use crate::servers::http_server::{PatchEvent, next_event};
 use crate::stop::Stop;
@@ -222,13 +222,14 @@ async fn run_requests(
 }
 
 /// A change by the engine that runs now, or by none: the worker leaves out a command whose answer
-/// nobody waits for.
+/// nobody waits for. Only what takes a device back holds for whichever comes next.
 async fn run_change(
     command: APICommand,
     sender: &Messenger,
     mut engine: watch::Receiver<bool>,
 ) -> Result<()> {
-    if engine.has_changed()? || !*engine.borrow() {
+    let takes_back = takes_back(&command);
+    if !takes_back && (engine.has_changed()? || !*engine.borrow()) {
         bail!("the audio engine it was for does not run");
     }
     let _cut = device_cut_ahead(&command);
@@ -243,7 +244,7 @@ async fn run_change(
             _ => Ok(()),
         },
         // Any change: it stopped, even if the next one runs already.
-        _ = engine.changed() => bail!("the audio engine stopped"),
+        _ = engine.changed(), if !takes_back => bail!("the audio engine stopped"),
     }
 }
 

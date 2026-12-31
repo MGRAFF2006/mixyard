@@ -189,13 +189,21 @@ pub struct AppDefinition {
 }
 
 /// Mixyard: what tells which hardware a sound device belongs to, as PipeWire reports it: for a
-/// Bluetooth device its address and the name it gave itself, for others their place in sysfs.
+/// Bluetooth device its address and the name it gave itself, for others their place in sysfs and
+/// their ids.
 #[derive(Debug, Default, Clone, Eq, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct DeviceHardware {
     pub bluetooth_address: Option<String>,
     pub bluetooth_name: Option<String>,
     pub sysfs_path: Option<String>,
+    pub vendor_id: Option<String>,
+    pub product_id: Option<String>,
+    /// As udev makes it: of a USB device without a serial number only its maker and model. So having
+    /// one does not tell a USB device from another of its kind; `usb_serial` does.
+    pub serial: Option<String>,
+    /// The serial number the USB device itself reports; none if it has none.
+    pub usb_serial: Option<String>,
 }
 
 #[derive(Debug, Copy, Clone, Hash, Eq, PartialEq)]

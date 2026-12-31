@@ -97,6 +97,10 @@ impl PipewireManager {
                     return;
                 }
 
+                if store_ref.unmanaged_node_level_done(seq.raw()) {
+                    return;
+                }
+
                 // Pending Links
                 if let Some(parent) = store_ref.get_pending_link_parent_id_by_seq(seq.raw())
                     && let Some(link_id) = store_ref.get_next_pending_link(seq.raw())
@@ -461,6 +465,7 @@ pub fn run_pw_main_loop(
     let teardown_store = manager.borrow().store.clone();
 
     let receiver_clone = mainloop.clone();
+    let marks = callback_tx.clone();
     let _receiver = pw_rx.attach(mainloop.loop_(), {
         move |message| match message {
             PipewireInternalMessage::Quit(_, result) => {
@@ -470,8 +475,17 @@ pub fn run_pw_main_loop(
             }
             // For the message loop only.
             PipewireInternalMessage::Ended => {}
-            PipewireInternalMessage::CutDevice(cut, node, side) => {
-                (manager.borrow().store.borrow_mut()).device_cut(cut, node, side);
+            PipewireInternalMessage::CutDevice(cut, device, side) => {
+                (manager.borrow().store.borrow_mut()).device_cut(cut, device, side);
+            }
+            PipewireInternalMessage::GetDeviceLevel(id, result) => {
+                let manager = manager.borrow();
+                let sync = || Ok(manager.core.sync(0)?.raw());
+                (manager.store.borrow_mut()).unmanaged_node_level_ask(id, sync, result);
+            }
+            PipewireInternalMessage::MarkDevice(id, result) => {
+                let _ = marks.send(PipewireReceiver::DeviceMarked(id));
+                let _ = result.send(Ok(()));
             }
             PipewireInternalMessage::EndDeviceCut(cut) => {
                 (manager.borrow().store.borrow_mut()).device_cut_end(cut);

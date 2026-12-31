@@ -1,6 +1,6 @@
 mod cli;
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use clap::Parser;
 use pipeweaver_ipc::client::Client;
 use pipeweaver_ipc::clients::ipc::IPCClient;
@@ -50,10 +50,7 @@ async fn main() -> Result<()> {
                 )))
             }
             cli::ConsentCommands::Revoke { device } => {
-                let (id, listing) = find_device(&status, DeviceType::Source, &device)?;
-                Ok(DaemonRequest::Pipewire(APICommand::SetMicConsent(
-                    id, listing, false,
-                )))
+                withdraw(&status, DeviceType::Source, &device)
             }
         },
         cli::Commands::Arm { device } => {
@@ -62,12 +59,7 @@ async fn main() -> Result<()> {
                 id, listing, true,
             )))
         }
-        cli::Commands::Disarm { device } => {
-            let (id, listing) = find_device(&status, DeviceType::Target, &device)?;
-            Ok(DaemonRequest::Pipewire(APICommand::SetOutputArmed(
-                id, listing, false,
-            )))
-        }
+        cli::Commands::Disarm { device } => withdraw(&status, DeviceType::Target, &device),
         cli::Commands::Daemon { command } => handle_daemon_command(&status, command),
     });
 
@@ -93,6 +85,9 @@ async fn main() -> Result<()> {
                 }
                 PWCommandResponse::EffectLevels(levels) => {
                     println!("{}", serde_json::to_string_pretty(&levels)?);
+                }
+                PWCommandResponse::Resumed(devices) => {
+                    println!("{}", serde_json::to_string_pretty(&devices)?);
                 }
                 PWCommandResponse::Err(e) => bail!("{}", e),
             },
@@ -391,6 +386,20 @@ fn taken_from(command: &cli::Commands) -> Option<(DeviceType, &str)> {
         cli::Commands::Disarm { device } => Some((DeviceType::Target, device)),
         _ => None,
     }
+}
+
+/// Revoke or disarm a device the daemon lists. By its name, which stays its own when it goes away
+/// meanwhile.
+fn withdraw(status: &DaemonStatus, kind: DeviceType, device: &str) -> Result<DaemonRequest> {
+    let (id, listing) = find_device(status, kind, device)?;
+    let mut devices = status.audio.devices[kind].iter();
+    let name = devices
+        .find(|d| d.id == listing)
+        .and_then(|d| d.name.clone())
+        .ok_or_else(|| anyhow!("Device {id} has no name, so it is never used"))?;
+    Ok(DaemonRequest::Pipewire(APICommand::WithdrawDevice(
+        kind, name,
+    )))
 }
 
 /// A real device the daemon lists, by PipeWire node id or node.name: its node id and the id

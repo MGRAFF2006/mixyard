@@ -1,5 +1,5 @@
 //! The commands that drive the running engine: apply, status, set, mute and
-//! unmute, stop, consent and arm.
+//! unmute, stop, consent, arm, resume and at-start.
 //!
 //! The profile store's draft is the one desired state. `apply` makes it (or a
 //! new config, which becomes the draft) the engine's state; `set`, `mute` and
@@ -13,12 +13,15 @@ use crate::mapping::{self, Desired, db_to_gain};
 use crate::offline::{CliError, read_json, write_json};
 use crate::reconcile::{self, Plan, Step};
 use crate::status;
+use anyhow::anyhow;
 use mixyard::Config;
 use mixyard::profiles::{self, Edit, Snapshot, Store};
-use pipeweaver_ipc::commands::{APICommand, DaemonStatus, PhysicalDevice};
+use pipeweaver_ipc::commands::{
+    APICommand, DaemonStatus, ENGINE_STOPPED, KnownDeviceState, KnownDeviceStatus, PhysicalDevice,
+};
 use pipeweaver_profile::{MAX_SEND_DB, MIN_SEND_DB};
 use pipeweaver_shared::DeviceType;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{ErrorKind, Write};
@@ -36,20 +39,23 @@ fn max_passes(desired: &Desired) -> usize {
 /// The daemon's own deadline for stopping is 35 s.
 const STOP_WAIT: Duration = Duration::from_secs(40);
 
-pub const COMMANDS: [&str; 9] = [
-    "apply", "status", "set", "mute", "unmute", "stop", "consent", "arm", "disarm",
+pub const COMMANDS: [&str; 11] = [
+    "apply", "status", "set", "mute", "unmute", "stop", "consent", "arm", "disarm", "resume",
+    "at-start",
 ];
 
 pub fn usage() -> CliError {
     CliError::new("usage", crate::USAGE, 2)
 }
 
+const UNREACHABLE: &str = "daemon-unreachable";
+
 pub fn not_reachable(error: Unavailable) -> CliError {
     CliError::new(
         if matches!(error, Unavailable::NotRunning(_)) {
             "daemon-not-running"
         } else {
-            "daemon-unreachable"
+            UNREACHABLE
         },
         error.message(),
         4,
@@ -61,7 +67,7 @@ fn lock_failed(error: anyhow::Error) -> CliError {
 }
 
 pub fn transport(error: anyhow::Error) -> CliError {
-    CliError::new("daemon-unreachable", format!("{error:#}"), 4)
+    CliError::new(UNREACHABLE, format!("{error:#}"), 4)
 }
 
 /// A transport error after the draft was saved: the engine's state is not known.
@@ -204,7 +210,10 @@ fn back_up_layout(store: &Path, status: &DaemonStatus) -> std::io::Result<PathBu
             format!("{} is a symbolic link", directory.display()),
         ));
     }
-    let layout = serde_json::to_vec_pretty(&status.audio.profile)?;
+    let mut layout = status.audio.profile.clone();
+    // Whoever goes back to this layout later has perhaps revoked a device meanwhile.
+    layout.known_devices = Default::default();
+    let layout = serde_json::to_vec_pretty(&layout)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |t| t.as_secs());
@@ -263,6 +272,8 @@ pub fn run(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
         "stop" => stop(rest, output),
         "consent" => consent(rest, output),
         "arm" | "disarm" => arm(rest, command == "arm", output),
+        "resume" => resume(rest, output),
+        "at-start" => at_start(rest, output),
         _ => Err(usage()),
     }
 }
@@ -474,7 +485,8 @@ pub fn apply_config(
             "laterLayoutsSavedAs": backups.get(1..).unwrap_or_default(),
             "replans": replans,
             "matchesDesired": report.matches_desired, "audioApplied": report.audio_applied,
-            "devices": report.devices, "warnings": report.warnings, "notes": report.notes,
+            "devices": report.devices, "resume": report.resume,
+            "warnings": report.warnings, "notes": report.notes,
         }),
     )
     .map_err(|e| report_lost(e, desired.revision, steps))
@@ -882,12 +894,12 @@ fn find_device<'a>(
     })
 }
 
-/// Allow the microphone or arm the output `device`, or take that back.
-fn permission(side: DeviceType, device: &PhysicalDevice, on: bool) -> APICommand {
+/// Allow the microphone or arm the output `device`, as it was listed.
+fn permission(side: DeviceType, device: &PhysicalDevice) -> APICommand {
     if side == DeviceType::Source {
-        APICommand::SetMicConsent(device.node_id, device.id, on)
+        APICommand::SetMicConsent(device.node_id, device.id, true)
     } else {
-        APICommand::SetOutputArmed(device.node_id, device.id, on)
+        APICommand::SetOutputArmed(device.node_id, device.id, true)
     }
 }
 
@@ -910,7 +922,7 @@ pub fn permit_in(
         }
         let mut revision = status.audio.profile_revision;
         match engine
-            .run_at(&mut revision, permission(side, device, true))
+            .run_at(&mut revision, permission(side, device))
             .map_err(transport)?
         {
             Ran::Done => return Ok(()),
@@ -931,23 +943,246 @@ pub fn device_command(
     output: &mut impl Write,
 ) -> Result<(), CliError> {
     let mut engine = Engine::connect().map_err(not_reachable)?;
-    // A revoke or a disarm does not wait for a command before it. The daemon may list a new device
-    // only once that one is done.
-    let last = (!on).then(|| engine.last_status().ok()).flatten();
-    let status = match last {
-        Some(status) if find_device(&status, side, device).is_ok() => status,
-        _ => engine.status().map_err(transport)?,
-    };
+    if !on {
+        return withdraw(engine, side, device, mode, output);
+    }
+    let status = engine.status().map_err(transport)?;
     let found = find_device(&status, side, device)?;
-    let command = permission(side, found, on);
+    let command = permission(side, found);
     if let Err(message) = engine.run(command).map_err(transport)? {
         return Err(rejected(message));
     }
+    // It is done, whatever comes of this question. The yes to every start can be for another device
+    // of its name.
+    let after = engine.status().ok();
+    let known = after.iter().flat_map(|status| &status.audio.known_devices);
+    let every_start = known
+        .filter(|known| known.at_start && known.state == KnownDeviceState::InUse)
+        .find(|known| known.is(side, found.name.as_deref()));
+    let until = match every_start {
+        Some(_) => "you take it back: Mixyard uses it again at every start (see at-start)",
+        None => "the audio engine restarts or the device goes away (see resume)",
+    };
     write_json(
         output,
         &json!({"schemaVersion": 1, "mode": mode, "device": found.name, "nodeId": found.node_id,
-            "serial": found.serial, "enabled": on,
-            "until": "the audio engine restarts or the device goes away"}),
+            "serial": found.serial, "enabled": true, "atStart": every_start.is_some(),
+            "until": until, "note": every_start.and_then(status::built_in_note)}),
+    )
+}
+
+/// Revoke or disarm `device` by its name, whether it is connected or not.
+fn withdraw(
+    mut engine: Engine,
+    side: DeviceType,
+    device: &str,
+    mode: &'static str,
+    output: &mut impl Write,
+) -> Result<(), CliError> {
+    let report = match take_back(&mut engine, side, device, mode) {
+        // The daemon ends its connections when its audio engine stops, and takes this back also
+        // without one. Twice does no harm.
+        Err(e) if e.code == UNREACHABLE => {
+            let mut engine = Engine::connect().map_err(not_reachable)?;
+            take_back(&mut engine, side, device, mode)?
+        }
+        report => report?,
+    };
+    write_json(output, &report)
+}
+
+fn take_back(
+    engine: &mut Engine,
+    side: DeviceType,
+    device: &str,
+    mode: &'static str,
+) -> Result<Value, CliError> {
+    // This does not wait for a command before it. The daemon may list a new device only once that
+    // one is done.
+    let last = engine.last_status().map_err(transport)?;
+    let (status, engine_runs) = match find_device(&last, side, device) {
+        Ok(_) => (last, true),
+        Err(_) => match engine.status() {
+            Ok(status) => (status, true),
+            Err(e) if matches!(e.downcast_ref(), Some(Unavailable::EngineNotReady)) => {
+                (last, false)
+            }
+            Err(e) => return Err(transport(e)),
+        },
+    };
+    let (found, missing) = match find_device(&status, side, device) {
+        Ok(found) => (Some(found), None),
+        // A number that no device has says nothing about which one it was.
+        Err(e) if e.code != "no-such-device" || device.parse::<u32>().is_ok() => return Err(e),
+        Err(e) => (None, Some(e)),
+    };
+    let name = found.and_then(|found| found.name.as_deref());
+    let name = name.unwrap_or(device);
+    let known = (status.audio.known_devices.iter()).any(|known| known.is(side, Some(name)));
+    // Also for a name the daemon does not know: it may have failed to save that it forgot it.
+    let command = APICommand::WithdrawDevice(side, name.into());
+    match engine.run(command).map_err(transport)? {
+        Ok(_) => {}
+        Err(message) if message == ENGINE_STOPPED => return Err(transport(anyhow!(message))),
+        Err(message) => return Err(rejected(message)),
+    }
+    // Before the engine has listed the devices, nobody can say that there is none of that name.
+    if let Some(missing) = missing.filter(|_| !known && engine_runs) {
+        return Err(missing);
+    }
+    Ok(json!({"schemaVersion": 1, "mode": mode, "device": name,
+            "nodeId": found.map(|found| found.node_id), "serial": found.map(|found| found.serial),
+            "enabled": false, "atStart": false, "until": "you allow it again"}))
+}
+
+/// The one known device by PipeWire node id or `node.name`.
+fn known_device<'a>(
+    status: &'a DaemonStatus,
+    device: &str,
+) -> Result<&'a KnownDeviceStatus, CliError> {
+    let id = device.parse::<u32>().ok();
+    // By the listing, not the name: another device of that name is not the known one.
+    let with_id = |known: &KnownDeviceStatus| {
+        let devices = &status.audio.devices[known.direction];
+        (devices.iter()).any(|d| Some(d.node_id) == id && Some(d.id) == known.listing)
+    };
+    let found: Vec<_> = (status.audio.known_devices.iter())
+        .filter(|known| known.name == device || with_id(known))
+        .collect();
+    match found[..] {
+        [known] => Ok(known),
+        [] => Err(CliError::new(
+            "no-such-device",
+            format!(
+                "Mixyard knows no device {device:?} that you have allowed; `mixyard consent grant` \
+                 and `mixyard arm` allow one"
+            ),
+            3,
+        )),
+        _ => {
+            let candidate = |known: &&KnownDeviceStatus| {
+                let kind = status::kind(known.direction);
+                let listed = (status.audio.devices[known.direction].iter())
+                    .find(|device| Some(device.id) == known.listing);
+                let node = listed.map_or("not connected".into(), |d| format!("node {}", d.node_id));
+                let label = known.description.as_deref().unwrap_or(&known.name);
+                format!("the {kind} {label:?} ({:?}, {node})", known.name)
+            };
+            let candidates: Vec<_> = found.iter().map(candidate).collect();
+            Err(CliError::new(
+                "ambiguous-device",
+                format!(
+                    "{device:?} can be {}; nothing was changed. Choose by the node id, or in the web \
+                     UI",
+                    candidates.join(" or ")
+                ),
+                3,
+            ))
+        }
+    }
+}
+
+/// `resume [DEVICE ...]`: the devices from before the start, attached and allowed again. Nothing
+/// else changes.
+fn resume(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
+    let args = without_double_dash(args, 0);
+    let mut engine = Engine::connect().map_err(not_reachable)?;
+    let status = engine.status().map_err(transport)?;
+    let mut wanted: Vec<&KnownDeviceStatus> = vec![];
+    for device in &args {
+        let known = known_device(&status, text(device)?)?;
+        if !wanted
+            .iter()
+            .any(|w| w.is(known.direction, Some(&known.name)))
+        {
+            wanted.push(known);
+        }
+    }
+    if args.is_empty() {
+        wanted.extend(&status.audio.known_devices);
+    }
+    let takes = |known: &KnownDeviceStatus| match known.state {
+        KnownDeviceState::Waiting | KnownDeviceState::Unsure => true,
+        // Not the device the user allowed: only when named.
+        KnownDeviceState::Different => !args.is_empty(),
+        _ => false,
+    };
+    let taken: Vec<_> = (wanted.iter().filter(|known| takes(known)))
+        .filter_map(|known| Some((known.direction, known.name.clone(), known.listing?)))
+        .collect();
+    let results = match taken.is_empty() {
+        true => vec![],
+        false => engine
+            .resume(taken.clone())
+            .map_err(transport)?
+            .map_err(rejected)?,
+    };
+    let after = engine.status().map_err(transport)?;
+    let report = |resumed: bool| {
+        let taken = |known: &KnownDeviceStatus| {
+            (taken.iter()).any(|(side, name, _)| known.is(*side, Some(name)))
+        };
+        let known = after.audio.known_devices.iter();
+        let known = known.filter(|k| wanted.iter().any(|w| k.is(w.direction, Some(&w.name))));
+        known
+            .filter(|k| match resumed {
+                true => taken(k) && k.state == KnownDeviceState::InUse,
+                false => k.state != KnownDeviceState::InUse,
+            })
+            .map(|known| status::known_report(known, &after))
+            .collect::<Vec<_>>()
+    };
+    let problems: Vec<_> = (results.iter())
+        .filter_map(|device| Some((device, device.problem.as_ref()?)))
+        .collect();
+    write_json(
+        output,
+        &json!({"schemaVersion": 1, "mode": "engine-resume", "resumed": report(true),
+            "notResumed": report(false),
+            "problems": problems.iter().map(|(device, problem)| json!({
+                "device": device.name, "kind": status::kind(device.direction),
+                "used": device.used, "message": problem,
+            })).collect::<Vec<_>>()}),
+    )?;
+    if problems.is_empty() {
+        return Ok(());
+    }
+    let problems = (problems.iter()).map(|(device, problem)| format!("{}: {problem}", device.name));
+    Err(rejected(format!(
+        "Not everything is back; the report says what is. {}",
+        problems.collect::<Vec<_>>().join("; ")
+    )))
+}
+
+/// `at-start DEVICE on|off`
+fn at_start(args: &[OsString], output: &mut impl Write) -> Result<(), CliError> {
+    let args = without_double_dash(args, 0);
+    let [device, on] = args.as_slice() else {
+        return Err(usage());
+    };
+    let on = match text(on)? {
+        "on" => true,
+        "off" => false,
+        _ => return Err(usage()),
+    };
+    let mut engine = Engine::connect().map_err(not_reachable)?;
+    let status = engine.status().map_err(transport)?;
+    let known = known_device(&status, text(device)?)?;
+    let command =
+        APICommand::SetAllowedAtStart(known.direction, known.name.clone(), known.listing, on);
+    if let Err(message) = engine.run(command).map_err(transport)? {
+        return Err(rejected(message));
+    }
+    let message = match (known.direction, on) {
+        (DeviceType::Source, true) => "Mixyard listens to it from every start on, without asking",
+        (DeviceType::Target, true) => "Mixyard plays on it from every start on, without asking",
+        (_, false) => "Mixyard asks before it uses it after a start",
+    };
+    let built_in = on.then(|| status::built_in_note(known)).flatten();
+    write_json(
+        output,
+        &json!({"schemaVersion": 1, "mode": "engine-at-start", "device": known.name, "atStart": on,
+            "message": message, "note": built_in}),
     )
 }
 
@@ -1026,6 +1261,58 @@ mod tests {
             find_device(&status, DeviceType::Target, "mic.node")
                 .unwrap_err()
                 .code,
+            "no-such-device"
+        );
+    }
+
+    #[test]
+    fn a_known_device_is_taken_only_if_just_one_is_meant() {
+        let mut status = DaemonStatus::default();
+        let mut add = |direction, node_id, name: &str| {
+            let listing = ulid::Ulid::generate();
+            status.audio.devices[direction].push(PhysicalDevice {
+                id: listing,
+                node_id,
+                name: Some(name.into()),
+                ..Default::default()
+            });
+            status.audio.known_devices.push(KnownDeviceStatus {
+                direction,
+                name: name.into(),
+                description: Some(format!("The {name}")),
+                strips: vec![],
+                state: KnownDeviceState::Waiting,
+                listing: Some(listing),
+                at_start: false,
+                unrecognisable: None,
+                built_in: false,
+                problem: None,
+                by_itself: false,
+            });
+        };
+        add(DeviceType::Source, 42, "headset");
+        add(DeviceType::Target, 43, "headset");
+        add(DeviceType::Target, 44, "42");
+        let error = known_device(&status, "headset").unwrap_err();
+        assert_eq!(error.code, "ambiguous-device");
+        for part in ["microphone", "output", "node 42", "node 43"] {
+            assert!(error.message.contains(part), "{}", error.message);
+        }
+        // The node id of one, and the name of another.
+        let error = known_device(&status, "42").unwrap_err();
+        assert_eq!(error.code, "ambiguous-device");
+        assert_eq!(known_device(&status, "43").unwrap().name, "headset");
+        // A second device of the name is not the one that is known.
+        status.audio.devices[DeviceType::Target].push(PhysicalDevice {
+            id: ulid::Ulid::generate(),
+            node_id: 45,
+            name: Some("headset".into()),
+            ..Default::default()
+        });
+        let error = known_device(&status, "45").unwrap_err();
+        assert_eq!(error.code, "no-such-device");
+        assert_eq!(
+            known_device(&status, "x").unwrap_err().code,
             "no-such-device"
         );
     }

@@ -5,6 +5,7 @@ import Mixer from "@/views/Mixer.vue";
 import ApplicationsList from "@/views/desktop/applications/ApplicationsList.vue";
 import {nextTick, ref} from "vue";
 import Settings from "@/views/Settings.vue";
+import KnownDevices from "@/views/desktop/devices/KnownDevices.vue";
 import PhysicalDevices from "@/views/desktop/devices/PhysicalDevices.vue";
 
 const activeTab = ref('matrix');
@@ -21,6 +22,7 @@ async function switchTab(tab) {
 
 <template>
   <div class="content">
+    <KnownDevices/>
     <div class="mix_wrap">
       <Mixer :is_source="true"/>
       <Mixer :is_source="false"/>

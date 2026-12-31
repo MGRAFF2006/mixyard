@@ -447,6 +447,22 @@ pub fn plan(desired: &Desired, status: &DaemonStatus) -> Plan {
                 ));
             }
         }
+        // A device from before the start that would come back to this strip, by itself or with
+        // `mixyard resume`.
+        for known in &status.audio.known_devices {
+            let attached = |a: &PhysicalDeviceDescriptor| a.name.as_ref() == Some(&known.name);
+            if known.strips.contains(&strip.id)
+                && device.as_ref() != Some(&known.name)
+                && !strip.attached.iter().any(attached)
+            {
+                out.steps.push(step(
+                    "forget-device",
+                    name,
+                    known.name.clone(),
+                    APICommand::ForgetDevice(known.direction, known.name.clone(), strip.id),
+                ));
+            }
+        }
         if let (Some(device), None) = (device, keep_index) {
             let side = if is_target(*kind) {
                 DeviceType::Target
@@ -803,6 +819,34 @@ mod tests {
             .iter()
             .map(|s| (s.action, s.subject.as_str()))
             .collect()
+    }
+
+    #[test]
+    fn apply_forgets_a_device_that_would_come_back_where_the_profile_wants_another() {
+        use pipeweaver_ipc::commands::{KnownDeviceState, KnownDeviceStatus};
+        let mut status = matching();
+        let strip = strips(&status)[0].id;
+        let known = |name: &str| KnownDeviceStatus {
+            direction: DeviceType::Source,
+            name: name.into(),
+            description: None,
+            strips: vec![strip],
+            state: KnownDeviceState::Missing,
+            listing: None,
+            at_start: true,
+            unrecognisable: None,
+            built_in: false,
+            problem: None,
+            by_itself: false,
+        };
+        status.audio.known_devices = vec![known("mic.node"), known("other.mic")];
+        let steps = plan(&desired(), &status).steps;
+        assert_eq!(steps.len(), 1, "{steps:?}");
+        assert!(matches!(
+            &steps[0].command,
+            APICommand::ForgetDevice(DeviceType::Source, name, id)
+                if name == "other.mic" && *id == strip
+        ));
     }
 
     #[test]

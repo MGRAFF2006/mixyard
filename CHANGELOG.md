@@ -95,6 +95,17 @@ branch provides today.
   start for the packaged binaries and `starter.json` (#186, #187).
 - **Mix management in the web UI.** The Mixes tab creates, renames and deletes
   mixes; one that an output plays cannot be deleted.
+- **Your devices come back after a restart.** Until now you had to attach and
+  allow them again, and the way the guide suggested, `mixyard apply`, also undid
+  every level and send changed in the UI. Now one click on the page, or `mixyard
+  resume`, uses the same devices as last time and changes nothing else. With
+  "Allow at every start" in a device's menu (`mixyard at-start`) it needs no
+  click: on from the start for headphones and speakers, off for microphones until
+  you switch it on. Mixyard does it only for a device it recognises for certain,
+  so never for a USB microphone without a serial number of its own;
+  a device that is not connected is used once it is. Revoking, disarming or
+  detaching a device ends it. Devices allowed with an earlier version have to be
+  allowed once more ([rules](docs/cli.md#your-devices-after-a-restart)).
 - **Mixes that go into other mixes.** Send a whole mix, such as "Music" with
   your players at their balance, into others at one level: a change in Music is
   heard wherever it goes. In the Mixes tab the mixes are the columns after the
@@ -123,6 +134,10 @@ branch provides today.
 
 ### Changed
 
+- **An output whose mute follows its device opens cleanly.** Unmuting the
+  device on the desktop no longer lets a send be heard that was removed just
+  before. A mix with many mixes in it shows faster, and a send at −90 dB no
+  longer counts as heard.
 - **Other users of the same computer cannot connect to your Mixyard** (#159).
   The web UI and the control API answer only the user who runs the daemon. What
   this does not cover is in [SECURITY.md](SECURITY.md).

@@ -2,7 +2,7 @@ use crate::registry::device::hardware;
 use crate::registry::port::RegistryPort;
 use crate::store::Store;
 use crate::store::utils::get_media_class;
-use crate::{DeviceNode, Direction, MediaClass, NodePort};
+use crate::{DeviceLevel, DeviceNode, Direction, MediaClass, NodePort};
 use anyhow::{Result, anyhow, bail};
 use enum_map::EnumMap;
 use pipeweaver_shared::DeviceHardware;
@@ -13,6 +13,7 @@ use pipewire::keys::{
 use pipewire::node::{Node, NodeChangeMask, NodeListener};
 use pipewire::registry::{GlobalObject, RegistryRc};
 use pipewire::spa::param::ParamType;
+use pipewire::spa::pod::deserialize::PodDeserializer;
 use pipewire::spa::pod::serialize::PodSerializer;
 use pipewire::spa::pod::{Pod, Property, Value, ValueArray, object};
 use pipewire::spa::sys::{SPA_PROP_channelVolumes, SPA_PROP_mute};
@@ -44,6 +45,7 @@ pub fn handle_device_node(
 
         let bound: Option<Node> = registry.bind(global).ok();
         let info_local = listener_store.clone();
+        let param_local = listener_store.clone();
         let core_local = core.clone();
         if let Some(proxy) = bound {
             let listener = proxy
@@ -72,6 +74,19 @@ pub fn handle_device_node(
                         }
                     }
                 })
+                .param(move |_seq, _type, index, _next, param| {
+                    // Mixyard: only the answers to `ask_level`. The first with a volume are the node's
+                    // own controls, later ones those of what is inside it.
+                    if let Some(level) = param.and_then(level_of)
+                        && level.volume.is_some()
+                        && let Some(store) = param_local.upgrade()
+                        && let Some(node) = store.borrow_mut().unmanaged_device_node_get(id)
+                        && index <= node.level_index
+                    {
+                        node.level = level;
+                        node.level_index = index;
+                    }
+                })
                 .register();
 
             node._proxy = Some(proxy);
@@ -80,6 +95,26 @@ pub fn handle_device_node(
         // All unmanaged nodes should be handled, even if they don't have a parent
         store.unmanaged_device_node_add(id, node);
     }
+}
+
+/// Mixyard: what a node's `Props` say about its volume and mute.
+fn level_of(props: &Pod) -> Option<DeviceLevel> {
+    let (_, value) = PodDeserializer::deserialize_any_from(props.as_bytes()).ok()?;
+    let Value::Object(props) = value else {
+        return None;
+    };
+    let get = |key| (props.properties.iter()).find(|prop| prop.key == key);
+    let volume = match get(SPA_PROP_channelVolumes).map(|prop| &prop.value) {
+        Some(Value::ValueArray(ValueArray::Float(channels))) => {
+            (channels.iter().copied().reduce(f32::max)).map(|v| (v.cbrt() * 100.0).round() as u8)
+        }
+        _ => None,
+    };
+    let muted = match get(SPA_PROP_mute).map(|prop| &prop.value) {
+        Some(Value::Bool(muted)) => Some(*muted),
+        _ => None,
+    };
+    Some(DeviceLevel { volume, muted })
 }
 
 pub(crate) struct RegistryDeviceNode {
@@ -100,6 +135,10 @@ pub(crate) struct RegistryDeviceNode {
     pub name: Option<String>,
     /// Mixyard: its own, for a node without a PipeWire device.
     pub hardware: DeviceHardware,
+
+    /// Mixyard: the volume and mute of the node itself, as last asked for ([`Self::ask_level`]).
+    pub level: DeviceLevel,
+    pub level_index: u32,
 
     pub(crate) _proxy: Option<Node>,
     pub(crate) _listener: Option<NodeListener>,
@@ -155,6 +194,8 @@ impl TryFrom<&DictRef> for RegistryDeviceNode {
             description,
             name,
             hardware: DeviceHardware::default(),
+            level: DeviceLevel::default(),
+            level_index: u32::MAX,
 
             _proxy: None,
             _listener: None,
@@ -276,6 +317,15 @@ impl RegistryDeviceNode {
             muted: self.muted,
 
             ports,
+        }
+    }
+
+    /// Mixyard: has PipeWire report `level` anew. Until it has, none is known.
+    pub fn ask_level(&mut self) {
+        self.level = DeviceLevel::default();
+        self.level_index = u32::MAX;
+        if let Some(proxy) = &self._proxy {
+            proxy.enum_params(0, Some(ParamType::Props), 0, u32::MAX);
         }
     }
 

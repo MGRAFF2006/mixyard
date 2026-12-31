@@ -37,7 +37,9 @@ first setup step by step, and how to run Mixyard as a service.
 Mixyard starts without your real devices and never sets your default input or
 output. While no other output exists, your desktop may pick a Mixyard device by
 itself until a real one is back. Mixyard uses a microphone only after you allow it and plays on an output
-only after you arm it, again after every restart.
+only after you arm it. After a restart, headphones and speakers it recognises for certain play again
+by themselves, and one click brings the rest back; you choose for each device whether Mixyard asks
+(["After a restart"](docs/install-linux.md#after-a-restart)).
 
 ## What it does
 

@@ -1,5 +1,7 @@
 use crate::APP_NAME;
-use crate::handler::packet::{Messenger, device_cut_ahead, handle_packet};
+use crate::handler::packet::{
+    Messenger, by_last_name, device_cut_ahead, handle_packet, needs_no_engine,
+};
 use crate::handler::pipewire::components::audio_filters::pwv::effects;
 use crate::servers::http_guard::{loopback_guard, note_user};
 use actix_cors::Cors;
@@ -251,13 +253,15 @@ async fn websocket(
                         }
                         AggregatedMessage::Text(msg) => {
                             match serde_json::from_slice::<WebsocketRequest>(msg.as_ref()) {
-                                Ok(request) => {
+                                Ok(mut request) => {
                                     // A revoke or disarm cuts its device off now, however long
                                     // the requests before it take (#160, #164).
-                                    let cut = match &request.data {
-                                        DaemonRequest::Pipewire(command) => device_cut_ahead(command),
-                                        _ => None,
-                                    };
+                                    let mut cut = None;
+                                    if let DaemonRequest::Pipewire(command) = request.data {
+                                        let command = by_last_name(command);
+                                        cut = device_cut_ahead(&command);
+                                        request.data = DaemonRequest::Pipewire(command);
+                                    }
                                     if requests.try_send((request, cut)).is_err() {
                                         break Some(CloseReason {
                                             code: CloseCode::Policy,
@@ -455,7 +459,7 @@ async fn execute_command(
 ) -> HttpResponse {
     let data = app_data.read().await;
 
-    if !*data.manager_alive.borrow() {
+    if !*data.manager_alive.borrow() && !needs_no_engine(&request.0) {
         return HttpResponse::ServiceUnavailable().json(DaemonResponse::Err(
             "PipeWire manager is not running".to_string(),
         ));

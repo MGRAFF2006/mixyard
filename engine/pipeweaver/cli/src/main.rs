@@ -37,6 +37,8 @@ Usage:
   mixyard mute|unmute [--store DIRECTORY] OUTPUT
   mixyard consent grant|revoke DEVICE
   mixyard arm|disarm DEVICE
+  mixyard resume [DEVICE ...]
+  mixyard at-start DEVICE on|off
   mixyard effects [presets]
   mixyard effects show|on|off|remove CHANNEL
   mixyard effects preset CHANNEL PRESET
@@ -63,8 +65,13 @@ makes the config the draft and the engine's state (`apply` alone re-applies
 the draft); `set` (send level in dB), `mute` and `unmute` change the draft and
 the engine together; `status` compares the engine with the draft. `apply`
 needs --reviewed when the profile routes a microphone or feeds a recording
-input. DEVICE is a PipeWire node id or node.name. Consent and arming last
-until the audio engine restarts.
+input. DEVICE is a PipeWire node id or node.name.
+
+After a restart `resume` attaches and allows the devices you used before, and
+changes nothing else (`apply` would put your levels back to the draft's). With
+`at-start DEVICE on` Mixyard does that by itself at every start, for a device
+it recognises for certain: outputs have it on from the first `arm`, microphones
+only when you switch it on. `consent revoke` and `disarm` end it.
 
 `effects` changes what a source or output (CHANNEL) sounds like, at once:
 `effects presets` lists ready-made settings and every parameter, `effects
@@ -177,6 +184,8 @@ mod tests {
             vec!["mute"],
             vec!["consent", "allow", "mic"],
             vec!["arm"],
+            vec!["at-start", "mic"],
+            vec!["at-start", "mic", "maybe"],
             vec!["stop", "now"],
             vec!["setup", "now"],
             vec!["apply", "a.json", "b.json"],

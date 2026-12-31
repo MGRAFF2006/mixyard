@@ -1862,6 +1862,7 @@ dependencies = [
  "rust-ini",
  "serde",
  "serde_json",
+ "sha1",
  "simplelog",
  "strum",
  "tokio",

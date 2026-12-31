@@ -43,7 +43,6 @@ pub use types::{ManagedFilter, ManagedLink, ManagedLinkMap, NodeStoreState, Pend
 pub(crate) use types::{ManagedNode, PortLocation, PortRef};
 pub(crate) use types::{NOTHING_REMEMBERED, TargetKey};
 
-use crate::PipewireReceiver;
 use crate::default_device::DefaultDevice;
 use crate::registry::client::RegistryClient;
 use crate::registry::client_node::RegistryClientNode;
@@ -52,6 +51,7 @@ use crate::registry::device_node::RegistryDeviceNode;
 use crate::registry::factory::RegistryFactory;
 use crate::registry::link::RegistryLink;
 use crate::registry::metadata::MetadataStore;
+use crate::{DeviceLevel, PipewireReceiver, oneshot};
 use log::{debug, info, warn};
 use std::collections::HashMap;
 use std::sync::mpsc;
@@ -109,6 +109,9 @@ pub(crate) struct Store {
     // Pending Stuff
     pub(crate) pending_link_syncs: Vec<PendingLinkSync>,
     pub(crate) pending_device_syncs: HashMap<i32, (u32, u32)>,
+    /// Mixyard: who waits for a device node's level, by the sync after which it is known, with the
+    /// node's id and serial.
+    pending_levels: HashMap<i32, (u32, u32, oneshot::Sender<anyhow::Result<DeviceLevel>>)>,
     /// Mixyard: device nodes Mixyard unmuted whose report PipeWire has not
     /// sent yet, and when the unmute was sent.
     pub(crate) pending_unmutes: HashMap<u32, std::time::Instant>,
@@ -118,7 +121,7 @@ pub(crate) struct Store {
     // Mixyard: confirmed link groups whose device's serial changed (see managed_link_ready_check).
     pub(crate) mismatched_links: Vec<Ulid>,
     /// Mixyard: the devices cut off now, by cut: their `object.serial` and side (see `cuts`).
-    device_cuts: HashMap<u64, (u32, crate::CutSide)>,
+    device_cuts: HashMap<u64, (crate::CutDevice, crate::CutSide)>,
     /// Mixyard (#193): the sync whose `done` ends the listing of the graph at connection.
     initial_sync_seq: Option<i32>,
     /// Mixyard (#193): the devices of that listing still to be reported (see `initial`).
@@ -163,6 +166,7 @@ impl Store {
 
             pending_link_syncs: vec![],
             pending_device_syncs: HashMap::new(),
+            pending_levels: HashMap::new(),
             pending_unmutes: HashMap::new(),
             failed_links: vec![],
             mismatched_links: vec![],

@@ -1,8 +1,11 @@
 mod default;
+mod known;
 mod matrix;
 pub use matrix::ButtonMute;
 mod migrate;
 mod session;
+
+pub use known::{HardwareIdentity, KnownDevice, KnownDevices, Likeness};
 
 pub use matrix::{
     MAX_MIX_NAME_LENGTH, MAX_MIXES, MAX_SEND_DB, MAX_SOURCES, MIN_SEND_DB, db_to_gain,
@@ -56,6 +59,10 @@ pub struct Profile {
     /// (`Source`) or the virtual target it records from (`Target`), by process and name.
     #[serde(default)]
     pub application_routes: EnumMap<DeviceType, HashMap<String, HashMap<String, Ulid>>>,
+
+    /// Mixyard: the real devices the user allowed, to bring them back after a start.
+    #[serde(default)]
+    pub known_devices: KnownDevices,
 }
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]

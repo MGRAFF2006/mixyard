@@ -19,6 +19,7 @@ use pipewire::spa::utils::dict::DictRef;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Cursor;
+use std::path::{Component, Path, PathBuf};
 use std::rc::Weak;
 
 pub fn handle_device(
@@ -132,7 +133,12 @@ pub fn handle_device(
                         }
 
                         if let Some(volume) = current_volume {
-                            store.unmanaged_device_node_volume_changed(id, route_dev, volume);
+                            store.unmanaged_device_node_volume_changed(
+                                id,
+                                route_dev,
+                                route_index,
+                                volume,
+                            );
                         }
                         if let Some(mute) = current_mute {
                             store.unmanaged_device_node_mute_changed(
@@ -160,11 +166,49 @@ pub fn handle_device(
 /// the description is the name the user may have given it.
 pub(crate) fn hardware(props: &DictRef) -> DeviceHardware {
     let get = |key| props.get(key).map(str::to_string);
+    let sysfs_path = get("device.sysfs.path");
     DeviceHardware {
         bluetooth_address: get("api.bluez5.address"),
         bluetooth_name: get("device.alias"),
-        sysfs_path: get("device.sysfs.path"),
+        usb_serial: (sysfs_path.as_deref()).and_then(|card| usb_serial(&sysfs_root(), card)),
+        sysfs_path,
+        vendor_id: get("device.vendor.id"),
+        product_id: get("device.product.id"),
+        serial: get("device.serial"),
     }
+}
+
+fn sysfs_root() -> PathBuf {
+    // Test only: the audio suite's USB devices are not real.
+    #[cfg(feature = "fault-injection")]
+    if let Some(root) = std::env::var_os("MIXYARD_FAULT_SYSFS") {
+        return root.into();
+    }
+    "/sys".into()
+}
+
+/// The serial number of the USB device that this sound card (its path in sysfs) belongs to. PipeWire's
+/// `device.serial` is udev's `ID_SERIAL`, which is there without one too. A number that is empty or
+/// all zeros is none.
+fn usb_serial(sysfs: &Path, card: &str) -> Option<String> {
+    let card = card.strip_prefix("/sys").unwrap_or(card);
+    let card = Path::new(card.strip_prefix('/')?);
+    if !card.starts_with("devices") || card.components().any(|part| part == Component::ParentDir) {
+        return None;
+    }
+    // The card is in an interface of the device: `1-4.2:1.0` in `1-4.2`. Only that directory is the
+    // device's: above it are the hubs it is plugged into, which can have a number too.
+    let device = card.ancestors().find_map(|interface| {
+        let (device, _) = interface.file_name()?.to_str()?.split_once(':')?;
+        interface.parent().filter(|at| at.ends_with(device))
+    })?;
+    let device = sysfs.join(device);
+    if !device.join("idVendor").is_file() || !device.join("idProduct").is_file() {
+        return None;
+    }
+    let serial = std::fs::read_to_string(device.join("serial")).ok()?;
+    let serial = serial.trim();
+    (!serial.chars().all(|c| c == '0')).then(|| serial.to_string())
 }
 
 #[allow(unused)]
@@ -184,6 +228,8 @@ pub(crate) struct RegistryDevice {
     /// Mixyard: PipeWire's last mute report per route device, with the index
     /// of the route it was for. Kept even before the route's node exists.
     pub(crate) route_mutes: HashMap<u32, (u32, bool)>,
+    /// Mixyard: the same for its volume.
+    pub(crate) route_volumes: HashMap<u32, (u32, u8)>,
 }
 
 #[derive(Debug)]
@@ -214,6 +260,7 @@ impl From<&DictRef> for RegistryDevice {
             nodes: vec![],
             active_routes: HashMap::new(),
             route_mutes: HashMap::new(),
+            route_volumes: HashMap::new(),
         }
     }
 }
@@ -294,5 +341,52 @@ impl RegistryDevice {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::usb_serial;
+    use std::fs;
+    use std::path::Path;
+
+    const HUB: &str = "devices/pci0000:00/0000:00:14.0/usb1/1-4";
+
+    fn usb(sysfs: &Path, at: &str, serial: Option<&str>) {
+        let at = sysfs.join(at);
+        fs::create_dir_all(&at).unwrap();
+        fs::write(at.join("idVendor"), "0d8c\n").unwrap();
+        fs::write(at.join("idProduct"), "0014\n").unwrap();
+        if let Some(serial) = serial {
+            fs::write(at.join("serial"), serial).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_serial_number_is_the_devices_own_and_not_its_hubs() {
+        let sysfs = std::env::temp_dir().join(format!("mixyard-sysfs-{}", ulid::Ulid::generate()));
+        let device = format!("{HUB}/1-4.2");
+        let card = format!("/{device}/1-4.2:1.0/sound/card3");
+        assert_eq!(usb_serial(&sysfs, &card), None, "it has gone");
+        usb(&sysfs, HUB, Some("HUB1\n"));
+        assert_eq!(usb_serial(&sysfs, &card), None, "only its hub is there");
+        fs::create_dir_all(sysfs.join(&device)).unwrap();
+        assert_eq!(usb_serial(&sysfs, &card), None, "it is going");
+        usb(&sysfs, &device, None);
+        assert_eq!(usb_serial(&sysfs, &card), None);
+        for none in ["\n", "000000000000\n"] {
+            usb(&sysfs, &device, Some(none));
+            assert_eq!(usb_serial(&sysfs, &card), None, "{none:?}");
+        }
+        usb(&sysfs, &device, Some("A1B2 \n"));
+        assert_eq!(usb_serial(&sysfs, &card).as_deref(), Some("A1B2"));
+        assert_eq!(
+            usb_serial(&sysfs, &format!("/sys{card}")).as_deref(),
+            Some("A1B2")
+        );
+        for elsewhere in ["", "card0", "/etc/x", &format!("/devices/../{device}/x")] {
+            assert_eq!(usb_serial(&sysfs, elsewhere), None, "{elsewhere}");
+        }
+        fs::remove_dir_all(sysfs).unwrap();
     }
 }

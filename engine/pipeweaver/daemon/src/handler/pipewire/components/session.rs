@@ -11,7 +11,11 @@
 //! reuses a serial while it runs, so a device that goes away and comes back, or another node
 //! that takes over its id, holds no grant. Grants live in the [`PipewireManager`], which every
 //! engine start creates anew: a daemon restart, an audio reset, a buffer-size change, a crash
-//! or a PipeWire restart forgets them all. They are never written to the profile.
+//! or a PipeWire restart forgets them all. They are never written to the profile. What the profile
+//! holds is which devices the user allowed: with those, `known.rs` gives a new grant without a
+//! question to a device that is for certain the same one, if the user wants it at every start (as
+//! for outputs from the first arming on, for microphones only when switched on), and to any other
+//! only when the user says so.
 //!
 //! Every link to or from a real device is created by [`SessionGrants::capture_link`] and
 //! [`SessionGrants::playback_link`], and refused once more where links are made
@@ -21,6 +25,7 @@
 //! gets it ([`device_cut_ahead`]), so a command that waits for PipeWire does not hold it up.
 
 use crate::handler::pipewire::components::filters::FilterManagement;
+use crate::handler::pipewire::components::level::{By, OutputLevel};
 use crate::handler::pipewire::components::links::LinkManagement;
 use crate::handler::pipewire::components::mute::MuteManager;
 use crate::handler::pipewire::components::node::NodeManagement;
@@ -29,7 +34,9 @@ use crate::handler::pipewire::manager::PipewireManager;
 use anyhow::{Result, anyhow, bail};
 use log::{debug, info, warn};
 use pipeweaver_ipc::commands::{APICommand, AttachmentState};
-use pipeweaver_pipewire::{CutSide, DeviceCut, DeviceCutter, DeviceNode, LinkType, MediaClass};
+use pipeweaver_pipewire::{
+    CutDevice, CutSide, DeviceCut, DeviceCutter, DeviceNode, LinkType, MediaClass,
+};
 use pipeweaver_profile::PhysicalDeviceDescriptor;
 use pipeweaver_shared::{DeviceType, NodeType};
 use std::collections::{HashMap, HashSet};
@@ -42,7 +49,7 @@ use ulid::Ulid;
 const BRIDGE_READY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What a grant allows.
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub(crate) enum Grant {
     /// Capture from a real input (microphone consent).
     Capture,
@@ -71,6 +78,9 @@ impl DeviceIdentity {
 pub(crate) struct Grants {
     capture: HashSet<DeviceIdentity>,
     playback: HashSet<DeviceIdentity>,
+    /// The serials of the devices that hold their grant because they came back (`known.rs`), not
+    /// from a click.
+    by_itself: HashSet<(Grant, u32)>,
 }
 
 impl Grants {
@@ -112,33 +122,51 @@ impl Grants {
     pub(crate) fn take(&mut self, grant: Grant, node: &DeviceNode) {
         self.set(grant)
             .retain(|identity| identity.serial != node.serial);
+        self.by_itself.remove(&(grant, node.serial));
+    }
+
+    /// The device with this serial got its grant without a click.
+    pub(crate) fn came_back(&mut self, grant: Grant, serial: u32) {
+        self.by_itself.insert((grant, serial));
+    }
+
+    pub(crate) fn is_back_by_itself(&self, grant: Grant, node: &DeviceNode) -> bool {
+        self.allows(grant, node) && self.by_itself.contains(&(grant, node.serial))
     }
 
     /// The node with this serial is gone: none of its grants can apply again.
     pub(crate) fn forget(&mut self, serial: u32) {
         self.capture.retain(|identity| identity.serial != serial);
         self.playback.retain(|identity| identity.serial != serial);
+        self.by_itself.retain(|(_, by_itself)| *by_itself != serial);
     }
 }
 
 /// Cuts devices off in the engine running now. There is one engine per daemon.
 static CUTTER: Mutex<Option<DeviceCutter>> = Mutex::new(None);
 
-pub(crate) fn device_cuts_through(cutter: DeviceCutter) {
-    *CUTTER.lock().unwrap_or_else(PoisonError::into_inner) = Some(cutter);
+pub(crate) fn device_cuts_through(cutter: Option<DeviceCutter>) {
+    *CUTTER.lock().unwrap_or_else(PoisonError::into_inner) = cutter;
 }
 
 /// If `command` revokes consent or disarms, takes the device's audio away at once, before the
 /// command waits its turn. Hold the cut until the command was handled: until then the grant is
 /// still there, and a command before it may link the device.
 pub(crate) fn device_cut_ahead(command: &APICommand) -> Option<DeviceCut> {
-    let (node, side) = match command {
-        APICommand::SetMicConsent(node, _, false) => (*node, CutSide::Capture),
-        APICommand::SetOutputArmed(node, _, false) => (*node, CutSide::Playback),
+    let (device, side) = match command {
+        APICommand::SetMicConsent(node, _, false) => (CutDevice::Node(*node), CutSide::Capture),
+        APICommand::SetOutputArmed(node, _, false) => (CutDevice::Node(*node), CutSide::Playback),
+        APICommand::WithdrawDevice(direction, name) => {
+            let side = match direction {
+                DeviceType::Source => CutSide::Capture,
+                DeviceType::Target => CutSide::Playback,
+            };
+            (CutDevice::Named(name.clone()), side)
+        }
         _ => return None,
     };
     let cutter = CUTTER.lock().unwrap_or_else(PoisonError::into_inner);
-    cutter.as_ref().map(|cutter| cutter.cut(node, side))
+    cutter.as_ref().map(|cutter| cutter.cut(device, side))
 }
 
 fn lists(attached: &[PhysicalDeviceDescriptor], name: &Option<String>) -> bool {
@@ -158,8 +186,9 @@ pub(crate) trait SessionGrants {
     async fn capture_unlink(&mut self, node_id: u32, strip: Ulid) -> Result<()>;
     /// Links a physical or virtual target strip to a real output, if the output is armed; does
     /// nothing otherwise. A link that fails disarms the output, as for [`Self::capture_link`], and
-    /// so does a device that does not take the strip's mute and volume.
-    async fn playback_link(&mut self, strip: Ulid, node_id: u32) -> Result<()>;
+    /// so does a device whose mute and volume cannot be brought to the strip's (`level.rs`); both are
+    /// an error here.
+    async fn playback_link(&mut self, strip: Ulid, node_id: u32, by: By) -> Result<()>;
     /// Unlinks a target strip from a real output.
     async fn playback_unlink(&mut self, strip: Ulid, node_id: u32) -> Result<()>;
 
@@ -168,12 +197,13 @@ pub(crate) trait SessionGrants {
     /// serials start over, and two identical devices can swap names (#167, #189).
     fn is_listing(&self, node_id: u32, listing: Ulid) -> bool;
 
-    /// Grants or revokes microphone consent. Granting needs the listing the caller saw, so a
-    /// device that changed since is not granted by mistake (see [`Self::is_listing`]). Revoking
-    /// ignores it: it only ever takes audio away.
-    async fn set_mic_consent(&mut self, node_id: u32, listing: Ulid, granted: bool) -> Result<()>;
-    /// Arms or disarms a real output, like [`Self::set_mic_consent`].
-    async fn set_output_armed(&mut self, node_id: u32, listing: Ulid, armed: bool) -> Result<()>;
+    /// Grants microphone consent. That needs the listing the caller saw, so a device that changed
+    /// since is not granted by mistake (see [`Self::is_listing`]).
+    async fn mic_consent(&mut self, node_id: u32, listing: Ulid) -> Result<()>;
+    /// Arms a real output, like [`Self::mic_consent`].
+    async fn output_arm(&mut self, node_id: u32, listing: Ulid, by: By) -> Result<()>;
+    /// Revokes consent or disarms, whichever device this is: it only ever takes audio away.
+    async fn grant_take(&mut self, node_id: u32, grant: Grant) -> Result<()>;
 
     /// Whether a dropped link to or from a real device should come back: only while the
     /// device still holds its grant and the user has not detached it.
@@ -244,21 +274,7 @@ impl SessionGrants for PipewireManager {
         result
     }
 
-    async fn playback_link(&mut self, strip: Ulid, node_id: u32) -> Result<()> {
-        // What the strip's effects hold is from before anyone could hear it, perhaps from a send
-        // that has gone since. (A strip that plays already, or that programs record from, goes on.)
-        let plays = (self.physical_target.get(&strip).into_iter().flatten())
-            .any(|&other| other != node_id && self.playback_allowed(other));
-        if self.get_node_type(strip) == Some(NodeType::PhysicalTarget) && !plays {
-            self.effects_flush(strip);
-        }
-        if self.get_node_type(strip) == Some(NodeType::PhysicalTarget)
-            && let Err(e) = self.output_track(strip, node_id)
-        {
-            warn!("Cannot bring output {node_id} to the mute and volume of {strip}: {e}");
-            self.grant_withdraw(node_id, Grant::Playback).await;
-            return Ok(());
-        }
+    async fn playback_link(&mut self, strip: Ulid, node_id: u32, by: By) -> Result<()> {
         if !self.playback_allowed(node_id) {
             debug!(
                 "Output {} is not armed, not linking {} to it",
@@ -266,19 +282,12 @@ impl SessionGrants for PipewireManager {
             );
             return Ok(());
         }
-        let source = match self.get_node_type(strip) {
-            Some(NodeType::PhysicalTarget) => LinkType::Filter(strip),
-            Some(NodeType::VirtualTarget) => LinkType::Node(strip),
-            _ => bail!("{} is not a target strip", strip),
-        };
-        let linked = self
-            .link_create_type_to_type_checked(source, LinkType::UnmanagedNode(node_id, None))
-            .await;
-        if let Err(e) = linked {
+        let linked = self.playback_link_armed(strip, node_id, by).await;
+        if let Err(e) = &linked {
             warn!("Linking {strip} to output {node_id} failed, disarming it: {e}");
             self.grant_withdraw(node_id, Grant::Playback).await;
         }
-        Ok(())
+        linked
     }
 
     async fn playback_unlink(&mut self, strip: Ulid, node_id: u32) -> Result<()> {
@@ -295,32 +304,48 @@ impl SessionGrants for PipewireManager {
         }
     }
 
-    async fn set_mic_consent(&mut self, node_id: u32, listing: Ulid, granted: bool) -> Result<()> {
+    async fn grant_take(&mut self, node_id: u32, grant: Grant) -> Result<()> {
         let node = (self.device_nodes.get(&node_id).cloned())
             .ok_or_else(|| anyhow!("Unknown device {}", node_id))?;
-
-        if !granted {
-            info!("Consent revoked for {:?}", node.name);
-            self.grants.take(Grant::Capture, &node);
-            let mut result = Ok(());
-            let strips: Vec<Ulid> = (self.physical_source.iter())
-                .filter(|(_, users)| users.contains(&node_id))
-                .map(|(strip, _)| *strip)
+        self.grants.take(grant, &node);
+        let mut result = Ok(());
+        if grant == Grant::Playback {
+            info!("Output disarmed: {:?}", node.name);
+            self.output_release(node_id);
+            // Every strip, not only those listing the device: nothing may keep playing into it.
+            let targets = &self.profile.devices.targets;
+            let strips: Vec<Ulid> = (targets.physical_devices.iter())
+                .map(|strip| strip.description.id)
+                .chain((targets.virtual_devices.iter()).map(|strip| strip.description.id))
                 .collect();
-            // The device's mute is judged once it has left every strip.
-            self.begin_device_mute_batch();
             for strip in strips {
-                result = result.and(self.capture_unlink(node_id, strip).await);
-            }
-            self.end_device_mute_batch();
-            // A bridge no strip uses any more (a link that failed half-way).
-            if let Some((put, get)) = self.bridged_filters.remove(&node_id) {
-                result = result.and(self.filter_remove(put).await);
-                result = result.and(self.filter_remove(get).await);
+                result = result.and(self.playback_unlink(strip, node_id).await);
             }
             return result;
         }
 
+        info!("Consent revoked for {:?}", node.name);
+        let strips: Vec<Ulid> = (self.physical_source.iter())
+            .filter(|(_, users)| users.contains(&node_id))
+            .map(|(strip, _)| *strip)
+            .collect();
+        // The device's mute is judged once it has left every strip.
+        self.begin_device_mute_batch();
+        for strip in strips {
+            result = result.and(self.capture_unlink(node_id, strip).await);
+        }
+        self.end_device_mute_batch();
+        // A bridge no strip uses any more (a link that failed half-way).
+        if let Some((put, get)) = self.bridged_filters.remove(&node_id) {
+            result = result.and(self.filter_remove(put).await);
+            result = result.and(self.filter_remove(get).await);
+        }
+        result
+    }
+
+    async fn mic_consent(&mut self, node_id: u32, listing: Ulid) -> Result<()> {
+        let node = (self.device_nodes.get(&node_id).cloned())
+            .ok_or_else(|| anyhow!("Unknown device {}", node_id))?;
         if !self.is_listing(node_id, listing) {
             bail!("This device changed since it was listed; check it again before granting");
         }
@@ -338,6 +363,11 @@ impl SessionGrants for PipewireManager {
         let strips: Vec<Ulid> = (self.profile.devices.sources.physical_devices.iter())
             .filter(|strip| lists(&strip.attached_devices, &node.name))
             .map(|strip| strip.description.id)
+            // Not those it feeds already, which would lose it for a moment.
+            .filter(|id| {
+                let users = self.physical_source.get(id);
+                !users.is_some_and(|users| users.contains(&node_id))
+            })
             .collect();
         // The device's mute is judged once it has joined every strip.
         self.begin_device_mute_batch();
@@ -356,35 +386,19 @@ impl SessionGrants for PipewireManager {
         result
     }
 
-    async fn set_output_armed(&mut self, node_id: u32, listing: Ulid, armed: bool) -> Result<()> {
+    async fn output_arm(&mut self, node_id: u32, listing: Ulid, by: By) -> Result<()> {
         let node = (self.device_nodes.get(&node_id).cloned())
             .ok_or_else(|| anyhow!("Unknown device {}", node_id))?;
         let targets = &self.profile.devices.targets;
-        let strips: Vec<(Ulid, bool)> = (targets.physical_devices.iter())
-            .map(|strip| {
-                (
-                    strip.description.id,
-                    lists(&strip.attached_devices, &node.name),
-                )
-            })
-            .chain((targets.virtual_devices.iter()).map(|strip| {
-                (
-                    strip.description.id,
-                    lists(&strip.attached_devices, &node.name),
-                )
-            }))
+        let strips: Vec<Ulid> = (targets.physical_devices.iter())
+            .map(|strip| (strip.description.id, &strip.attached_devices))
+            .chain(
+                (targets.virtual_devices.iter())
+                    .map(|strip| (strip.description.id, &strip.attached_devices)),
+            )
+            .filter(|(_, attached)| lists(attached, &node.name))
+            .map(|(strip, _)| strip)
             .collect();
-
-        if !armed {
-            info!("Output disarmed: {:?}", node.name);
-            self.grants.take(Grant::Playback, &node);
-            // Every strip, not only those listing the device: nothing may keep playing into it.
-            let mut result = Ok(());
-            for (strip, _) in strips {
-                result = result.and(self.playback_unlink(strip, node_id).await);
-            }
-            return result;
-        }
 
         if !self.is_listing(node_id, listing) {
             bail!("This device changed since it was listed; check it again before arming");
@@ -404,19 +418,16 @@ impl SessionGrants for PipewireManager {
         if !node.is_usable {
             return Ok(());
         }
-        let mut result = Ok(());
-        for (strip, listed) in strips {
-            if listed {
-                result = result.and(self.playback_link(strip, node_id).await);
-            }
-        }
-        // A link that failed disarmed the output again (see playback_link).
-        if result.is_ok() && !self.playback_allowed(node_id) {
+        for strip in strips {
+            // One that fails disarmed the output again (see playback_link).
+            let Err(e) = self.playback_link(strip, node_id, by).await else {
+                continue;
+            };
             // The likely reason: PipeWire allows one link between two ports, and another
             // program's is left alone.
             let foreign = (self.foreign_links.links.iter()).any(|link| link.to_node == node_id);
             bail!(
-                "Linking {:?} failed, so it was disarmed again{}",
+                "Playing on {:?} failed, so it was disarmed again: {e}{}",
                 node.name.as_deref().unwrap_or_default(),
                 if foreign {
                     ". Another program also links to it: if that link comes from the same Mixyard \
@@ -426,7 +437,7 @@ impl SessionGrants for PipewireManager {
                 }
             );
         }
-        result
+        Ok(())
     }
 
     fn device_link_wanted(&self, source: &LinkType, target: &LinkType) -> bool {
@@ -545,6 +556,8 @@ impl SessionGrants for PipewireManager {
 trait SessionGrantsLocal {
     /// [`SessionGrants::capture_link`] for an input that has consent.
     async fn capture_link_granted(&mut self, node_id: u32, strip: Ulid) -> Result<()>;
+    /// [`SessionGrants::playback_link`] for an output that is armed.
+    async fn playback_link_armed(&mut self, strip: Ulid, node_id: u32, by: By) -> Result<()>;
     /// Removes a real input's capture bridge once no strip uses it.
     async fn capture_bridge_drop_unused(&mut self, node_id: u32);
     /// Revokes or disarms a device whose link failed.
@@ -604,16 +617,30 @@ impl SessionGrantsLocal for PipewireManager {
         Ok(())
     }
 
+    async fn playback_link_armed(&mut self, strip: Ulid, node_id: u32, by: By) -> Result<()> {
+        let source = match self.get_node_type(strip) {
+            Some(NodeType::PhysicalTarget) => LinkType::Filter(strip),
+            Some(NodeType::VirtualTarget) => LinkType::Node(strip),
+            _ => bail!("{} is not a target strip", strip),
+        };
+        if let LinkType::Filter(_) = source {
+            // What the strip's effects hold is from before anyone could hear it, perhaps from a send
+            // that has gone since. (A strip that plays already, or that programs record from, goes on.)
+            let plays = (self.physical_target.get(&strip)).is_some_and(|list| !list.is_empty());
+            self.output_take(strip, node_id, by).await?;
+            if !plays {
+                self.effects_flush(strip);
+            }
+        }
+        self.link_create_type_to_type_checked(source, LinkType::UnmanagedNode(node_id, None))
+            .await
+    }
+
     async fn grant_withdraw(&mut self, node_id: u32, grant: Grant) {
         if !self.device_nodes.contains_key(&node_id) {
             return;
         }
-        // A revoke does not check the listing.
-        let result = match grant {
-            Grant::Capture => Box::pin(self.set_mic_consent(node_id, Ulid::nil(), false)).await,
-            Grant::Playback => Box::pin(self.set_output_armed(node_id, Ulid::nil(), false)).await,
-        };
-        if let Err(e) = result {
+        if let Err(e) = Box::pin(self.grant_take(node_id, grant)).await {
             warn!("Withdrawing the grant of device {node_id} left an error: {e}");
         }
     }
@@ -688,6 +715,21 @@ mod tests {
         let anonymous = node(MediaClass::Source, None, 7);
         assert!(grants.give(Grant::Capture, &anonymous).is_err());
         assert!(!grants.allows(Grant::Capture, &anonymous));
+    }
+
+    #[test]
+    fn a_grant_without_a_click_is_told_from_one_with() {
+        let mut grants = Grants::default();
+        let mic = node(MediaClass::Source, Some("alsa_input.usb-mic"), 7);
+        grants.give(Grant::Capture, &mic).unwrap();
+        assert!(!grants.is_back_by_itself(Grant::Capture, &mic));
+        grants.came_back(Grant::Capture, 7);
+        assert!(grants.is_back_by_itself(Grant::Capture, &mic));
+        // Revoked and allowed by hand.
+        grants.take(Grant::Capture, &mic);
+        assert!(!grants.is_back_by_itself(Grant::Capture, &mic));
+        grants.give(Grant::Capture, &mic).unwrap();
+        assert!(!grants.is_back_by_itself(Grant::Capture, &mic));
     }
 
     #[test]

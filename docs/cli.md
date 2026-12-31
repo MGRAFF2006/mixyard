@@ -34,6 +34,8 @@ control API.
 | `mute`/`unmute OUTPUT` | Mutes one output |
 | `consent grant\|revoke DEVICE` | Lets the engine capture a microphone, or stops it |
 | `arm`/`disarm DEVICE` | Lets an output device play, or stops it |
+| `resume [DEVICE ...]` | Attaches and allows the devices you used before the restart again, and changes nothing else ([below](#your-devices-after-a-restart)) |
+| `at-start DEVICE on\|off` | Whether Mixyard does that by itself at every start |
 | `effects ...` | Changes and measures the live effects of a source or output at once: `preset`, `set`, `on`, `off`, `show`, `levels`, `remove`, `presets` ([effects](effects.md)). They are the engine's own: `apply` and `status` leave them alone |
 | `apps` | Lists the applications that play or record, where they are, and their routes. The commands below take an application's name, its process, or both as `PROCESS/NAME` where several share one |
 | `apps route APPLICATION CHANNEL` | Sends an application to a virtual source (it plays into it) or gives it a virtual output (it records it), now and every time it runs |
@@ -45,7 +47,8 @@ control API.
 `apply`, `status`, `set`, `mute` and `unmute` take `--store DIRECTORY` for the
 profile store (default: the per-user store). `DEVICE` is a PipeWire node id or
 `node.name`; a number that is one device's id and another's name is refused.
-Consent and arming last until the audio engine restarts. An id or device that
+Consent and arming last until the audio engine restarts or the device goes away;
+what comes back then is [below](#your-devices-after-a-restart). An id or device that
 starts with `-` goes after `--` (`mixyard mute -- -phones`,
 `mixyard arm -- -sink`).
 
@@ -70,7 +73,9 @@ written by Mixyard's tools. The daemon's own profile is the applied state.
 `apply`, `set`, `mute` and `unmute` write the draft first and then send the
 change to the daemon. A change made elsewhere (the daemon's web UI, or
 `mixyard-client`) is not copied back: `status` lists it under `differences`
-and the next `apply` undoes it.
+and the next `apply` undoes it. So `apply` is not the way to get your devices
+back after a restart: it attaches them, but undoes your changes and allows
+nothing. Use `resume`.
 
 ### How a profile maps to the engine
 
@@ -91,7 +96,8 @@ The engine renders every mix in stereo at the graph rate (notes
 applied (`media-controls-not-applied`).
 
 `apply` removes the strips, mixes, sends (also those from mix to mix, see
-[below](#mixes-in-mixes)) and device attachments the profile does not name. While it works, nothing is heard that the profile does not
+[below](#mixes-in-mixes)) and device attachments the profile does not name, and
+forgets devices that would come back where it wants another (`forget-device`). While it works, nothing is heard that the profile does not
 route: an output that has to wait for its own mix stays muted; sends and
 outputs that get quieter, and devices that go, change before an output moves
 to a mix; new devices and whatever gets louder change after it. A profile can
@@ -100,7 +106,8 @@ its own first. When the engine is full, outputs wait muted on one old mix
 until their own fits. This covers the engine's own graph: when `apply`
 removes an application strip, the system moves the applications that played
 into it, usually to the default output. An output strip set (in the web UI)
-to sync mute and volume with its devices mutes those devices too, and
+to sync mute and volume with its devices mutes those devices too while they are
+armed, and
 unmuting one of them on the desktop unmutes the strip (except for a device without
 routes, such as a card in the "Pro Audio" profile: unmute its strip). Filters, colours, order, mute buttons,
 input trim and application assignments are not part of a profile and stay
@@ -113,7 +120,7 @@ reports the path as `replacedLayoutSavedAs` (otherwise `null`). To go back to
 it, stop the daemon, copy that file over
 `~/.config/mixyard-daemon/mixyard-profile.json` (with `XDG_CONFIG_HOME` set, in
 `mixyard-daemon` there) and start the daemon; real devices then need attaching
-again. If the file cannot be written, `apply` stops
+and allowing again, as the file does not hold which ones you allowed. If the file cannot be written, `apply` stops
 before it removes anything. If the web UI or another program changes the layout
 while `apply` runs, `apply` plans again (`replans` counts how often) and saves
 the layout again before it removes what was added (`laterLayoutsSavedAs`). After
@@ -135,7 +142,8 @@ A profile that routes a microphone or feeds a recording input needs
   "differences": [],
   "waiting": [],
   "blocked": [],
-  "devices": [{"strip": "mic", "device": "alsa_input.usb-…", "state": "needs-consent", "desired": true, "nodeId": 57}],
+  "devices": [{"strip": "mic", "device": "alsa_input.usb-…", "state": "needs-consent", "desired": true, "nodeId": 57, "atStart": false, "byItself": false}],
+  "resume": [],
   "warnings": [],
   "notes": [],
   "foreignLinks": {"present": 0, "removedTotal": 0}
@@ -160,7 +168,15 @@ A profile that routes a microphone or feeds a recording input needs
   `ambiguous-device` when two devices share the name), also one that was
   attached and has gone away since.
 - `devices[].state`: `active`, `needs-consent`, `disarmed`, `missing`,
-  `unusable`, `not-attached` or `unknown`.
+  `unusable`, `not-attached` or `unknown`. `atStart`: Mixyard uses it at every
+  start without asking. `byItself`: it is in use now because of that, nobody
+  allowed it since the audio engine started.
+- `resume`: the devices you allowed that are not in use, each with its `kind`,
+  its `strips`, a `message` with what to do, `asksBecause` (why it can never come
+  back by itself, or null), `problem` (what went wrong when it was to, or null) and
+  its `state`: `waiting`
+  (`mixyard resume` uses it), `unsure`, `different`, `missing`, `ambiguous` or
+  `unusable` ([meaning](#your-devices-after-a-restart)).
 - `warnings`: `peak-above-full-scale` (a mix's unmuted sends add up to more
   than full scale, those of mixes in it included), `mute-button-pressed`,
   `source-muted-from-desktop`, `call-in-its-own-mix` (a `call-return` source gets
@@ -172,6 +188,81 @@ A profile that routes a microphone or feeds a recording input needs
   `not-connected`, `no-buttons-found`, `ambiguous-buttons`, `other-keys`,
   `no-access`, `buttons-in-use`, `shared-device`, `no-session-bus` or
   `no-player`.
+
+## Your devices after a restart
+
+Mixyard remembers which microphones and outputs you allowed and where they
+were attached. When its audio engine starts again (a restart, an audio reset, a
+new buffer size, a crash, PipeWire restarting) it uses none of them until one
+of these happens:
+
+- **You say so.** The web UI shows their names and asks once for all of them;
+  `mixyard resume` does the same. Levels, sends and everything else stay as they are.
+- **You said so for every start.** "Allow at every start" in the device's entry
+  of the channel menu, or `mixyard at-start DEVICE on`. It is on for an output
+  from the first time you arm it, and off for a microphone until you switch it on:
+  **Mixyard then listens to it from every start on, without asking.** The UI and
+  `mixyard status` always name the devices in use this way.
+
+By itself Mixyard takes only a device it recognises for certain:
+
+| Device | Recognised by |
+| --- | --- |
+| Bluetooth | its address |
+| USB | the port it is plugged into, with its vendor, product and the serial number in its hardware |
+| USB output without a serial number | the same without it: at that port, with these ids |
+| USB microphone without a serial number | nothing: it cannot be told from another of its kind, so Mixyard asks at every start and `at-start` refuses it |
+| Built in | its place in the computer |
+
+**Built-in sound** is one device to Mixyard: your desktop switches between the
+built-in microphone and one plugged into the jack, and between speakers and
+headphones. If you allow it at every start, Mixyard listens to whichever is in
+use, and plays through the speakers when no headphones are in the jack.
+
+Its name and direction must be the same too. Otherwise Mixyard asks:
+
+- `unsure`: it can be the same one, but also another of its kind: a USB device
+  at another port, a USB microphone without a serial number, or a device without
+  any of the above. The last two are asked for at every start; `asksBecause`
+  says why. A device allowed at its new port is recognised there.
+- `different`: other hardware has the name now. `mixyard resume` leaves it;
+  `mixyard resume DEVICE`, with its name, or **Use this one** in the UI takes it. A
+  microphone's yes to every start does not carry over to it.
+- `ambiguous`: two devices have the name. Mixyard uses neither until one is gone.
+- `missing`: Mixyard starts without it. Once it is connected, it is used by
+  itself if that is on for it, else Mixyard asks. The same holds for a device you
+  unplug while Mixyard runs.
+
+What ends it:
+
+- `consent revoke` and `disarm`, also for a device that is not connected or went
+  away just then: every device of that name stops, and it is not used or offered
+  any more. The command reports success only once that is saved; if it cannot be,
+  it exits with 6, however often you repeat it. It works also while the audio engine
+  restarts. If you allow it again later, it is as the first time;
+  only an output's "off" stays off.
+- Detaching it from its channel, or removing the channel, forgets it there.
+- `at-start DEVICE on` needs the device in use: attached, allowed and connected.
+  `off` always works.
+- Switching "Allow at every start" off changes nothing now; the next start asks.
+- Unplugging it changes nothing.
+
+`mixyard resume` brings back what it can and says in `problems` what it could not
+(then it exits with 6). A device that keeps changing its connection while Mixyard
+uses it is taken three times, then Mixyard asks. If a name or number fits more
+than one remembered device, nothing is taken and the message names them; use the
+node id.
+
+An output strip that shares its volume and mute with its device gives the device
+its volume first and plays only once the device confirms it. If it does not
+within two seconds, it stays silent and disarmed, and Mixyard says so. A device
+that was muted on the desktop meanwhile comes back muted, and so does the strip;
+if you arm it yourself, it is unmuted.
+
+A device keeps one identity: if you use one headset at two docks, Mixyard asks
+each time you change. The list is part of the daemon's profile, but only for the
+computer it was made on. A profile from before this version has none: attach and
+allow your devices once.
 
 ## Mixes in mixes
 
@@ -223,7 +314,8 @@ With several headsets and speakers in use, the desktop sends a press on any of
 them to the one player it takes for the current one. `mixyard media-keys OUTPUT
 heard`, or the channel menu of an output with a device, makes the buttons of
 that output's device act on what is heard there. It is off for every output
-until you switch it on, stays on after a restart, and `off` takes it back.
+until you switch it on, stays on after a restart (the buttons are taken again when
+the device comes back), and `off` takes it back.
 
 - **Play/pause** pauses every player that plays there. The next press resumes
   exactly those; if there are none, the one that paused there last.

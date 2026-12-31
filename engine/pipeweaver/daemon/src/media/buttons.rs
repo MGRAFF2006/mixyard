@@ -459,7 +459,7 @@ mod tests {
         DeviceHardware {
             bluetooth_address: Some(address.into()),
             bluetooth_name: Some(name.into()),
-            sysfs_path: None,
+            ..Default::default()
         }
     }
 

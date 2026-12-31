@@ -1,8 +1,8 @@
 use crate::registry::device_node::RegistryDeviceNode;
 use crate::registry::port::RegistryPort;
 use crate::store::Store;
-use crate::{DeviceRoute, Direction, MediaClass, PipewireReceiver};
-use anyhow::bail;
+use crate::{DeviceLevel, DeviceRoute, Direction, MediaClass, PipewireReceiver, oneshot};
+use anyhow::{anyhow, bail};
 use log::{debug, warn};
 use pipeweaver_shared::DeviceHardware;
 use std::time::{Duration, Instant};
@@ -271,6 +271,69 @@ impl Store {
         node.set_volume(volume)
     }
 
+    /// Mixyard: the volume and mute PipeWire last reported for what [`Self::unmanaged_node_set_volume`]
+    /// and [`Self::unmanaged_node_set_mute`] change. A route's are reported whenever they change; a
+    /// node's own only when asked for ([`Self::unmanaged_node_level_ask`]).
+    pub fn unmanaged_node_level(&self, id: u32) -> anyhow::Result<DeviceLevel> {
+        let Some(node) = self.unmanaged_device_nodes.get(&id) else {
+            bail!("the device has gone")
+        };
+        let parent = (node.parent_id).and_then(|id| self.unmanaged_devices.get(&id));
+        if let Some(parent) = parent
+            && let Some(port) = node.profile_port()
+            && let Some(active) = parent.active_routes.get(&port)
+        {
+            let route = DeviceRoute {
+                device: port,
+                index: active.index,
+            };
+            return Ok(DeviceLevel {
+                volume: route_value(route, parent.route_volumes.get(&port)),
+                muted: route_value(route, parent.route_mutes.get(&port)),
+            });
+        }
+        Ok(node.level)
+    }
+
+    /// Mixyard: answers with [`Self::unmanaged_node_level`] once PipeWire has reported everything until
+    /// now: the `done` of `sync`, which comes after the request here.
+    pub fn unmanaged_node_level_ask(
+        &mut self,
+        id: u32,
+        sync: impl FnOnce() -> anyhow::Result<i32>,
+        answer: oneshot::Sender<anyhow::Result<DeviceLevel>>,
+    ) {
+        let Some(node) = self.unmanaged_device_nodes.get_mut(&id) else {
+            let _ = answer.send(Err(anyhow!("the device has gone")));
+            return;
+        };
+        node.ask_level();
+        let serial = node.object_serial;
+        match sync() {
+            Ok(seq) => {
+                self.pending_levels.insert(seq, (id, serial, answer));
+            }
+            Err(e) => {
+                let _ = answer.send(Err(e));
+            }
+        }
+    }
+
+    /// Mixyard: the `done` of this sync came; whether it was one for a level.
+    pub fn unmanaged_node_level_done(&mut self, seq: i32) -> bool {
+        let Some((id, serial, answer)) = self.pending_levels.remove(&seq) else {
+            return false;
+        };
+        // PipeWire reuses ids.
+        let node = self.unmanaged_device_nodes.get(&id);
+        let level = match node.is_some_and(|node| node.object_serial == serial) {
+            true => self.unmanaged_node_level(id),
+            false => Err(anyhow!("the device has gone")),
+        };
+        let _ = answer.send(level);
+        true
+    }
+
     pub fn unmanaged_node_set_mute(&mut self, id: u32, muted: bool) -> anyhow::Result<()> {
         if self.send_node_mute(id, muted)? {
             return Ok(());
@@ -344,7 +407,7 @@ impl Store {
             device,
             index: active.index,
         };
-        Ok((route, route_mute(route, parent.route_mutes.get(&device))))
+        Ok((route, route_value(route, parent.route_mutes.get(&device))))
     }
 
     /// Mixyard: mute the device node unless PipeWire last reported its
@@ -404,13 +467,13 @@ impl Store {
     }
 }
 
-/// Mixyard: PipeWire's last mute report for `route`, if the report (a route
-/// index and its mute, per route device) is for that route and not for
+/// Mixyard: PipeWire's last report of `route`'s mute or volume, if the report (a route
+/// index and the value, per route device) is for that route and not for
 /// another input on the same route device.
-fn route_mute(route: DeviceRoute, reported: Option<&(u32, bool)>) -> Option<bool> {
+fn route_value<T: Copy>(route: DeviceRoute, reported: Option<&(u32, T)>) -> Option<T> {
     reported
         .filter(|(index, _)| *index == route.index)
-        .map(|&(_, muted)| muted)
+        .map(|&(_, value)| value)
 }
 
 /// Mixyard: whether a device's last muted report is its own state rather than
@@ -441,7 +504,56 @@ mod tests {
         for id in [40, 41] {
             assert!(store.unmanaged_node_set_mute(id, true).is_err());
             assert!(store.unmanaged_node_set_volume(id, 40).is_err());
+            // Nor is a level known that nobody reported.
+            let level = store.unmanaged_node_level(id).unwrap();
+            assert_eq!(level, DeviceLevel::default());
         }
+
+        // Once the card plays through a route, that one's level counts.
+        store.unmanaged_device_set_active_route(9, 1, 4, 2);
+        store.unmanaged_device_node_volume_changed(9, 1, 5, 90);
+        assert_eq!(store.unmanaged_node_level(41).unwrap().volume, None);
+        store.unmanaged_device_node_volume_changed(9, 1, 4, 40);
+        store.unmanaged_device_node_mute_changed(9, 1, 4, true);
+        let level = store.unmanaged_node_level(41).unwrap();
+        assert_eq!((level.volume, level.muted), (Some(40), Some(true)));
+        assert!(store.unmanaged_node_level(42).is_err());
+    }
+
+    #[test]
+    fn a_nodes_level_is_answered_only_from_after_it_was_asked_for() {
+        let mut store = Store::new(std::sync::mpsc::channel().0);
+        let level = |volume| DeviceLevel {
+            volume: Some(volume),
+            muted: Some(false),
+        };
+        let mut before = node(true);
+        before.level = level(40);
+        store.unmanaged_device_nodes.insert(40, before);
+        let ask = |store: &mut Store, seq| {
+            let (tx, rx) = oneshot::channel();
+            store.unmanaged_node_level_ask(40, || Ok(seq), tx);
+            rx
+        };
+        // Nothing came: what it was before says nothing.
+        let answer = ask(&mut store, 7);
+        assert!(!store.unmanaged_node_level_done(6));
+        assert!(answer.try_recv().is_err(), "not before the done");
+        assert!(store.unmanaged_node_level_done(7));
+        assert_eq!(answer.recv().unwrap().unwrap(), DeviceLevel::default());
+
+        let answer = ask(&mut store, 8);
+        store.unmanaged_device_nodes.get_mut(&40).unwrap().level = level(100);
+        assert!(store.unmanaged_node_level_done(8));
+        assert_eq!(answer.recv().unwrap().unwrap(), level(100));
+
+        // Another device has its id by then.
+        let answer = ask(&mut store, 9);
+        let mut other = node(true);
+        other.object_serial = 2;
+        store.unmanaged_device_nodes.insert(40, other);
+        assert!(store.unmanaged_node_level_done(9));
+        assert!(answer.recv().unwrap().is_err());
     }
 
     #[test]
@@ -459,10 +571,10 @@ mod tests {
             device: 1,
             index: 4,
         };
-        assert_eq!(route_mute(route, None), None);
-        assert_eq!(route_mute(route, Some(&(4, true))), Some(true));
-        assert_eq!(route_mute(route, Some(&(4, false))), Some(false));
+        assert_eq!(route_value::<bool>(route, None), None);
+        assert_eq!(route_value::<bool>(route, Some(&(4, true))), Some(true));
+        assert_eq!(route_value::<bool>(route, Some(&(4, false))), Some(false));
         // A headset route on the same route device: its mute is not this one's.
-        assert_eq!(route_mute(route, Some(&(5, false))), None);
+        assert_eq!(route_value::<bool>(route, Some(&(5, false))), None);
     }
 }

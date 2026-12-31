@@ -299,20 +299,32 @@ mixyard disarm alsa_output.usb-Generic_Headphones-00.analog-stereo
 
 ### After a restart
 
-Mixyard keeps your mixes, sends, levels and its virtual devices, but not your
-real devices: when the daemon starts again (a new session, a reboot,
-`systemctl --user restart mixyard-daemon`, or after a crash), `mixyard status`
-shows the microphone and headphones as `not-attached`. Attach them again and
-grant and arm them again:
+Mixyard keeps your mixes, sends, levels and its virtual devices. When it starts
+again (a new session, a reboot, `systemctl --user restart mixyard-daemon`, or
+after a crash), your headphones play again by themselves if Mixyard recognises
+them for certain. For the microphone the page at <http://127.0.0.1:6498> asks
+whether to use the same device as last time: one click, or
 
 ```sh
-mixyard apply --reviewed      # re-applies your profile: attaches the devices
-mixyard consent grant alsa_input.usb-Blue_Microphones_Yeti-00.analog-stereo
-mixyard arm alsa_output.usb-Generic_Headphones-00.analog-stereo
+mixyard resume
 ```
 
-This is deliberate: nothing reaches your microphone or speakers in a new
-session until you ask for it.
+attaches it and allows it again, and changes nothing else. Do not use `mixyard
+apply` for this: it would undo what you changed in the UI.
+
+If you want no question for the microphone either, switch on **Allow at every
+start** below it in its channel's menu, or run
+
+```sh
+mixyard at-start alsa_input.usb-Blue_Microphones_Yeti-00.analog-stereo on
+```
+
+Mixyard then listens to it from every start on. A USB microphone without a serial
+number of its own cannot be told from another of its kind, so Mixyard always asks for
+it. With built-in sound it listens to whichever is in use: the built-in microphone
+or one plugged into the jack. `off` takes that back; for the
+headphones it makes Mixyard ask, too. The [CLI guide](cli.md#your-devices-after-a-restart)
+says how a device is recognised and when Mixyard asks all the same.
 
 ## What consent and arming mean for you
 
@@ -321,13 +333,15 @@ session until you ask for it.
   does not open it, and every mix it feeds stays silent for it.
 - **An output plays only while it is armed.** Until `mixyard arm`, nothing
   from Mixyard reaches your speakers or headphones.
-- **Both are forgotten** whenever the audio engine starts again: when the
-  daemon or your computer restarts, after an audio reset in the UI, a change
-  of buffer size, a crash or a PipeWire restart, and when the device is
-  unplugged. After that, grant and arm again. Your mixes, sends and levels
-  are kept.
+- **Both end** whenever the audio engine starts again: when the daemon or your
+  computer restarts, after an audio reset in the UI, a change of buffer size, a
+  crash or a PipeWire restart, and when the device is unplugged. Then Mixyard
+  asks once for all your devices, except for those you allow at every start
+  (headphones and speakers, unless you switch it off; microphones only if you
+  switch it on). Your mixes, sends and levels are kept.
 - `consent revoke` and `disarm` cut the device off as soon as the daemon
-  handles the command (normally within a second).
+  handles the command (normally within a second). It does not come back by
+  itself then, and Mixyard does not ask for it either, until you allow it again.
 - Links that other programs make to your devices are theirs; Mixyard removes
   only a link that would feed one of its outputs back into its own inputs.
 
@@ -431,11 +445,15 @@ back, then run the command again.
 check it with `wpctl inspect` (some USB devices change their name on another
 port). A device that was attached and was unplugged comes back on its own
 when you plug it in again. One that was missing when you ran `apply` is not
-attached later by itself: plug it in and run `mixyard apply --reviewed` again
-(without a file it re-applies your profile). `not-attached`: the device is
-not attached yet, as after every daemon start (see
-[After a restart](#after-a-restart)) or while its strip is missing (then
-`differences` lists the steps); `mixyard apply --reviewed` attaches it.
+attached later by itself, unless you had allowed it before: plug it in and run
+`mixyard apply --reviewed` again (without a file it re-applies your profile). `not-attached`: the device is
+not attached yet. After a start, `mixyard resume` attaches and allows it (see
+[After a restart](#after-a-restart)). If it was never allowed or its strip is
+missing, `differences` lists the steps and `mixyard apply --reviewed` attaches it.
+
+**Mixyard asks for a device at every start although it should not.** `resume` in
+`mixyard status` says why: it was plugged into another USB port, another device
+has its name, or it has no serial number or anything else that would identify it.
 
 **You hear nothing.** Check `mixyard status`: devices must be `active` (grant
 consent, arm outputs), and the application must play into a Mixyard input
