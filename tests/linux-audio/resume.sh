@@ -7,10 +7,10 @@
 # Nothing here waits for a fixed time: a hosted runner stalls now and then. The daemon lists a device
 # only once it has decided whether to take it, so what is not linked then was not taken.
 #
-# Expects from run.sh and lib.sh: BIN, CASE_OUT, RATE, AMP, MACHINE_ID, FAKE_SYSFS, record_start, record_stop,
-# record_count, DAEMON_PID, cli, engine_up, daemon_start, daemon_stop, status_json, pw_id,
-# wait_node, capture_level, check, level_check, expect_fail, pwh_ok, pwh, fail, note; from matrix.sh:
-# db_gain, M_TOL, M_FLOOR; from consent.sh: c_silent, c_listed; from apps.sh: mixyard_json; from
+# Expects from run.sh and lib.sh: BIN, CASE_OUT, RATE, AMP, MACHINE_ID, FAKE_SYSFS, record_start, record_wait,
+# record_log, record_count, DAEMON_PID, cli, engine_up, daemon_start, daemon_stop, status_json, pw_id,
+# wait_node, check, level_check, expect_fail, pwh_ok, pwh, fail, note; from matrix.sh:
+# db_gain, M_TOL, M_FLOOR; from consent.sh: C_FRAMES, c_listed; from apps.sh: mixyard_json; from
 # keys.sh: within; from session.sh: fake_hw_start, fake_hw_source_unplug, wireplumber_start; from
 # nested.sh: n_json; from effects.sh: fx_refused.
 
@@ -94,7 +94,9 @@ for side in p["devices"].values():
             strip.pop("attached_devices", None)
 print(json.dumps(p, sort_keys=True))'
 }
-r_same_layout() { [ "$(r_layout)" = "$R_LAYOUT" ]; }
+# Both stay among the results, to compare.
+r_keep_layout() { r_layout > "$CASE_OUT/resume-layout.json"; }
+r_same_layout() { r_layout > "$CASE_OUT/resume-layout-now.json" && cmp -s "$CASE_OUT/resume-layout.json" "$CASE_OUT/resume-layout-now.json"; }
 
 # r_linked: how many of the devices named are linked (Mixyard links both channels), as "a b c".
 r_linked() { # r_linked VOICE ROOM PHONES
@@ -110,6 +112,34 @@ r_status() {
   n_json "(lambda waits, used: $1)($R_STATUS, {d['device']: d for d in r['devices']})"
 }
 
+# r_record_end FRAMES: ends the recording once it has that many. 3: the recorder missed a cycle of the
+# graph, as on a machine that stalls, so the recording says nothing and is to be made again. What this
+# case asks is who plays and how loud; that nothing drops out is asked elsewhere, without a second try.
+r_record_end() {
+  local rc=0
+  record_wait "$1"
+  kill -INT "$REC_PID" 2> /dev/null || true
+  wait "$REC_PID" || rc=$?
+  [ "$rc" = 0 ] && return 0
+  [ "$rc" = 3 ] && grep -q '^missed' "${REC_WAV%.wav}.rec.log" || fail "the recorder of $REC_WAV ended with status $rc: $(record_log)"
+  note "the recorder of $REC_WAV missed a cycle: $(grep '^missed' "${REC_WAV%.wav}.rec.log" | tr '\n' ';')"
+  return 3
+}
+# r_record NODE OUT_WAV FRAMES: a recording of the node's monitor without a missed cycle.
+r_record() {
+  local _
+  for _ in 1 2 3 4 5; do
+    record_start "$1" "$2" --monitor
+    r_record_end "$3" && return 0
+  done
+  echo "the recorder missed a cycle five times" >&2
+  return 1
+}
+r_silent() { # r_silent NODE LABEL: exact zeros
+  r_record "$1" "$CASE_OUT/$2.wav" "$CAPTURE_FRAMES" || return 1
+  pwh_ok "silence-$2" silence --captured "$CASE_OUT/$2.wav" --min-frames "$C_FRAMES"
+}
+
 # r_levels LABEL NODE VOICE ROOM MUSIC: the level of each in dB, "-" for none at all. The first second
 # is left out: what changed just before has settled by then, in the graph's own time.
 r_levels() {
@@ -118,7 +148,7 @@ r_levels() {
     if [ "$db" = - ]; then expect+=(--expect "${freq[$i]}=0"); else expect+=(--expect "${freq[$i]}=$(db_gain "$db")"); fi
     i=$((i + 1))
   done
-  record_frames "$2" "$CASE_OUT/resume-$1.wav" $((CAPTURE_FRAMES + RATE)) --monitor || return 1
+  r_record "$2" "$CASE_OUT/resume-$1.wav" $((CAPTURE_FRAMES + RATE)) || return 1
   LEVELS_JSON+=("$CASE_OUT/levels-resume-$1.json")
   pwh_ok "levels-resume-$1" levels --captured "$CASE_OUT/resume-$1.wav" --skip 1 --min-seconds "$SECONDS_PER_CAPTURE" \
     --rel-tol "$M_TOL" --floor "$M_FLOOR" "${expect[@]}"
@@ -146,7 +176,7 @@ r_back() { for n in music reel booth; do wait_node "mixyard_$n" > /dev/null || f
 r_start() { daemon_start apps; R_LIVE=1; r_back; }
 # r_quiet_start: from before the daemon starts until after the headphones are back they never play
 # louder than what they should: Voice at -12 dB, and Music, which plays from the first moment, at
-# -18 dB and with its input trim at 40 % (0.4^3).
+# -18 dB and with its input trim at 40 % (0.4^3). 3: to be done again (r_record_end).
 r_quiet_start() {
   local file=$CASE_OUT/resume-quiet.wav at
   record_start r_phones "$file" --monitor
@@ -158,7 +188,7 @@ r_quiet_start() {
   r_music_linked
   # From the next whole second but one on, all of it plays.
   at=$(($(record_count) / RATE + 2))
-  record_stop $(((at + 2) * RATE))
+  r_record_end $(((at + 2) * RATE)) || return 3
   LEVELS_JSON+=("$CASE_OUT/levels-resume-quiet.json")
   pwh_ok levels-resume-quiet levels --captured "$file" --skip "$at" --min-seconds 1 --rel-tol "$M_TOL" --floor "$M_FLOOR" \
     --expect "$R_VOICE=$(db_gain -12)" --expect "$R_ROOM=0" \
@@ -249,7 +279,7 @@ r_only_remembered() {
   check "$1: the remembered devices are linked, the other microphone is not" within 10 r_linked 2 0 2
   check "$1: mixyard status says which came back by themselves, and which waits" \
     within 10 r_status 'used["r_voice"]["byItself"] and used["r_phones"]["byItself"] and list(waits) == ["r_room"] and waits["r_room"]["state"] == "waiting"'
-  check "$1: exact silence from the microphone that was not allowed" c_silent mixyard_booth "resume-room-$1"
+  check "$1: exact silence from the microphone that was not allowed" r_silent mixyard_booth "resume-room-$1"
   level_check "$1: the voice and the music are in the headphones, as loud as before" r_levels "phones-$1" r_phones -12 - -18
   check "$1: levels, sends and volumes are as they were" r_same_layout
 }
@@ -285,7 +315,7 @@ resume_cases() {
   mixyard_json at-start r_voice on || fail "at-start on was refused"
   check "it says that the microphone listens from every start on" grep -q listens "$CASE_OUT/mixyard.json"
   r_music
-  R_LAYOUT=$(r_layout)
+  r_keep_layout
   level_check "all three play" r_levels all mixyard_reel -6 -9 -12
 
   r_stop first
@@ -298,8 +328,13 @@ resume_cases() {
   check "it is in use because the user said so" within 10 r_status 'waits == {} and not used["r_room"]["byItself"]'
 
   cli node edit Music set-volume 40
-  r_stop quiet
-  level_check "while everything comes back nothing is too loud, and then the voice and the music play, each at its level" r_quiet_start
+  for n in 1 2 3 4 5; do
+    id=0
+    r_stop "quiet-$n"
+    r_quiet_start || id=$?
+    [ "$id" = 3 ] || break
+  done
+  check "while everything comes back nothing is too loud, and then the voice and the music play, each at its level" test "$id" = 0
   cli node edit Music set-volume 100
   check "the trim was the only difference" within 10 r_same_layout
 
@@ -441,6 +476,7 @@ resume_cases() {
   r_gone r_both
 
   # A strip that shares its volume and mute with the headphones.
+  r_keep_layout # the mixes of the two outputs that were removed are still there
   r_stop synced
   cp "$(r_settings)/mixyard-profile.json" "$SESSION_DIR/profile-unsynced.json"
   r_profile 'phones["sync_with_devices"] = True; phones["volume"] = 40'
